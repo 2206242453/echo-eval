@@ -7,7 +7,7 @@ from datetime import datetime, timedelta
 from typing import Any
 from urllib.parse import unquote_plus
 
-from echo_eval.device.secperf import _EPOCH, _FIELD, _normalize, _read_time
+from echo_eval.device.secperf import _EPOCH, _FIELD, _normalize, _read_time, summarize_secperf
 from echo_eval.runner.voice_capture import timing_event
 from echo_eval.time_display import beijing_iso
 
@@ -26,6 +26,7 @@ class AsrRecord:
     request_id: str = ""
     trace: str = ""
     text_length: int | None = None
+    turn: str = ""
 
 
 def _identifier(value: Any) -> str:
@@ -38,7 +39,8 @@ def _device_timestamp(value: Any, fallback: Any) -> datetime | None:
             return _EPOCH + timedelta(milliseconds=int(value))
         except (ValueError, OverflowError):
             pass
-    return _read_time(fallback) if isinstance(fallback, str) else None
+    # The device voice logger separates its wall-clock offset with a space.
+    return _read_time(fallback.replace(" +", "+").replace(" -", "-")) if isinstance(fallback, str) else None
 
 
 def _read_event(line: str, source: str) -> AsrRecord | None:
@@ -103,7 +105,7 @@ def _read_event(line: str, source: str) -> AsrRecord | None:
         return None
     return AsrRecord(
         identity, at, source, is_final, text, _identifier(fields.get("revision")),
-        _identifier(fields.get("text_id") or fields.get("textId")), part, parts, request, trace, text_length,
+        _identifier(fields.get("text_id") or fields.get("textId")), part, parts, request, trace, text_length, turn,
     )
 
 
@@ -203,6 +205,14 @@ def summarize_asr_tail(
         if matched is None:
             continue
         end, text, text_length = matched
+        turn = records[0].turn
+        if text is None and text_length and turn and records[0].source == "secperf":
+            voice_turns = [same_turn for same_turn in by_source.get("voice_logcat", {}).values()
+                           if same_turn[0].turn == turn]
+            if len(voice_turns) == 1 and (voice_final := _latest_final(voice_turns[0])):
+                transcript = voice_final[1]
+                if transcript and len(transcript.encode("utf-16-le")) // 2 == text_length:
+                    text = transcript
         elapsed = round((end - start).total_seconds() * 1000, 3)
         row.update(
             end_at=beijing_iso(end), asr_text=text, latency_ms=elapsed,
@@ -217,6 +227,30 @@ def summarize_asr_tail(
                "mean_ms": round(sum(values) / len(values), 3) if values else None}
     if log_errors:
         summary["log_errors"] = log_errors
+    return summary
+
+
+def summarize_voice_secperf(
+    steps: list[dict[str, Any]], secperf: str, voice_log: str, *, enabled: bool, window_sec: float,
+    secperf_error: str = "", voice_error: str = "",
+) -> dict[str, Any]:
+    summary = summarize_secperf(secperf, steps, text_mode=False, enabled=enabled, window_sec=window_sec,
+                                read_error=secperf_error, control_metrics=True)
+    tail = summarize_asr_tail(steps, secperf, voice_log, window_sec=window_sec,
+                              log_errors=[message for message in (secperf_error, voice_error) if message])
+    # Tighten compact-log matching with the recognized length when the dataset
+    # text did not match. Keep ambiguous windows and traced matches intact.
+    voice_finals = {}
+    for row, asr in zip(summary["utterances"], tail["utterances"], strict=True):
+        if row["status"] == "no_trace" and (final_at := _read_time(asr["end_at"])):
+            length = asr.get("asr_text_length") or len((asr["asr_text"] or "").encode("utf-16-le")) // 2
+            if length:
+                voice_finals[row["index"]] = (final_at, length)
+    if voice_finals:
+        summary = summarize_secperf(secperf, steps, text_mode=False, enabled=enabled, window_sec=window_sec,
+                                    read_error=secperf_error, control_metrics=True, voice_finals=voice_finals)
+    summary["asr_tail"] = tail
+    apply_voice_control_latency(steps, summary)
     return summary
 
 

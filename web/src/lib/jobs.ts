@@ -23,6 +23,7 @@ import {
   type RunParamOverrides,
 } from "./run-params";
 import { needsWakeCheckControl } from "./run-wake-check";
+import { measuredPath, type MeasuredPath } from "./secperf-path";
 
 export { aggregateJobMetrics } from "./metrics-aggregate";
 
@@ -368,9 +369,10 @@ export function loadCaseMetricsBrief(runDir: string): CaseMetricsBrief | undefin
     brief.latency_measured = Number(latSrc.measured ?? 0);
     brief.latency_no_action = Number(latSrc.no_action ?? 0);
     if (latSrc.mode === "secperf" && Array.isArray(latSrc.utterances)) {
-      const paths = new Set<"fast" | "medium" | "slow">();
+      const paths = new Set<MeasuredPath>();
       for (const row of latSrc.utterances) {
-        if (row?.actual_path === "fast" || row?.actual_path === "medium" || row?.actual_path === "slow") paths.add(row.actual_path);
+        const path = measuredPath(row?.actual_path, row?.plan);
+        if (path) paths.add(path);
       }
       brief.actual_paths = [...paths];
     }
@@ -1898,6 +1900,10 @@ export function getCaseDetail(jobId: string, caseId: string, job = readJob(jobId
     /\.(png|jpg|jpeg|webp)$/i
   );
   const mosAudios = listMediaUrls(runDir, jobId, caseId, "mos_audio", /\.wav$/i);
+  const utteranceLogs = Object.fromEntries(
+    listMediaUrls(runDir, jobId, caseId, "utterance_logs", /^step-[1-9][0-9]*\.log$/)
+      .map(({ name, url }) => [Number(name.slice(5, -4)), url]),
+  );
 
   const capturePath = path.join(runDir, "capture.mp4");
   const video = fs.existsSync(capturePath)
@@ -1919,6 +1925,7 @@ export function getCaseDetail(jobId: string, caseId: string, job = readJob(jobId
     mos: mosSummary,
     asrFrames: asrFrames.length ? asrFrames : postSpeechFrames,
     mosAudios,
+    utteranceLogs,
     frames,
     audios,
     video,

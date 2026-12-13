@@ -160,11 +160,14 @@ def _step_latency(step: dict, fallback: dict, recording_start: datetime | None) 
     if latency.get("mode") == "secperf" or fallback.get("mode") == "secperf":
         result = latency if latency.get("mode") == "secperf" else fallback
         end_key = "action_ended_at" if result.get("end_event") == "action_end" else "action_started_at"
+        actual_path = result.get("actual_path")
+        if str(result.get("plan") or "").startswith("cloud_") or actual_path == "medium":
+            actual_path = "slow"
         return (
             _timestamp(_datetime(result.get("start_at")), 0, exact=True),
             _timestamp(_datetime(result.get(end_key)), 0, exact=True),
             _number(result.get("latency_sec")),
-            {"fast": "快路径", "medium": "中路径", "slow": "慢路径"}.get(result.get("actual_path")),
+            {"fast": "快路径", "slow": "慢路径"}.get(actual_path),
         )
     if latency.get("status") != "measured" and fallback.get("status") == "measured":
         latency = {**latency, **fallback}

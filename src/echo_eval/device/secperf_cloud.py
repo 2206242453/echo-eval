@@ -25,7 +25,7 @@ _UPLOAD_EVENTS = {
 _BUSINESS_REPLIES = {"UserOutput", "TaskStatusReport"}
 _PATHS = {
     "fast": "fast", "local_system": "fast",
-    "medium": "medium", "gui_text": "medium",
+    "medium": "slow", "gui_text": "slow",
     "slow": "slow", "gui_vision": "slow",
 }
 
@@ -213,6 +213,7 @@ def summarize_cloud(
                 and events[i].fields.get("fileUUID") == attached
             ), None)
             evidence["request_at"] = _time(events[request_index].epoch_ms)
+            evidence["actual_path"] = "slow"
             evidence["request_status"] = (
                 "sent_with_image" if matching_upload is not None
                 else "sent_without_image" if file_reference == "-"
@@ -257,10 +258,7 @@ def summarize_cloud(
 
     plan, match = _cloud_execution(events, plans, session, request_index, traced)
     if plan:
-        evidence.update(execution_plan=plan, execution_match=match)
-        paths = set().union(*(control_paths(entry.fields) for entry in related))
-        if len(paths) == 1:
-            evidence["actual_path"] = next(iter(paths))
+        evidence.update(execution_plan=plan, execution_match=match, actual_path="slow")
         related.extend(plan_log_events(events, plan))
         for i in plans[plan]:
             entry = events[i]

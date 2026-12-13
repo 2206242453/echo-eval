@@ -190,6 +190,7 @@ export default async function CaseDetailPage({
         mos={detail.mos as never}
         asrFrames={detail.asrFrames}
         mosAudios={detail.mosAudios}
+        utteranceLogs={detail.utteranceLogs}
       />
 
       {detail.report ? (

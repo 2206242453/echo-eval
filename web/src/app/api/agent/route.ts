@@ -28,7 +28,7 @@ const staleConnection = () => json({ error: "连接已失效", code: "connection
 const lostClaim = () => json({ error: "领用已失效", code: "claim_lost" }, 409);
 const safeJob = /^job_[0-9A-Za-z_-]+$/;
 const loggedProgressPhases = new Set(["queued", "device", "device_running", "paused", "judging", "finished"]);
-const evidenceNames = /^(?:(?:capture\.mp4|case\.json|precondition\.json|timeline\.json|run_meta\.json|evaluation\.json|report\.md|(?:asr|latency|mos)_summary\.json)|(?:frames|steps|asr_frames|latency_frames|mos_audio|wake_check|post_speech_frames)\/[A-Za-z0-9_.-]+\.(?:jpg|jpeg|png|wav))$/i;
+const evidenceNames = /^(?:(?:capture\.mp4|case\.json|precondition\.json|timeline\.json|run_meta\.json|evaluation\.json|report\.md|(?:asr|latency|mos)_summary\.json)|(?:frames|steps|asr_frames|latency_frames|mos_audio|wake_check|post_speech_frames)\/[A-Za-z0-9_.-]+\.(?:jpg|jpeg|png|wav)|utterance_logs\/step-[1-9][0-9]*\.log)$/i;
 
 function agentFor(req: Request): string | null {
   const agentId = authenticateAgentBearer(req);

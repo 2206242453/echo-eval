@@ -234,6 +234,19 @@ def test_upload_failed_and_stopped_voice_case(tmp_path):
     assert {call.args[2] for call in client.upload.call_args_list} == expected
 
 
+def test_upload_secperf_logs_for_a_case_with_an_execution_error(tmp_path):
+    case = tmp_path / "captures" / "failed-secperf"
+    expected = {"utterance_logs/step-1.log", "utterance_logs/step-2.log", "latency_summary.json"}
+    for name in expected | {"utterance_logs/unrelated.log", "s50-timing.log"}:
+        file = case / name
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.touch()
+    client = Mock()
+    progress = {"cases": [{"case_id": "12", "status": "error", "run_dir": str(case)}]}
+    assert case_rows(client, {}, tmp_path, progress, set())[0]["passed"] is None
+    assert {call.args[2] for call in client.upload.call_args_list} == expected
+
+
 @pytest.mark.parametrize("video", [True, False])
 def test_cloud_capture_enables_live_scoring(tmp_path, monkeypatch, video):
     dest = tmp_path / "captures"

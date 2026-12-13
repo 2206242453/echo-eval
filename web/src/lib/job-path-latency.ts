@@ -2,10 +2,10 @@ import { readFile } from "node:fs/promises";
 import path from "node:path";
 import type { JobMeta } from "./jobs";
 import { completedMetricKey, readJobMetric, saveJobMetric } from "./job-metric-snapshots";
+import { measuredPath, type MeasuredPath } from "./secperf-path";
 
-type ActualPath = "fast" | "medium" | "slow";
 type LatencyMetric = { count: number; meanMs: number | null };
-export type JobPathLatency = Record<ActualPath, LatencyMetric>;
+export type JobPathLatency = Record<MeasuredPath, LatencyMetric>;
 type ControlSeries = "deviceVoice" | "deviceText" | "endToEnd";
 type JobLatency = JobPathLatency & {
   asrTail: LatencyMetric;
@@ -15,7 +15,8 @@ type JobLatency = JobPathLatency & {
 
 type StepKey = { index?: number };
 type Latency = StepKey & {
-  actual_path?: ActualPath | null;
+  actual_path?: MeasuredPath | "medium" | null;
+  plan?: string;
   mode?: string;
   start_event?: string;
   end_event?: string;
@@ -46,7 +47,7 @@ type LatencySummary = {
   device_control_start_event?: string;
   asr_tail?: { utterances?: { status?: string; latency_ms?: number | null }[] };
 };
-type Sample = { actualPath: ActualPath; milliseconds: number };
+type Sample = { actualPath: MeasuredPath; milliseconds: number };
 type ControlSample = Sample & { series: ControlSeries };
 
 const pending = new Map<string, Promise<JobLatency>>();
@@ -136,8 +137,8 @@ async function readSamples(dir: string) {
   for (const index of indices) {
     const step = timelineSteps.get(index);
     const recorded = summarySteps.get(index) ?? {};
-    const actualPath = recorded.actual_path ?? step?.latency?.actual_path;
-    if (actualPath !== "fast" && actualPath !== "medium" && actualPath !== "slow") continue;
+    const actualPath = measuredPath(recorded.actual_path ?? step?.latency?.actual_path, recorded.plan ?? step?.latency?.plan);
+    if (!actualPath) continue;
 
     if (versioned) {
       const row = { ...step?.latency, ...recorded };
@@ -181,7 +182,7 @@ function currentCaptures(job: JobMeta): string[] {
 }
 
 async function aggregate(captures: string[]): Promise<JobLatency> {
-  const pathTotals = () => ({ fast: { sum: 0, count: 0 }, medium: { sum: 0, count: 0 }, slow: { sum: 0, count: 0 } });
+  const pathTotals = () => ({ fast: { sum: 0, count: 0 }, slow: { sum: 0, count: 0 } });
   const legacyTotals = pathTotals();
   const currentTotals = pathTotals();
   const controlTotals = { deviceVoice: pathTotals(), deviceText: pathTotals(), endToEnd: pathTotals() };
@@ -208,7 +209,7 @@ async function aggregate(captures: string[]): Promise<JobLatency> {
   }
   const metric = ({ count, sum }: { count: number; sum: number }) => ({ count, meanMs: count ? sum / count : null });
   const byPath = (totals: ReturnType<typeof pathTotals>) => ({
-    fast: metric(totals.fast), medium: metric(totals.medium), slow: metric(totals.slow),
+    fast: metric(totals.fast), slow: metric(totals.slow),
   });
   const legacyPaths = byPath(legacyTotals);
   return { ...(hasCurrent ? byPath(currentTotals) : legacyPaths), legacyPaths, asrTail: metric(tail),

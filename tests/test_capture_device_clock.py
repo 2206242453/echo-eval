@@ -12,6 +12,15 @@ from echo_eval.runner import excel_runner
 from echo_eval.time_display import beijing_iso
 
 
+@pytest.fixture(autouse=True)
+def stub_live_device_logcat(monkeypatch, tmp_path):
+    stream = Mock(raw=tmp_path / "empty-voice.log")
+    stream.raw.write_text("", encoding="utf-8")
+    stream.__enter__ = Mock(return_value=stream)
+    stream.__exit__ = Mock()
+    monkeypatch.setattr(excel_runner, "TimingStream", Mock(return_value=stream))
+
+
 def test_beijing_timestamp_preserves_subseconds_across_midnight():
     instant = datetime(2026, 12, 9, 23, 59, 59, 876543, tzinfo=timezone(timedelta(hours=-5)))
 
@@ -170,6 +179,10 @@ def test_capture_reads_device_clock_on_each_side_of_playback(tmp_path, monkeypat
     assert summary["asr_tail"]["mean_ms"] == 262.5
     assert not summary["enabled"]
     adb.read_voice_timing_log.assert_called_once()
+    log_folder = capture.run_dir / "utterance_logs"
+    first_log = (log_folder / "step-1.log").read_text(encoding="utf-8")
+    assert "text=识别成另一句" in first_log and "trace=voice-second" not in first_log
+    assert "trace=voice-second" in (log_folder / "step-2.log").read_text(encoding="utf-8")
     first, second = (step["device_state"] for step in timeline["steps"])
     assert first["before"]["media_volume"]["index"] == 6
     assert first["after"]["media_volume"]["index"] == 7

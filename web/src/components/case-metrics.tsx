@@ -6,6 +6,7 @@ import { CaseActualPaths } from "@/components/case-execution-details";
 import { SecPerfCloudStatus, SecPerfRawLog } from "@/components/secperf-cloud-status";
 import { formatBeijingLog, formatBeijingTime, parseBeijingTimestamp } from "@/lib/beijing-time";
 import type { CloudSecperfEvidence, SecPerfRawLogs } from "@/lib/secperf-cloud-types";
+import { measuredPath } from "@/lib/secperf-path";
 
 type AsrUtterance = {
   index?: number;
@@ -22,6 +23,7 @@ type LatencyUtterance = {
   latency_sec?: number | null;
   action_frame?: string;
   actual_path?: "fast" | "medium" | "slow" | null;
+  plan?: string;
   start_at?: string;
   end_event?: string;
   action_started_at?: string | null;
@@ -163,7 +165,11 @@ function LatencyValue({ label, value, status }: { label: string; value?: number 
   );
 }
 
-function SecControlLatencyPanel({ latency }: { latency: LatencySummary }) {
+function UtteranceLogLink({ url }: { url: string }) {
+  return <a href={url} target="_blank" rel="noreferrer" className="inline-block text-xs text-primary underline underline-offset-2">查看该句完整日志</a>;
+}
+
+function SecControlLatencyPanel({ latency, utteranceLogs }: { latency: LatencySummary; utteranceLogs: Record<number, string> }) {
   const voice = latency.input_mode === "voice";
   const fromIntent = latency.start_event === "text_intent_start";
   const fromAsrFinal = latency.device_control_start_event === "asr_final";
@@ -177,12 +183,16 @@ function SecControlLatencyPanel({ latency }: { latency: LatencySummary }) {
         {(latency.utterances ?? []).map((row, index) => {
           const step = row.index ?? index + 1;
           const tail = tailRows.get(step);
+          const actualPath = measuredPath(row.actual_path, row.plan);
+          const fullLog = utteranceLogs[step];
           return (
             <li key={step} className="space-y-2 px-3 py-3 text-sm [overflow-wrap:anywhere]">
               <div className="flex flex-wrap items-center gap-2">
                 <span className="font-medium">第 {step} 句 · {row.text}</span>
-                <CaseActualPaths paths={row.actual_path ? [row.actual_path] : []} />
-                {row.match_source === "asr_window" && <Badge variant="secondary">按时间窗口关联</Badge>}
+                <CaseActualPaths paths={actualPath ? [actualPath] : []} />
+                {(row.match_source === "asr_window" || row.match_source === "asr_final_window") && (
+                  <Badge variant="secondary">按时间窗口关联</Badge>
+                )}
               </div>
               {voice && <div className="flex flex-wrap items-center gap-2">
                 <span className="whitespace-pre-wrap">实际 ASR 转写 · {displayAsrTranscript(tail)}</span>
@@ -206,8 +216,9 @@ function SecControlLatencyPanel({ latency }: { latency: LatencySummary }) {
                 <span>目标 API 返回 {displayLatencyTime(row.action_ended_at)}</span>
               </div>
               {row.error && <p className="text-xs text-muted-foreground">{formatBeijingLog(row.error)}</p>}
+              {fullLog && <UtteranceLogLink url={fullLog} />}
               {row.cloud && <SecPerfCloudStatus evidence={row.cloud} />}
-              {row.local_logs && <SecPerfRawLog evidence={row.local_logs} label={row.cloud ? "查看端侧原始日志" : undefined} />}
+              {!fullLog && row.local_logs && <SecPerfRawLog evidence={row.local_logs} label={row.cloud ? "查看端侧原始日志" : undefined} />}
             </li>
           );
         })}
@@ -245,12 +256,14 @@ export function CaseMetricsPanels({
   mos,
   asrFrames,
   mosAudios,
+  utteranceLogs = {},
 }: {
   asr?: AsrSummary | null;
   latency?: LatencySummary | null;
   mos?: MosSummary | null;
   asrFrames?: { name: string; url: string }[];
   mosAudios?: { name: string; url: string }[];
+  utteranceLogs?: Record<number, string>;
 }) {
   const showAsr = asr && (asr.enabled !== false || (asr.total ?? 0) > 0);
   const showLat = latency && (latency.enabled !== false || (latency.total ?? 0) > 0);
@@ -281,7 +294,7 @@ export function CaseMetricsPanels({
   return (
     <div className="min-w-0 space-y-5">
       {asrTail?.length ? <AsrTailPanel utterances={asrTail} /> : null}
-      {showLat && combinedLatency && <SecControlLatencyPanel latency={latency} />}
+      {showLat && combinedLatency && <SecControlLatencyPanel latency={latency} utteranceLogs={utteranceLogs} />}
       {showAsr ? (
         <section className="min-w-0 space-y-3 rounded-xl border bg-card p-4 shadow-sm sm:p-5">
           <div className="flex flex-wrap items-baseline justify-between gap-2">

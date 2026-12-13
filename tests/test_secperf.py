@@ -1,10 +1,12 @@
+import json
 from datetime import datetime, timedelta, timezone
 from urllib.parse import quote
 
 import pytest
 
 from echo_eval.device.secperf import summarize_secperf
-from echo_eval.runner.secperf_asr import apply_voice_control_latency, summarize_asr_tail
+from echo_eval.runner.secperf_asr import apply_voice_control_latency, summarize_asr_tail, summarize_voice_secperf
+from echo_eval.runner.utterance_logs import write_utterance_logs
 
 
 BASE = datetime(2026, 12, 2, 6, 0, tzinfo=timezone.utc)
@@ -50,10 +52,8 @@ def voice_step(index, text, before, after):
     }
 
 
-@pytest.mark.parametrize(("route", "expected"), [
-    ("GUI_TEXT", "medium"), ("GUI_VISION", "slow"), (None, None),
-])
-def test_control_v2_measures_both_voice_intervals_by_target_route(route, expected):
+@pytest.mark.parametrize("route", ["GUI_TEXT", "GUI_VISION", "fast", None])
+def test_control_v2_measures_both_voice_intervals_as_slow_for_a_cloud_plan(route):
     raw = "\n".join([
         event(210, "wake", "ASR", "START", "source=VOICE"),
         event(445, "actual", "INPUT", "START", "source=VOICE requestId=voice-2"),
@@ -71,7 +71,7 @@ def test_control_v2_measures_both_voice_intervals_by_target_route(route, expecte
     assert (summary["schema_version"], summary["input_mode"]) == (2, "voice")
     assert (row["device_received_event"], row["device_request_id"]) == ("INPUT START", "voice-2")
     assert row["match_source"] == "asr_window"
-    assert row["actual_path"] == expected
+    assert row["actual_path"] == "slow"
     assert row["action"] == "gui_click_by_point"
     assert summary["device_control_start_event"] == "asr_final"
     [tail] = summary["asr_tail"]["utterances"]
@@ -91,7 +91,7 @@ def test_control_v2_uses_route_for_associated_cloud_session_only():
     ])
     [row] = summarize_secperf(raw, [voice_step(1, "点击按钮", 100, 300)], text_mode=False,
                               enabled=True, window_sec=8, control_metrics=True)["utterances"]
-    assert row["actual_path"] == "medium"
+    assert row["actual_path"] == "slow"
 
 
 def test_control_v2_keeps_end_to_end_when_compact_log_lacks_ingress():
@@ -337,6 +337,65 @@ def compact_cloud(ms, reply_session="session-1"):
     ]
 
 
+@pytest.mark.parametrize(("use_cloud", "path"), [(False, "fast"), (True, "slow")])
+def test_compact_voice_uses_final_length_to_find_target_action(use_cloud, path):
+    raw = [event(310, "asr-1", "ASR", "FINAL", "turn=u-first textLen=5")]
+    if use_cloud:
+        raw.extend([
+            *compact_intent(330, 5),
+            *compact_operation(350, "plan_123_0", "gui_screenshot"),
+            *compact_cloud(400),
+            *compact_operation(940, "cloud_volume", "sys_volume_up"),
+        ])
+    else:
+        raw.extend([
+            *compact_intent(330, 5, "[sys_volume_up]"),
+            *compact_operation(940, "plan_is_123_0", "sys_volume_up"),
+        ])
+    steps = [voice_step(1, "调高音量", 100, 300)]
+    summary = summarize_voice_secperf(steps, "\n".join(raw), "", enabled=True, window_sec=8)
+
+    [row] = summary["utterances"]
+    assert (row["action"], row["actual_path"], row["match_source"]) == ("sys_volume_up", path, "asr_final_window")
+    assert row["device_control_ms"] == 638
+    assert row["end_to_end_control_ms"] == 648
+
+
+def test_compact_voice_final_cannot_recover_an_earlier_intent_or_a_future_one():
+    raw = "\n".join([
+        *compact_intent(240, 5, "[sys_volume_up]"),
+        *compact_operation(280, "plan_is_1", "sys_volume_up"),
+        event(310, "asr-1", "ASR", "FINAL", "turn=u-first textLen=5"),
+        *compact_intent(510, 5, "[sys_volume_down]"),
+        *compact_operation(535, "plan_is_2", "sys_volume_down"),
+    ])
+    steps = [voice_step(1, "调高音量", 100, 300), voice_step(2, "请调低音量", 500, 560)]
+    first, second = summarize_voice_secperf(steps, raw, "", enabled=True, window_sec=8)["utterances"]
+    assert first["status"] == "no_trace"
+    assert first["action_ended_at"] is None
+    assert second["action"] == "sys_volume_down"
+
+
+def test_complete_utterance_log_keeps_all_window_lines_and_scopes_late_replies(tmp_path):
+    first_intent = compact_intent(150, 4)
+    extra_lines = [event(151 + i, "-", "VAD", "SPEECH_END", f"sample={i}") for i in range(100)]
+    next_intent = compact_intent(550, 4)
+    late_reply = event(720, "-", "CLOUD", "RX_RECEIVED",
+                       "clientSessionId=session-1 messageType=TaskStatusReport taskStatus=TaskCompleted")
+    raw = "\n".join([*first_intent, *extra_lines, *compact_cloud(251), *next_intent, late_reply])
+    steps = [voice_step(1, "点击播放", 100, 250), voice_step(2, "点击收藏", 500, 600)]
+    voice_line = "AISF_VOICE_TIMING: " + json.dumps({"event": "ASR_FINAL", "observed_at_ms": BASE_MS + 190})
+    summary = summarize_voice_secperf(steps, raw, voice_line, enabled=True, window_sec=1)
+    assert summary["utterances"][0]["action_ended_at"] is None
+    write_utterance_logs(tmp_path, steps, summary, raw, voice_line, text_mode=False, window_sec=1, read_errors=[])
+
+    first = (tmp_path / "utterance_logs" / "step-1.log").read_text(encoding="utf-8").splitlines()
+    second = (tmp_path / "utterance_logs" / "step-2.log").read_text(encoding="utf-8").splitlines()
+    assert all(line in first for line in [*first_intent, *extra_lines, voice_line, late_reply])
+    assert next_intent[0] not in first and next_intent[0] in second
+    assert extra_lines[-1] not in second and late_reply not in second
+
+
 def test_compact_text_log_matches_fast_and_cloud_actions_when_trace_is_absent():
     raw = "\n".join([
         *compact_intent(150, 4, "[sys_volume_up, sys_volume_down]"),
@@ -499,7 +558,8 @@ def test_cloud_task_completion_and_an_unverified_file_reference_are_independent(
     assert row["cloud"]["request_status"] == "sent_image_unverified"
     assert row["cloud"]["reply_status"] == "received"
     assert row["cloud"]["execution_status"] == "not_observed"
-    assert row["actual_path"] is None
+    assert row["actual_path"] == "slow"
+    assert row["action_ended_at"] is None
 
 
 def test_raw_cloud_log_keeps_order_and_bounds_streaming_records():

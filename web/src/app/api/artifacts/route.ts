@@ -16,6 +16,7 @@ const MIME: Record<string, string> = {
   ".mp4": "video/mp4",
   ".json": "application/json",
   ".md": "text/markdown; charset=utf-8",
+  ".log": "text/plain; charset=utf-8",
 };
 
 export async function GET(req: Request) {

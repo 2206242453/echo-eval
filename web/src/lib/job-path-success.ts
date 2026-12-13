@@ -1,12 +1,11 @@
 import path from "node:path";
 import { getJobCaseStatus, getManualCaseVerdict } from "./job-case-status";
 import { completedMetricKey, readJobMetric, saveJobMetric } from "./job-metric-snapshots";
-import type { JobPathLatency } from "./job-path-latency";
 import { resolveJobDataset, type JobMeta } from "./jobs";
 import { repoRoot } from "./paths";
 import { runPythonModule } from "./python-settings";
 
-export type JobPathSuccess = Record<"overall" | keyof JobPathLatency, {
+export type JobPathSuccess = Record<"overall" | "fast" | "medium" | "slow", {
   passed: number;
   count: number;
 }>;

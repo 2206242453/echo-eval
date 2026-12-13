@@ -374,7 +374,7 @@ export function RunsListClient({ initialJobs }: { initialJobs: JobSummary[] }) {
                   </dd>
                 </dl>
                 {pathMetrics.map(({ key, label, dot }) => {
-                  const latency = jobLatency?.[key];
+                  const latency = key === "medium" ? undefined : jobLatency?.[key];
                   const success = jobSuccess?.[key];
                   return (
                     <div key={key} className="col-span-2 min-w-0 bg-card px-3 py-2.5 xl:col-span-1">
@@ -389,13 +389,13 @@ export function RunsListClient({ initialJobs }: { initialJobs: JobSummary[] }) {
                             {success?.count ? <span className="text-[11px] font-normal text-muted-foreground">{success.passed}/{success.count} 句</span> : null}
                           </dd>
                         </div>
-                        <div className="flex flex-wrap items-baseline justify-between gap-x-2" title={pathLatencyMethod}>
+                        {key !== "medium" && <div className="flex flex-wrap items-baseline justify-between gap-x-2" title={pathLatencyMethod}>
                           <dt className="text-xs text-muted-foreground">实测平均时延 <span className="sr-only">{pathLatencyMethod}</span></dt>
                           <dd className="flex flex-wrap items-baseline gap-x-1.5 font-semibold">
                             {latency?.meanMs != null ? `${(latency.meanMs / 1000).toFixed(3)} 秒` : pathLatency.status === "loading" ? "…" : "—"}
                             {latency?.count ? <span className="text-[11px] font-normal text-muted-foreground">{latency.count} 句</span> : null}
                           </dd>
-                        </div>
+                        </div>}
                       </dl>
                     </div>
                   );

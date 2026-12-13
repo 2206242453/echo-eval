@@ -21,7 +21,7 @@ def secperf(ms, trace, event, tail=""):
 
 
 def voice(ms, event="ASR_FINAL", **extra):
-    time = (BASE + timedelta(milliseconds=ms)).strftime("%Y-%m-%d %H:%M:%S.%f %z")
+    time = (BASE + timedelta(milliseconds=ms, hours=8)).strftime("%Y-%m-%d %H:%M:%S.%f +08:00")
     return "AISF_VOICE_TIMING: " + json.dumps({
         "time": time, "event": event, "run": "boot", "request_id": "request",
         "generation": 2, "session_id": "session", "turn": "first", "text": "减小音量", **extra,
@@ -101,6 +101,24 @@ def test_metadata_only_finals_keep_follow_up_turns_on_the_same_trace_separate():
     assert (first["asr_text_length"], second["asr_text_length"]) == (6, 4)
     assert first["asr_text"] is second["text_differs"] is None
     assert summary["measured"] == 2
+
+
+def test_metadata_only_final_uses_transcript_from_the_same_logcat_turn():
+    raw = secperf(320, "shared", "FINAL", "turn=first textLen=5")
+    voice_log = "\n".join([
+        voice(309, turn="other", text="请增大音量"),
+        voice(318, text="调大音量。"),
+    ])
+    [row] = summarize_asr_tail([step(1, 110, 300)], raw, voice_log, window_sec=1, log_errors=[])["utterances"]
+    assert (row["source"], row["latency_ms"], row["asr_text"], row["text_differs"]) == (
+        "secperf", 20, "调大音量。", True,
+    )
+
+
+def test_metadata_only_final_keeps_transcript_empty_when_same_turn_length_differs():
+    raw = secperf(320, "shared", "FINAL", "turn=first textLen=5")
+    [row] = summarize_asr_tail([step(1, 110, 300)], raw, voice(318), window_sec=1, log_errors=[])["utterances"]
+    assert (row["asr_text"], row["asr_text_length"], row["latency_ms"]) == (None, 5, 20)
 
 
 def test_metadata_only_finals_in_the_same_window_must_be_unambiguous():

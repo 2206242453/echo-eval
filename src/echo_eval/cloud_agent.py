@@ -213,7 +213,7 @@ def case_rows(client: CloudClient, job: dict, folder: Path, progress: dict, done
                 rel = file.relative_to(run_dir)
                 legacy = rel.as_posix() in TOP_FILES or (
                     len(rel.parts) == 2 and rel.parts[0] in MEDIA_DIRS and file.suffix.lower() in {".jpg", ".jpeg", ".png", ".wav"}
-                )
+                ) or re.fullmatch(r"utterance_logs/step-[1-9][0-9]*\.log", rel.as_posix()) is not None
                 allowed = TURN_FILE.fullmatch(rel.as_posix()) if job.get("taskType") == "dialogue-voice" else legacy
                 upload_name = rel.as_posix()
                 if (job.get("taskType") == "dialogue-voice" and job.get("voiceCaseVideo") is True

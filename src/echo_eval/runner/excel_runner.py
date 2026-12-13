@@ -57,7 +57,9 @@ from echo_eval.precondition import (
 )
 from echo_eval.precondition.cache import PreconditionCache
 from echo_eval.precondition.deterministic import match_system_setting
-from echo_eval.runner.secperf_asr import apply_voice_control_latency, summarize_asr_tail
+from echo_eval.runner.secperf_asr import summarize_voice_secperf
+from echo_eval.runner.utterance_logs import write_utterance_logs
+from echo_eval.runner.voice_capture import TimingStream
 from echo_eval.runner.progress import (
     finish_batch,
     init_progress,
@@ -777,35 +779,66 @@ def _capture_one_case(
     scrcpy_proc = None
     scrcpy_meta = None
     proc = None
+    voice_stream = None
+    voice_log, voice_error = "", ""
+
+    def finish_voice_stream() -> None:
+        nonlocal voice_stream, voice_log, voice_error
+        if voice_stream is None:
+            return
+        stream, voice_stream = voice_stream, None
+        try:
+            try:
+                stream.check_live()
+            finally:
+                stream.__exit__()
+        except (OSError, RuntimeError) as exc:
+            voice_error = str(exc)
+        try:
+            voice_log = stream.raw.read_text(encoding="utf-8")
+        except OSError as exc:
+            voice_error = voice_error or str(exc)
 
     def save_secperf() -> dict[str, Any]:
         raw, error = "", ""
+        logcat, logcat_error = "", ""
         if timeline["steps"]:
             try:
                 raw = adb.read_secperf_log()
             except (AdbError, OSError) as exc:
                 error = str(exc)
                 print(f"[echo-eval][warn] SecPerf case={case.case_id}: {error}", flush=True)
-        summary = summarize_secperf(
-            raw, timeline["steps"], text_mode=text_mode, enabled=cfg.latency.enabled,
-            window_sec=cfg.latency.window_sec, read_error=error, control_metrics=True,
-        )
-        if not text_mode and timeline["steps"]:
-            voice_log, voice_error = "", ""
-            try:
-                voice_log = adb.read_voice_timing_log()
-            except (AdbError, OSError) as exc:
-                voice_error = str(exc)
-                print(f"[echo-eval][warn] ASR 尾字 case={case.case_id}: {voice_error}", flush=True)
-            summary["asr_tail"] = summarize_asr_tail(
-                timeline["steps"], raw, voice_log,
-                window_sec=cfg.latency.window_sec,
-                log_errors=[message for message in (error, voice_error) if message],
+        if text_mode or not timeline["steps"]:
+            summary = summarize_secperf(
+                raw, timeline["steps"], text_mode=text_mode, enabled=cfg.latency.enabled,
+                window_sec=cfg.latency.window_sec, read_error=error, control_metrics=True,
             )
-            apply_voice_control_latency(timeline["steps"], summary)
+        else:
+            finish_voice_stream()
+            logcat = voice_log
+            logcat_error = voice_error
+            if not logcat or logcat_error:
+                try:
+                    retained = adb.read_voice_timing_log()
+                    logcat = "\n".join(dict.fromkeys((*logcat.splitlines(), *retained.splitlines())))
+                except (AdbError, OSError) as exc:
+                    logcat_error = logcat_error or str(exc)
+            if logcat_error:
+                print(f"[echo-eval][warn] ASR 尾字 case={case.case_id}: {logcat_error}", flush=True)
+            summary = summarize_voice_secperf(
+                timeline["steps"], raw, logcat, enabled=cfg.latency.enabled, window_sec=cfg.latency.window_sec,
+                secperf_error=error, voice_error=logcat_error,
+            )
         (run_dir / "latency_summary.json").write_text(
             json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8",
         )
+        try:
+            write_utterance_logs(
+                run_dir, timeline["steps"], summary, raw, "" if text_mode else logcat, text_mode=text_mode,
+                window_sec=cfg.latency.window_sec, read_errors=[error] if text_mode else [error, logcat_error],
+            )
+        except OSError as exc:
+            print(f"[echo-eval][warn] 逐句设备日志 case={case.case_id}: {exc}", flush=True)
         return summary
 
     def sample_device_time(phase: str) -> tuple[str, float]:
@@ -817,6 +850,11 @@ def _capture_one_case(
         return beijing_iso(observed), round((observed - recording_reference).total_seconds(), 3)
 
     try:
+        if not text_mode:
+            try:
+                voice_stream = TimingStream(adb, run_dir).__enter__()
+            except OSError as exc:
+                voice_error = str(exc)
         for attempt in range(2 if use_scrcpy else 1):
             recording_reference = _read_case_device_time(adb, case.case_id, "录屏启动前", retry_timeout=True)
             recording_timer = time.monotonic()
@@ -997,6 +1035,12 @@ def _capture_one_case(
                     time.sleep(remaining)
             action = "文字广播" if text_mode else "语音播放"
             started_at, start_offset = sample_device_time(f"第 {step_i} 条语料{action}前")
+            step_record = dict(item)
+            if text_mode:
+                step_record.update(broadcast_started_at=started_at, broadcast_start_offset_sec=start_offset)
+            else:
+                step_record.update(play_started_at=started_at, play_offset_sec=start_offset)
+            timeline["steps"].append(step_record)
             if text_mode:
                 adb.send_sec_control_text(item["text"])
             else:
@@ -1004,21 +1048,9 @@ def _capture_one_case(
             # A delayed retry here would no longer represent the dispatch or playback end.
             ended_at, end_offset = sample_device_time(f"第 {step_i} 条语料{action}后")
             if text_mode:
-                timing = {
-                    "broadcast_started_at": started_at,
-                    "broadcast_start_offset_sec": start_offset,
-                    "broadcast_returned_at": ended_at,
-                    "broadcast_return_offset_sec": end_offset,
-                }
+                step_record.update(broadcast_returned_at=ended_at, broadcast_return_offset_sec=end_offset)
             else:
-                timing = {
-                    "play_started_at": started_at,
-                    "play_offset_sec": start_offset,
-                    "play_ended_at": ended_at,
-                    "play_end_offset_sec": end_offset,
-                }
-            step_record = {**item, **timing}
-            timeline["steps"].append(step_record)
+                step_record.update(play_ended_at=ended_at, play_end_offset_sec=end_offset)
 
             mos_info: dict[str, Any] = {"enabled": bool(cfg.mos.enabled)}
             mic_proc = None
@@ -1195,6 +1227,7 @@ def _capture_one_case(
                 print(f"[echo-eval][warn] 保存中断用例的 SecPerf 结果失败: {exc}", flush=True)
         raise
     finally:
+        finish_voice_stream()
         if recorder_pid_file:
             try:
                 adb.rm_remote(recorder_pid_file)

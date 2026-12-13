@@ -179,7 +179,7 @@ export default function GuidePage() {
               <dl className="divide-y rounded-xl border bg-secondary/25 [&>div]:grid [&>div]:gap-1 [&>div]:px-3 [&>div]:py-3 sm:[&>div]:grid-cols-[6.75rem_minmax(0,1fr)]">
                 <div><dt className="font-semibold text-primary">GUI 成功率</dt><dd>按预期结果评判界面证据。音量、亮度和静音先看截图，截图不足时参考当前轮次的 ADB 前后读数。</dd></div>
                 <div><dt className="font-semibold text-primary">ASR 准确率</dt><dd>在语音模式下，将 S50 显示的识别结果与正式语料对比。</dd></div>
-                <div><dt className="font-semibold text-primary">时延</dt><dd>ADB 文字从 S50 开始意图处理（SecPerf INTENT START）到目标 API 返回计算端侧操控时延。语音用例记录 ASR 尾字、端侧操控和端到端操控时延。看板按实测快、中、慢路径汇总操控时延。</dd></div>
+                <div><dt className="font-semibold text-primary">时延和日志</dt><dd>ADB 文字从 S50 开始意图处理（SecPerf INTENT START）到目标 API 返回计算端侧操控时延。语音用例记录 ASR 尾字、端侧操控和端到端操控时延。看板按实测快、慢路径汇总操控时延，用例详情可查看每句完整日志。</dd></div>
                 <div><dt className="font-semibold text-primary">MOS</dt><dd>评估设备回复音质。音频可从 scrcpy 录屏或电脑麦克风获得；无有效回复时可显示 N/A。</dd></div>
               </dl>
               <p className="break-words text-muted-foreground">任务日志默认在 <code>artifacts/web/jobs/</code>，用例录屏、时间线和评判内容在各用例的输出目录。清理任务媒体可释放磁盘空间并保留文字评判结果。</p>

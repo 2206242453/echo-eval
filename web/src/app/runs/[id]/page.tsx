@@ -19,6 +19,7 @@ import { RunCaseRow } from "@/components/run-case-row";
 import { RunExportButton } from "@/components/run-export-button";
 import { RunRerunControls } from "@/components/run-rerun-controls";
 import { RunStatusBadge, RunTaskControls } from "@/components/run-task-controls";
+import { measuredPath } from "@/lib/secperf-path";
 
 export const dynamic = "force-dynamic";
 
@@ -46,13 +47,12 @@ function MetricTile({ label, value, Icon, color, count, countUnit = "条" }: {
 
 const pathLatencyTiles = [
   { path: "fast", label: "实测快路径平均时延", color: "bg-emerald-50 text-emerald-700" },
-  { path: "medium", label: "实测中路径平均时延", color: "bg-amber-50 text-amber-800" },
   { path: "slow", label: "实测慢路径平均时延", color: "bg-orange-50 text-orange-800" },
 ] as const;
 
 function PathLatencyTiles({ metrics }: { metrics?: JobPathLatency }) {
   return (
-    <section aria-label="按实测路径统计平均时延" aria-busy={!metrics} className="grid grid-cols-3 gap-2 sm:gap-3">
+    <section aria-label="按实测路径统计平均时延" aria-busy={!metrics} className="grid grid-cols-2 gap-2 sm:gap-3">
       {pathLatencyTiles.map(({ path, label, color }) => {
         const metric = metrics?.[path];
         return (
@@ -148,7 +148,7 @@ export default async function RunDetailPage({ params, searchParams }: {
     matchingCases = matchingCases.filter(({ caseId, c, r, currentResult }) => {
       const corpusPaths = c?.path_labels ?? r?.path_labels ?? pathLabelsById.get(caseId);
       const actualPaths = currentResult?.metrics?.actual_paths;
-      return corpusPaths?.includes(categoryLabel) || actualPaths?.some((path) => path === activeCategory);
+      return corpusPaths?.includes(categoryLabel) || actualPaths?.some((path) => measuredPath(path) === activeCategory);
     });
   }
   const filterCounts = matchingCases === cases ? resultCounts : countResults(matchingCases);

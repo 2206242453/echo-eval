@@ -109,14 +109,12 @@ def _input_event(fields: dict[str, str], text_mode: bool) -> str | None:
     return f"{stage} {event}"
 
 
-def _actual_path(action: _TargetAction, cloud: dict[str, Any] | None) -> str | None:
-    if action.paths:
-        return next(iter(action.paths)) if len(action.paths) == 1 else None
+def _actual_path(action: _TargetAction) -> str | None:
+    if action.plan.startswith("cloud_"):
+        return "slow"
     if action.plan.startswith(_LOCAL_PLANS):
         return "fast"
-    if cloud and cloud.get("execution_plan") == action.plan:
-        return cloud.get("actual_path")
-    return None
+    return next(iter(action.paths)) if len(action.paths) == 1 else None
 
 
 def _control_measurements(
@@ -166,6 +164,7 @@ def _is_intent_start(fields: dict[str, str]) -> bool:
 
 def _match_compact_step(
     events: list[SecPerfEvent], intent_deadline: int, text: str, later_events: tuple[SecPerfEvent, ...],
+    voice_final: tuple[datetime, int] | None = None,
 ) -> tuple[dict[str, Any], list[_TargetAction], list[SecPerfEvent]]:
     intent_indices = [
         i for i, entry in enumerate(events)
@@ -179,12 +178,18 @@ def _match_compact_step(
     intent_entry = events[intent_index]
     intent = intent_entry.fields
     # Android's String.length() counts UTF-16 code units.
+    match_source = "intent_window"
     if intent.get("textLen") != str(len(text.encode("utf-16-le")) // 2):
-        return {}, [], []
+        if voice_final is None:
+            return {}, [], []
+        final_at, final_length = voice_final
+        if intent_entry.epoch_ms < _epoch_ms(final_at) or intent.get("textLen") != str(final_length):
+            return {}, [], []
+        match_source = "asr_final_window"
 
     result = {
         "status": "no_action",
-        "match_source": "intent_window",
+        "match_source": match_source,
         "intent_started_at": beijing_iso(_EPOCH + timedelta(milliseconds=intent_entry.epoch_ms)),
     }
     # A later intent can start outside the text broadcast bracket but within
@@ -233,6 +238,7 @@ def summarize_secperf(
     window_sec: float,
     read_error: str = "",
     control_metrics: bool = False,
+    voice_finals: dict[int, tuple[datetime, int]] | None = None,
 ) -> dict[str, Any]:
     """Set step latency evidence and return the case summary in Beijing time."""
     before_key = "broadcast_started_at" if text_mode else "play_started_at"
@@ -378,9 +384,12 @@ def summarize_secperf(
                 bracket_end = observation_ms + 1 if text_mode else stop_at
                 evidence, actions, log_scope = _match_compact_step(
                     compact_events[first:last], bracket_end, step["text"], tuple(compact_events[last:reply_stop]),
+                    (voice_finals or {}).get(step["index"]) if not text_mode else None,
                 )
                 row.update(evidence)
 
+            if not actions and row.get("cloud", {}).get("actual_path") == "slow":
+                row["actual_path"] = "slow"
             if actions:
                 action = actions[0]
                 action_start = _EPOCH + timedelta(milliseconds=action.start_event.epoch_ms)
@@ -389,7 +398,7 @@ def summarize_secperf(
                     if action.end_event is not None else None
                 )
                 if control_metrics:
-                    path = _actual_path(action, row.get("cloud"))
+                    path = _actual_path(action)
                 else:
                     path = "slow" if any(item.plan.startswith("cloud_") for item in actions) else (
                         "fast" if action.plan.startswith(_LOCAL_PLANS) else None

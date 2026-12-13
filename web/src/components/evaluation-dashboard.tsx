@@ -19,10 +19,9 @@ type TrendConfig = {
   includeTitleInColumns?: boolean;
 };
 
-function controlTrend(title: string, description: string, keys: Record<"fast" | "medium" | "slow", DashboardMetric>): TrendConfig {
+function controlTrend(title: string, description: string, keys: Record<"fast" | "slow", DashboardMetric>): TrendConfig {
   return { title, description, unit: "ms", includeTitleInColumns: true, series: [
     { key: keys.fast, label: "快路径", color: "#059669" },
-    { key: keys.medium, label: "中路径", color: "#a16207" },
     { key: keys.slow, label: "慢路径", color: "#d2661d" },
   ] };
 }

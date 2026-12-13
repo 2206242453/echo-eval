@@ -1,5 +1,6 @@
 import { Badge } from "@/components/ui/badge";
 import { formatBeijingLog, formatBeijingTime, parseBeijingTimestamp } from "@/lib/beijing-time";
+import { measuredPath, type MeasuredPath } from "@/lib/secperf-path";
 
 const pathBadgeColors = new Map([
   ["快路径", "border-emerald-200 bg-emerald-100 text-emerald-800"],
@@ -28,13 +29,13 @@ export function CasePathLabels({ pathLabels }: { pathLabels?: string[] }) {
   );
 }
 
-export function CaseActualPaths({ paths }: { paths: Array<"fast" | "medium" | "slow"> }) {
+export function CaseActualPaths({ paths }: { paths: Array<MeasuredPath | "medium"> }) {
+  const actualPaths = [...new Set(paths.map((path) => measuredPath(path)).filter((path) => path !== undefined))];
   return (
     <span className="inline-flex flex-wrap items-center gap-1.5 text-xs" aria-label="实际执行类型">
-      {paths.length ? paths.map((path) => {
-        const label = { fast: "快路径", medium: "中路径", slow: "慢路径" }[path];
-        return <CasePathBadge key={path} label={label} />;
-      }) : <span className="text-muted-foreground">未确认</span>}
+      {actualPaths.length ? actualPaths.map((path) => (
+        <CasePathBadge key={path} label={path === "fast" ? "快路径" : "慢路径"} />
+      )) : <span className="text-muted-foreground">未确认</span>}
     </span>
   );
 }

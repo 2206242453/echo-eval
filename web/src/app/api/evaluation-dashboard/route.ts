@@ -59,7 +59,7 @@ export async function GET(request: Request) {
         }
       }
       for (const series of ["deviceVoice", "deviceText", "endToEnd"] as const) {
-        for (const path of ["fast", "medium", "slow"] as const) {
+        for (const path of ["fast", "slow"] as const) {
           const { count, meanMs } = latency.control[series][path];
           if (count > 0 && meanMs !== null && Number.isFinite(meanMs)) {
             metrics[controlLatencyKeys[series][path]] = { value: meanMs, samples: `${count} 句` };
