@@ -216,3 +216,21 @@ def summarize_asr_tail(
     if log_errors:
         summary["log_errors"] = log_errors
     return summary
+
+
+def apply_voice_control_latency(steps: list[dict[str, Any]], summary: dict[str, Any]) -> None:
+    """Use the same accepted ASR final for both ASR tail and device control timing."""
+    summary["device_control_start_event"] = "asr_final"
+    for step, row, tail in zip(steps, summary["utterances"], summary["asr_tail"]["utterances"], strict=True):
+        start = _read_time(tail["end_at"])
+        end = _read_time(row["action_ended_at"])
+        measurement: dict[str, Any] = {
+            "device_control_start_event": "asr_final",
+            "device_control_started_at": tail["end_at"],
+        }
+        if summary["enabled"] and start is not None and end is not None:
+            elapsed = round((end - start).total_seconds() * 1000, 3)
+            measurement.update(device_control_ms=elapsed,
+                               device_control_status="action_before_start" if elapsed < 0 else "measured")
+        row.update(measurement)
+        step["latency"].update(measurement)

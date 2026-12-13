@@ -57,7 +57,7 @@ from echo_eval.precondition import (
 )
 from echo_eval.precondition.cache import PreconditionCache
 from echo_eval.precondition.deterministic import match_system_setting
-from echo_eval.runner.secperf_asr import summarize_asr_tail
+from echo_eval.runner.secperf_asr import apply_voice_control_latency, summarize_asr_tail
 from echo_eval.runner.progress import (
     finish_batch,
     init_progress,
@@ -270,6 +270,9 @@ def _write_report(path: Path, case: EvalCase, payload: dict[str, Any]) -> None:
                 from_intent = lat.get("start_event") == "text_intent_start"
                 start_label = "开始意图处理" if from_intent else "SDK 收到指令"
                 device_start = row.get("intent_started_at" if from_intent else "device_received_at")
+                if lat.get("device_control_start_event") == "asr_final":
+                    start_label = "ASR 终稿"
+                    device_start = row.get("device_control_started_at")
                 lines.append(
                     f"  - 端侧操控时延 `{row.get('device_control_ms')}` ms，"
                     f"{start_label} `{device_start or '—'}`，"
@@ -705,6 +708,7 @@ def _capture_one_case(
                 window_sec=cfg.latency.window_sec,
                 log_errors=[message for message in (error, voice_error) if message],
             )
+            apply_voice_control_latency(timeline["steps"], summary)
         (run_dir / "latency_summary.json").write_text(
             json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8",
         )

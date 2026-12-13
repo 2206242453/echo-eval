@@ -43,6 +43,7 @@ type TimelineStep = StepKey & {
 type LatencySummary = {
   mode?: string; start_event?: string; end_event?: string; enabled?: boolean; utterances?: Latency[];
   schema_version?: number; input_mode?: "text" | "voice";
+  device_control_start_event?: string;
   asr_tail?: { utterances?: { status?: string; latency_ms?: number | null }[] };
 };
 type Sample = { actualPath: ActualPath; milliseconds: number };
@@ -142,7 +143,11 @@ async function readSamples(dir: string) {
       const row = { ...step?.latency, ...recorded };
       const device = row.device_control_ms;
       const endToEnd = row.end_to_end_control_ms;
-      if (row.device_control_status === "measured" && typeof device === "number" && Number.isFinite(device) && device >= 0) {
+      const usableDevice = voice
+        ? summary?.device_control_start_event === "asr_final" &&
+          (row.device_control_status === "measured" || row.device_control_status === "action_before_start")
+        : row.device_control_status === "measured" && typeof device === "number" && device >= 0;
+      if (usableDevice && typeof device === "number" && Number.isFinite(device)) {
         control.push({ series: voice ? "deviceVoice" : "deviceText", actualPath, milliseconds: device });
         if (!voice) paths.push({ actualPath, milliseconds: device });
       }

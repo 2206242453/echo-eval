@@ -4,6 +4,7 @@ from urllib.parse import quote
 import pytest
 
 from echo_eval.device.secperf import summarize_secperf
+from echo_eval.runner.secperf_asr import apply_voice_control_latency, summarize_asr_tail
 
 
 BASE = datetime(2026, 12, 2, 6, 0, tzinfo=timezone.utc)
@@ -58,17 +59,23 @@ def test_control_v2_measures_both_voice_intervals_by_target_route(route, expecte
         event(445, "actual", "INPUT", "START", "source=VOICE requestId=voice-2"),
         entry(455, "actual", "返回桌面", request_id="voice-2"),
         *operation(460, "actual", "preparation", "gui_screenshot"),
+        event(500, "actual", "ASR", "FINAL", "source=VOICE requestId=voice-2 text=返回桌面"),
         *operation(672, "actual", "cloud_2" + (f" route={route}" if route else ""), "gui_click_by_point"),
     ])
-    summary = summarize_secperf(raw, [voice_step(1, "点击播放", 100, 300)], text_mode=False,
+    steps = [voice_step(1, "点击播放", 100, 300)]
+    summary = summarize_secperf(raw, steps, text_mode=False,
                                 enabled=True, window_sec=8, control_metrics=True)
+    summary["asr_tail"] = summarize_asr_tail(steps, raw, "", window_sec=8, log_errors=[])
+    apply_voice_control_latency(steps, summary)
     [row] = summary["utterances"]
     assert (summary["schema_version"], summary["input_mode"]) == (2, "voice")
     assert (row["device_received_event"], row["device_request_id"]) == ("INPUT START", "voice-2")
     assert row["match_source"] == "asr_window"
     assert row["actual_path"] == expected
     assert row["action"] == "gui_click_by_point"
-    assert row["device_control_ms"] == 235
+    assert summary["device_control_start_event"] == "asr_final"
+    assert row["device_control_started_at"] == summary["asr_tail"]["utterances"][0]["end_at"]
+    assert row["device_control_ms"] == steps[0]["latency"]["device_control_ms"] == 180
     assert row["end_to_end_control_ms"] == 380
 
 
@@ -93,7 +100,7 @@ def test_control_v2_keeps_end_to_end_when_compact_log_lacks_ingress():
     ])
     [row] = summarize_secperf(raw, [voice_step(1, "返回", 100, 300)], text_mode=False,
                               enabled=True, window_sec=8, control_metrics=True)["utterances"]
-    assert row["device_control_status"] == "no_ingress"
+    assert row["device_control_status"] == "no_asr_final"
     assert row["device_received_at"] is row["device_control_ms"] is None
     assert row["end_to_end_control_ms"] == 18
     assert row["local_logs"]["raw_log_lines"] == raw.splitlines()
@@ -421,7 +428,8 @@ def test_failed_upload_can_send_without_image_and_run_cloud_action():
               "clientSessionId=slow-1 messageType=UserOutput streamStatus=Running taskId=cloud-1"),
         event(500, "-", "CLOUD", "RX_RECEIVED",
               "clientSessionId=slow-1 messageType=UserOutput streamStatus=Completed taskId=cloud-1"),
-        *compact_operation(530, "cloud_command", "sys_volume_up"),
+        *[line.replace("thread=agent", "thread=cloud-executor")
+          for line in compact_operation(530, "cloud_command", "sys_volume_up")],
     ]).replace("plan=cloud_command success=true", "plan=cloud_command success=false")
     [row] = summarize_secperf(
         raw, [text_step(1, "调高音量", 100, 250)], text_mode=True, enabled=True, window_sec=8,
@@ -429,6 +437,7 @@ def test_failed_upload_can_send_without_image_and_run_cloud_action():
 
     assert row["actual_path"] == "slow"
     assert row["action_started_at"] == "2026-12-02T14:00:00.530000+08:00"
+    assert row["action_ended_at"] == "2026-12-02T14:00:00.538000+08:00"
     cloud = row["cloud"]
     assert cloud["screenshot_status"] == "failed"
     assert cloud["screenshot_reason"] == "UPLOAD_TRANSPORT_NETWORK"

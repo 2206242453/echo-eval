@@ -10,7 +10,7 @@ const schema = 1;
 export function completedMetricKey(job: JobMeta, metric: JobMetric): string | undefined {
   if (job.status === "queued" || job.status === "running") return undefined;
   const verdicts = metric === "path-latency" ? undefined : Object.entries(job.manualVerdicts ?? {}).sort();
-  return JSON.stringify([metric === "path-latency" ? 4 : schema, job.status, job.createdAt, job.startedAt, job.finishedAt, job.summaryPath, verdicts]);
+  return JSON.stringify([metric === "path-latency" ? 5 : schema, job.status, job.createdAt, job.startedAt, job.finishedAt, job.summaryPath, verdicts]);
 }
 
 function snapshotPath(id: string, metric: JobMetric) {
