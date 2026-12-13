@@ -1155,7 +1155,7 @@ export function ConsoleClient({ section, cloud = false }: { section: ConsoleSect
       : section === "datasets"
         ? "上传、选用、下载或删除 Excel/CSV 用例集。"
         : section === "tts"
-          ? "将数据集步骤预合成到语音库；可追加自定义文本。"
+          ? "将数据集步骤预合成到语音库，裁剪句尾静音。补充合成也会处理库中的旧音频。"
           : section === "calibrate"
             ? "正式开测前校准预置条件（截屏 + VL → ADB）。"
             : "配置本次节奏与评判项，启动或停止测试。";

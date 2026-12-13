@@ -7,8 +7,9 @@ import { measuredPath, type MeasuredPath } from "./secperf-path";
 type LatencyMetric = { count: number; meanMs: number | null };
 export type JobPathLatency = Record<MeasuredPath, LatencyMetric>;
 type ControlSeries = "deviceVoice" | "deviceText" | "endToEnd";
-type JobLatency = JobPathLatency & {
+export type JobLatency = JobPathLatency & {
   asrTail: LatencyMetric;
+  asrTailByPath: JobPathLatency;
   control: Record<ControlSeries, JobPathLatency>;
   legacyPaths: JobPathLatency;
 };
@@ -45,7 +46,7 @@ type LatencySummary = {
   mode?: string; start_event?: string; end_event?: string; enabled?: boolean; utterances?: Latency[];
   schema_version?: number; input_mode?: "text" | "voice";
   device_control_start_event?: string;
-  asr_tail?: { utterances?: { status?: string; latency_ms?: number | null }[] };
+  asr_tail?: { utterances?: (StepKey & { status?: string; latency_ms?: number | null })[] };
 };
 type Sample = { actualPath: MeasuredPath; milliseconds: number };
 type ControlSample = Sample & { series: ControlSeries };
@@ -116,20 +117,20 @@ async function readSamples(dir: string) {
     readJson<LatencySummary>(dir, "latency_summary.json"),
   ]);
   const summary = savedSummary ?? (await readJson<{ latency?: LatencySummary }>(dir, "run_meta.json"))?.latency;
-  const asrTail: number[] = [];
+  const asrTail = new Map<number, number>();
   const hasControlSchema = summary?.schema_version === 2;
   const voice = hasControlSchema ? summary?.input_mode === "voice" : summary?.start_event === "voice_playback_end";
   const versioned = hasControlSchema && (voice || summary?.start_event === "text_intent_start");
-  if (voice && Array.isArray(summary?.asr_tail?.utterances)) {
-    for (const row of summary.asr_tail.utterances) {
+  if (voice) {
+    for (const [index, row] of indexed(summary?.asr_tail?.utterances)) {
       const value = row?.latency_ms;
       if ((row?.status === "measured" || row?.status === "final_before_start") &&
-          typeof value === "number" && Number.isFinite(value)) asrTail.push(value);
+          typeof value === "number" && Number.isFinite(value)) asrTail.set(index, value);
     }
   }
+  const asrTailByPath: Sample[] = [];
   const paths: Sample[] = [];
   const control: ControlSample[] = [];
-  if (summary?.enabled === false) return { paths, control, asrTail, versioned };
 
   const timelineSteps = indexed(timeline?.steps);
   const summarySteps = indexed(summary?.utterances);
@@ -139,6 +140,9 @@ async function readSamples(dir: string) {
     const recorded = summarySteps.get(index) ?? {};
     const actualPath = measuredPath(recorded.actual_path ?? step?.latency?.actual_path, recorded.plan ?? step?.latency?.plan);
     if (!actualPath) continue;
+    const tail = asrTail.get(index);
+    if (tail !== undefined) asrTailByPath.push({ actualPath, milliseconds: tail });
+    if (summary?.enabled === false) continue;
 
     if (versioned) {
       const row = { ...step?.latency, ...recorded };
@@ -162,7 +166,7 @@ async function readSamples(dir: string) {
       if (milliseconds !== undefined) paths.push({ actualPath, milliseconds });
     }
   }
-  return { paths, control, asrTail, versioned };
+  return { paths, control, asrTail: asrTail.values(), asrTailByPath, versioned };
 }
 
 function currentCaptures(job: JobMeta): string[] {
@@ -185,16 +189,21 @@ async function aggregate(captures: string[]): Promise<JobLatency> {
   const pathTotals = () => ({ fast: { sum: 0, count: 0 }, slow: { sum: 0, count: 0 } });
   const legacyTotals = pathTotals();
   const currentTotals = pathTotals();
+  const tailTotals = pathTotals();
   const controlTotals = { deviceVoice: pathTotals(), deviceText: pathTotals(), endToEnd: pathTotals() };
   let hasCurrent = false;
   const tail = { sum: 0, count: 0 };
   for (let i = 0; i < captures.length; i += 8) {
     const batch = await Promise.all(captures.slice(i, i + 8).map(readSamples));
-    for (const { paths, control, asrTail, versioned } of batch) {
+    for (const { paths, control, asrTail, asrTailByPath, versioned } of batch) {
       hasCurrent ||= versioned;
       for (const milliseconds of asrTail) {
         tail.sum += milliseconds;
         tail.count++;
+      }
+      for (const { actualPath, milliseconds } of asrTailByPath) {
+        tailTotals[actualPath].sum += milliseconds;
+        tailTotals[actualPath].count++;
       }
       const totals = versioned ? currentTotals : legacyTotals;
       for (const { actualPath, milliseconds } of paths) {
@@ -213,6 +222,7 @@ async function aggregate(captures: string[]): Promise<JobLatency> {
   });
   const legacyPaths = byPath(legacyTotals);
   return { ...(hasCurrent ? byPath(currentTotals) : legacyPaths), legacyPaths, asrTail: metric(tail),
+    asrTailByPath: byPath(tailTotals),
     control: { deviceVoice: byPath(controlTotals.deviceVoice), deviceText: byPath(controlTotals.deviceText),
       endToEnd: byPath(controlTotals.endToEnd) } };
 }

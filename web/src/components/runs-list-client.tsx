@@ -11,7 +11,8 @@ import { Card } from "@/components/ui/card";
 import { RunStatusBadge } from "@/components/run-task-controls";
 import { parseBeijingTimestamp } from "@/lib/beijing-time";
 import { evaluationLabels } from "@/lib/evaluation-label";
-import type { JobPathLatency } from "@/lib/job-path-latency";
+import type { JobLatency } from "@/lib/job-path-latency";
+import { PathLatencyValues } from "@/components/path-latency-values";
 import type { JobPathSuccess } from "@/lib/job-path-success";
 import type { JobSummary } from "@/lib/jobs";
 
@@ -25,9 +26,7 @@ const successRateFormat = new Intl.NumberFormat("zh-CN", { style: "percent", max
 const successRateMethod = "通过用例数 ÷（通过 + 失败 + 错误用例数）";
 const utteranceSuccessMethod = "已获得逐句评判或已记录执行错误的语料中，通过语料的比例。人工标注优先。";
 const pathSuccessMethod = `按语料分类统计。${utteranceSuccessMethod}`;
-const pathLatencyMethod = "按 S50 实测执行路径汇总。每句时延为终点减起点，仅统计有实测路径及起止时间的语料。";
-
-type PathLatencyState = { status: "loading" | "error" } | { status: "ready"; items: Record<string, JobPathLatency> };
+type PathLatencyState = { status: "loading" | "error" } | { status: "ready"; items: Record<string, JobLatency> };
 type PathSuccessState = { status: "loading" | "error" } | { status: "ready"; items: Record<string, JobPathSuccess>; incomplete?: boolean };
 type MediaBytesState = { status: "loading" | "error" } | { status: "ready"; items: Record<string, number | null> };
 
@@ -81,7 +80,7 @@ export function RunsListClient({ initialJobs }: { initialJobs: JobSummary[] }) {
       try {
         const response = await fetch("/api/runs?view=path-latency", { cache: "no-store", signal: controller.signal });
         if (!response.ok) throw new Error(`HTTP ${response.status}`);
-        const data = (await response.json()) as { items: Record<string, JobPathLatency> };
+        const data = (await response.json()) as { items: Record<string, JobLatency> };
         if (!controller.signal.aborted) setPathLatency({ status: "ready", items: data.items });
       } catch {
         if (!controller.signal.aborted) setPathLatency({ status: "error" });
@@ -374,14 +373,13 @@ export function RunsListClient({ initialJobs }: { initialJobs: JobSummary[] }) {
                   </dd>
                 </dl>
                 {pathMetrics.map(({ key, label, dot }) => {
-                  const latency = key === "medium" ? undefined : jobLatency?.[key];
                   const success = jobSuccess?.[key];
                   return (
                     <div key={key} className="col-span-2 min-w-0 bg-card px-3 py-2.5 xl:col-span-1">
                       <h3 className="flex items-center gap-1.5 text-xs font-medium">
                         <span className={`size-1.5 shrink-0 rounded-full ${dot}`} aria-hidden="true" />{label}
                       </h3>
-                      <dl className="mt-1 space-y-0.5">
+                      <dl className="mt-1">
                         <div className="flex flex-wrap items-baseline justify-between gap-x-2" title={pathSuccessMethod}>
                           <dt className="text-xs text-muted-foreground">成功率 <span className="sr-only">{pathSuccessMethod}</span></dt>
                           <dd className="flex flex-wrap items-baseline gap-x-1.5 font-semibold">
@@ -389,14 +387,13 @@ export function RunsListClient({ initialJobs }: { initialJobs: JobSummary[] }) {
                             {success?.count ? <span className="text-[11px] font-normal text-muted-foreground">{success.passed}/{success.count} 句</span> : null}
                           </dd>
                         </div>
-                        {key !== "medium" && <div className="flex flex-wrap items-baseline justify-between gap-x-2" title={pathLatencyMethod}>
-                          <dt className="text-xs text-muted-foreground">实测平均时延 <span className="sr-only">{pathLatencyMethod}</span></dt>
-                          <dd className="flex flex-wrap items-baseline gap-x-1.5 font-semibold">
-                            {latency?.meanMs != null ? `${(latency.meanMs / 1000).toFixed(3)} 秒` : pathLatency.status === "loading" ? "…" : "—"}
-                            {latency?.count ? <span className="text-[11px] font-normal text-muted-foreground">{latency.count} 句</span> : null}
-                          </dd>
-                        </div>}
                       </dl>
+                      {key !== "medium" && (
+                        <div className="mt-2 border-t pt-2" aria-label={`实测${label}时延`}>
+                          <p className="mb-1 text-xs font-medium text-muted-foreground">实测时延</p>
+                          <PathLatencyValues metrics={jobLatency} path={key} loading={pathLatency.status === "loading"} />
+                        </div>
+                      )}
                     </div>
                   );
                 })}

@@ -4,8 +4,10 @@ from __future__ import annotations
 import hashlib
 import json
 import shutil
+import wave
 from collections.abc import Callable
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any
 
 from echo_eval.stimulus.tts import (
@@ -20,6 +22,10 @@ from echo_eval.time_display import beijing_iso
 
 INDEX_NAME = "index.json"
 DEFAULT_LIBRARY_DIR = "assets/tts_library"
+_TAIL_VERSION = 1
+_TAIL_THRESHOLD_DB = -45
+_MIN_TAIL_MS = 100
+_KEEP_TAIL_MS = 30
 
 
 def _now() -> str:
@@ -230,6 +236,37 @@ def _upsert_entry(data: dict[str, Any], entry: dict[str, Any]) -> None:
     data["entries"] = out
 
 
+def _trim_trailing_silence(path: Path) -> tuple[float, float]:
+    """Trim a continuous quiet tail from a staged PCM WAV, preserving the source samples."""
+    with wave.open(str(path), "rb") as reader:
+        params = reader.getparams()
+        pcm = reader.readframes(params.nframes)
+
+    width = params.sampwidth
+    frame_size = width * params.nchannels
+    frames = len(pcm) // frame_size
+    threshold = (1 << (8 * width - 1)) * 10 ** (_TAIL_THRESHOLD_DB / 20)
+    zero = 128 if width == 1 else 0
+    samples = range(len(pcm) - width, -1, -width)
+    last_sound = next((offset for offset in samples if abs(
+        int.from_bytes(pcm[offset:offset + width], "little", signed=width != 1) - zero
+    ) > threshold), None)
+    if last_sound is None:
+        return frames / params.framerate, 0.0
+
+    quiet_start = last_sound // frame_size + 1
+    if (frames - quiet_start) * 1000 < _MIN_TAIL_MS * params.framerate:
+        return frames / params.framerate, 0.0
+
+    keep_frames = quiet_start + round(_KEEP_TAIL_MS * params.framerate / 1000)
+    with wave.open(str(path), "wb") as writer:
+        writer.setnchannels(params.nchannels)
+        writer.setsampwidth(width)
+        writer.setframerate(params.framerate)
+        writer.writeframes(pcm[:keep_frames * frame_size])
+    return keep_frames / params.framerate, (frames - keep_frames) * 1000 / params.framerate
+
+
 def add_utterance(
     library_root: Path,
     *,
@@ -244,7 +281,7 @@ def add_utterance(
     source: str = "custom",
     force: bool = False,
 ) -> dict[str, Any]:
-    """Synthesize one utterance into the library (skip if index hit unless force)."""
+    """Prepare one tail-trimmed utterance and publish it in the library."""
     text = (text or "").strip()
     if not text:
         raise TtsError("语音库文本为空")
@@ -257,48 +294,48 @@ def add_utterance(
     existing = find_entry(
         library_root, case_id=cid, step_index=step, text=text, profile=profile
     )
-    if existing and not force:
-        rel = str(existing.get("rel_path") or "")
-        existing_path = library_root / rel if rel else None
-        if existing_path is not None and existing_path.is_file():
-            return {
-                "status": "exists",
-                "entry": existing,
-                "path": str(existing_path),
-            }
-        # Index hit but wav missing → fall through and re-synthesize (补充合成)
+    existing_path = library_file_path(library_root, existing["rel_path"]) if existing and not force else None
+    if existing_path and not existing_path.is_file():
+        existing_path = None
+    if existing_path and existing.get("tail_trim_version") == _TAIL_VERSION:
+        return {"status": "exists", "entry": existing, "path": str(existing_path)}
 
-    profile_dir = _safe_token(profile.replace(":", "_"))
-    fname = f"{_safe_token(cid)}_{step:02d}_{text_hash(text)}.wav"
-    rel_path = f"{profile_dir}/{fname}"
+    # Publish to a new name so an already running Agent can still read the old
+    # index and a fresh task downloads the processed WAV rather than an old copy.
+    original_rel = existing_path.relative_to(library_root.resolve()) if existing_path else (
+        Path(_safe_token(profile.replace(":", "_"))) / f"{_safe_token(cid)}_{step:02d}_{text_hash(text)}.wav"
+    )
+    rel_path = original_rel.with_stem(f"{original_rel.stem}_tail_v{_TAIL_VERSION}")
     out_wav = library_root / rel_path
     out_wav.parent.mkdir(parents=True, exist_ok=True)
-
-    result = synthesize(
-        text,
-        out_wav,
-        backend=backend,
-        voice=voice,
-        rate=rate,
-        ffmpeg_path=ffmpeg_path,
-        fallback_sapi=fallback_sapi and backend.strip().lower() != "edge",
-        case_id=cid,
-        step_index=max(1, step) if step else 1,
-    )
-
-    entry = {
+    entry = dict(existing) if existing_path else {
         "key": entry_key(case_id=cid, step_index=step, text=text, profile=profile),
         "case_id": cid,
         "step_index": step,
         "text": text,
         "text_hash": text_hash(text),
         "voice_profile": profile,
-        "rel_path": rel_path.replace("\\", "/"),
         "source": source,
-        "synth_backend": result.backend,
-        "duration_sec": result.duration_sec,
-        "updated_at": _now(),
     }
+    with TemporaryDirectory(prefix=".tts-", dir=out_wav.parent) as staging:
+        wav = Path(staging) / "audio.wav"
+        if existing_path:
+            shutil.copyfile(existing_path, wav)
+        else:
+            result = synthesize(
+                text, wav, backend=backend, voice=voice, rate=rate, ffmpeg_path=ffmpeg_path,
+                fallback_sapi=fallback_sapi and backend.strip().lower() != "edge",
+                case_id=cid, step_index=max(1, step),
+            )
+            entry["synth_backend"] = result.backend
+        try:
+            duration, trimmed = _trim_trailing_silence(wav)
+        except (wave.Error, EOFError) as exc:
+            raise TtsError(f"语音库 WAV 无法裁剪尾部静音: {exc}") from exc
+        wav.replace(out_wav)
+
+    entry.update(rel_path=rel_path.as_posix(), duration_sec=round(duration, 3), updated_at=_now(),
+                 tail_trim_version=_TAIL_VERSION, tail_trimmed_ms=round(trimmed, 3))
     data = load_index(library_root)
     _upsert_entry(data, entry)
     save_index(library_root, data)
@@ -326,7 +363,7 @@ def prebuild_from_excel(
 ) -> dict[str, Any]:
     """Pre-synthesize all case steps (+ optional wake) into the library.
 
-    force=False skips intact library hits (补充缺失/失败)；force=True 全量重做。
+    force=False reuses and trims legacy WAVs; force=True synthesizes the audio again.
     When progress=True, prints NDJSON lines: progress / done.
     """
     from echo_eval.cases.excel_cases import load_cases

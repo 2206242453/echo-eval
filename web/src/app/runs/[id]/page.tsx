@@ -7,13 +7,14 @@ import { AlertTriangle, ArrowLeft, AudioLines, CircleCheck, CircleX, ClipboardLi
 import { readJob, type JobMeta } from "@/lib/jobs";
 import { loadJobPathLabels } from "@/lib/job-case-metadata";
 import { getJobCaseStatus, getManualCaseVerdict, type JobCaseStatus } from "@/lib/job-case-status";
-import { readJobPathLatency, type JobPathLatency } from "@/lib/job-path-latency";
+import { readJobPathLatency, type JobLatency } from "@/lib/job-path-latency";
 import { aggregateJobMetrics } from "@/lib/metrics-aggregate";
 import { caseListHref, caseListSearch, categoryLabels, pageSizes, parseCaseListQuery, resultLabels, type CaseListQuery } from "@/lib/run-case-list-query";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { PageHeading } from "@/components/page-heading";
+import { PathLatencyValues } from "@/components/path-latency-values";
 import { getCloudAgent } from "@/lib/cloud-agent-config";
 import { RunCaseRow } from "@/components/run-case-row";
 import { RunExportButton } from "@/components/run-export-button";
@@ -46,27 +47,24 @@ function MetricTile({ label, value, Icon, color, count, countUnit = "条" }: {
 }
 
 const pathLatencyTiles = [
-  { path: "fast", label: "实测快路径平均时延", color: "bg-emerald-50 text-emerald-700" },
-  { path: "slow", label: "实测慢路径平均时延", color: "bg-orange-50 text-orange-800" },
+  { path: "fast", label: "实测快路径", color: "bg-emerald-50 text-emerald-700" },
+  { path: "slow", label: "实测慢路径", color: "bg-orange-50 text-orange-800" },
 ] as const;
 
-function PathLatencyTiles({ metrics }: { metrics?: JobPathLatency }) {
+function PathLatencyTiles({ metrics }: { metrics?: JobLatency }) {
   return (
     <section aria-label="按实测路径统计平均时延" aria-busy={!metrics} className="grid grid-cols-2 gap-2 sm:gap-3">
-      {pathLatencyTiles.map(({ path, label, color }) => {
-        const metric = metrics?.[path];
-        return (
-          <MetricTile
-            key={path}
-            label={label}
-            value={metric?.meanMs != null ? `${(metric.meanMs / 1000).toFixed(3)}s` : metrics ? "—" : "…"}
-            count={metric?.count}
-            countUnit="句"
-            Icon={Timer}
-            color={color}
-          />
-        );
-      })}
+      {pathLatencyTiles.map(({ path, label, color }) => (
+        <Card key={path} className="min-w-0 px-3 py-3.5 sm:px-4 sm:py-4">
+          <h2 className="mb-2 flex items-center gap-2 text-sm font-medium">
+            <span className={`grid size-7 shrink-0 place-items-center rounded-lg ${color}`}>
+              <Timer className="size-4" aria-hidden="true" />
+            </span>
+            {label}
+          </h2>
+          <PathLatencyValues metrics={metrics} path={path} loading={!metrics} />
+        </Card>
+      ))}
     </section>
   );
 }

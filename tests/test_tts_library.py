@@ -1,6 +1,7 @@
 """TTS on-disk library: index, lookup, runtime fallback."""
 from __future__ import annotations
 
+import wave
 from pathlib import Path
 
 import pytest
@@ -13,6 +14,7 @@ from echo_eval.stimulus.tts_library import (
     load_index,
     prebuild_from_excel,
     resolve_wav,
+    save_index,
     text_hash,
     voice_profile,
 )
@@ -82,6 +84,45 @@ def test_add_and_resolve(tmp_path: Path, monkeypatch):
         text="打开爱奇艺",
         profile="edge:zh-CN-XiaoxiaoNeural",
     )["key"] == key
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_prebuild_trims_only_the_wav_tail_and_reuses_processed_audio(tmp_path: Path, monkeypatch, legacy):
+    pcm = (b"\x00\x00" * 100 + b"\x00\x40" * 300 + b"\x00\x00" * 200
+           + b"\x00\x40" * 300 + b"\x00\x00" * 800)
+    original = tmp_path / "old.wav"
+    with wave.open(str(original), "wb") as output:
+        output.setparams((1, 2, 1000, 0, "NONE", "not compressed"))
+        output.writeframes(pcm)
+
+    text = "增大音量"
+    profile = voice_profile("edge")
+    args = {"text": text, "case_id": "C1", "step_index": 1}
+    calls = []
+
+    def synth(text, path, **kwargs):
+        calls.append(text)
+        path.write_bytes(original.read_bytes())
+        return tts_mod.TtsResult(path=str(path), backend="edge", text=text, duration_sec=1.7)
+
+    monkeypatch.setattr("echo_eval.stimulus.tts_library.synthesize", synth)
+    if legacy:
+        save_index(tmp_path, {"entries": [{
+            **args, "key": entry_key(**args, profile=profile), "voice_profile": profile,
+            "text_hash": text_hash(text), "rel_path": original.name, "synth_backend": "edge", "duration_sec": 1.7,
+        }]})
+
+    row = add_utterance(tmp_path, **args)
+    output = resolve_wav(tmp_path, **args, profile=profile)
+    assert output == Path(row["path"]) and output != original
+    assert row["entry"]["duration_sec"] == 0.93
+    assert row["entry"]["tail_trimmed_ms"] == 770
+    with wave.open(str(output), "rb") as saved:
+        assert saved.readframes(saved.getnframes()) == pcm[:930 * 2]
+    with wave.open(str(original), "rb") as saved:
+        assert saved.readframes(saved.getnframes()) == pcm
+    assert add_utterance(tmp_path, **args)["status"] == "exists"
+    assert calls == ([] if legacy else [text])
 
 
 def test_find_entry_is_profile_strict(tmp_path: Path, monkeypatch):

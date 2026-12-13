@@ -4,7 +4,7 @@ import { BUILTIN_DATASET_ID, BUILTIN_V012_ID, getDataset } from "@/lib/datasets"
 import { createAndStartJob, ensureDemoJob, listJobs, listJobsForMetrics, listJobSummaries, readActiveRunJob, readJob } from "@/lib/jobs";
 import { runEnvCheck } from "@/lib/env-check";
 import { readJobsMediaBytes } from "@/lib/job-media";
-import { readJobPathLatency, type JobPathLatency } from "@/lib/job-path-latency";
+import { readJobPathLatency, type JobLatency } from "@/lib/job-path-latency";
 import { readJobsPathSuccess } from "@/lib/job-path-success";
 import { readRunParamDefaults, sanitizeOverrides, type RunParamOverrides } from "@/lib/run-params";
 import { cloudMode } from "@/lib/cloud-mode";
@@ -42,9 +42,9 @@ export async function GET(req: Request) {
   }
   if (view === "path-latency") {
     const jobs = listJobsForMetrics("path-latency").filter((job) => job.taskType !== "dialogue-voice");
-    const entries: Array<[string, JobPathLatency]> = [];
+    const entries: Array<[string, JobLatency]> = [];
     for (let offset = 0; offset < jobs.length; offset += 3) {
-      const batch = await Promise.all(jobs.slice(offset, offset + 3).map(async (job): Promise<[string, JobPathLatency]> =>
+      const batch = await Promise.all(jobs.slice(offset, offset + 3).map(async (job): Promise<[string, JobLatency]> =>
         [job.id, await readJobPathLatency(job)]
       ));
       entries.push(...batch);
