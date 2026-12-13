@@ -1,7 +1,7 @@
 import { Badge } from "@/components/ui/badge";
 import { buttonVariants } from "@/components/ui/button";
 import { beijingIsoTimestamp, formatBeijingLog, formatBeijingTime, parseBeijingTimestamp } from "@/lib/beijing-time";
-import type { CloudSecperfEvidence } from "@/lib/secperf-cloud-types";
+import type { CloudSecperfEvidence, SecPerfRawLogs } from "@/lib/secperf-cloud-types";
 
 const screenshotLabels = {
   uploaded: "截图上传成功",
@@ -43,6 +43,21 @@ function logTimeInBeijing(line: string) {
   if (!epoch) return converted;
   const time = parseBeijingTimestamp(Number(epoch));
   return Number.isFinite(time) ? `ts=${beijingIsoTimestamp(new Date(time))} ${converted}` : converted;
+}
+
+export function SecPerfRawLog({ evidence, label = "查看原始日志" }: { evidence: SecPerfRawLogs; label?: string }) {
+  return (
+    <details className="mt-2 min-w-0 text-xs text-muted-foreground">
+      <summary className={buttonVariants({ variant: "outline", size: "sm", className: "h-7 cursor-pointer px-2 text-xs" })}>
+        {label}
+      </summary>
+      {evidence.raw_log_lines?.length ? (
+        <pre className="mt-2 max-h-72 overflow-auto rounded-md border bg-muted/30 p-2.5 font-mono text-xs text-foreground"
+          aria-label="原始日志（北京时间）">{evidence.raw_log_lines.map(logTimeInBeijing).join("\n")}</pre>
+      ) : <p className="mt-2">暂无此语料的原始日志。</p>}
+      {!!evidence.raw_log_omitted && <p className="mt-1">另有 {evidence.raw_log_omitted} 行超过展示上限。</p>}
+    </details>
+  );
 }
 
 export function SecPerfCloudStatus({ evidence }: { evidence: CloudSecperfEvidence }) {
@@ -109,16 +124,7 @@ export function SecPerfCloudStatus({ evidence }: { evidence: CloudSecperfEvidenc
             ))}
           </dl>
         )}
-        <details className="mt-2 min-w-0">
-          <summary className={buttonVariants({ variant: "outline", size: "sm", className: "h-7 cursor-pointer px-2 text-xs" })}>
-            查看原始日志
-          </summary>
-          {evidence.raw_log_lines?.length ? (
-            <pre className="mt-2 max-h-72 overflow-auto rounded-md border bg-muted/30 p-2.5 font-mono text-xs text-foreground"
-              aria-label="原始日志（北京时间）">{evidence.raw_log_lines.map(logTimeInBeijing).join("\n")}</pre>
-          ) : <p className="mt-2">暂无此语料的原始日志。</p>}
-          {!!evidence.raw_log_omitted && <p className="mt-1">另有 {evidence.raw_log_omitted} 行超过展示上限。</p>}
-        </details>
+        <SecPerfRawLog evidence={evidence} />
       </details>
     </div>
   );

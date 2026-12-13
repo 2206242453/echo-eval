@@ -3,7 +3,7 @@
 import { useRef, useState } from "react";
 import { isFinalAgentVerification, type AgentCandidate, type AgentCoverage, type AgentEvent, type AgentStepVerdict, type AgentTaskView } from "@/lib/agent-task-types";
 import { ScreenshotPreview } from "@/components/screenshot-preview";
-import { SecPerfCloudStatus } from "@/components/secperf-cloud-status";
+import { SecPerfCloudStatus, SecPerfRawLog } from "@/components/secperf-cloud-status";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -224,6 +224,8 @@ function StepLog({ id, step, running, verdict, onSave }: {
           {verificationResult?.elapsedMs != null && <span>执行至验证完成 {duration(verificationResult.elapsedMs)}</span>}
         </div>
         {step.secperf?.cloud && <SecPerfCloudStatus evidence={step.secperf.cloud} />}
+        {step.secperf?.local_logs && <SecPerfRawLog evidence={step.secperf.local_logs}
+          label={step.secperf.cloud ? "查看端侧原始日志" : undefined} />}
         {step.secperf?.error && (
           <p className="break-words text-xs text-muted-foreground">SecPerf 读取失败 · {formatBeijingLog(step.secperf.error)}</p>
         )}

@@ -10,7 +10,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 from urllib.parse import unquote_plus
 
-from echo_eval.device.secperf_cloud import SecPerfEvent, control_paths, summarize_cloud
+from echo_eval.device.secperf_cloud import SecPerfEvent, attach_raw_logs, control_paths, plan_log_events, summarize_cloud
 from echo_eval.time_display import beijing_iso
 
 
@@ -41,10 +41,10 @@ def _normalize(text: str) -> str:
 
 @dataclass
 class _TargetAction:
-    started_ms: int
+    start_event: SecPerfEvent
     name: str
     plan: str
-    ended_ms: int | None = None
+    end_event: SecPerfEvent | None = None
     paths: set[str] = field(default_factory=set)
 
 
@@ -78,7 +78,7 @@ def _target_actions(events: list[SecPerfEvent]) -> list[_TargetAction]:
                 plan = plans.get(thread, "")
                 # A locally requested screenshot can be a target action.
                 if name and (name != "gui_screenshot" or plan.startswith(_LOCAL_PLANS)):
-                    action = _TargetAction(entry.epoch_ms, name, plan,
+                    action = _TargetAction(entry, name, plan,
                                            paths=control_paths(fields) or plan_paths.get(thread, set()).copy())
                     pending[thread][key] = action
                     actions.append(action)
@@ -87,7 +87,7 @@ def _target_actions(events: list[SecPerfEvent]) -> list[_TargetAction]:
             elif event == "END":
                 action = pending[thread].pop(key, None)
                 if action is not None:
-                    action.ended_ms = entry.epoch_ms
+                    action.end_event = entry
                     action.paths.update(control_paths(fields))
     return actions
 
@@ -164,21 +164,21 @@ def _is_intent_start(fields: dict[str, str]) -> bool:
 
 def _match_compact_step(
     events: list[SecPerfEvent], intent_deadline: int, text: str, later_events: tuple[SecPerfEvent, ...],
-) -> tuple[dict[str, Any], list[_TargetAction]]:
+) -> tuple[dict[str, Any], list[_TargetAction], list[SecPerfEvent]]:
     intent_indices = [
         i for i, entry in enumerate(events)
         if entry.epoch_ms < intent_deadline and _is_intent_start(entry.fields)
     ]
     if len(intent_indices) > 1:
-        return {"status": "ambiguous_trace"}, []
+        return {"status": "ambiguous_trace"}, [], []
     if not intent_indices:
-        return {}, []
+        return {}, [], []
     intent_index = intent_indices[0]
     intent_entry = events[intent_index]
     intent = intent_entry.fields
     # Android's String.length() counts UTF-16 code units.
     if intent.get("textLen") != str(len(text.encode("utf-16-le")) // 2):
-        return {}, []
+        return {}, [], []
 
     result = {
         "status": "no_action",
@@ -206,19 +206,20 @@ def _match_compact_step(
     if cloud:
         result["cloud"] = cloud
     if intent_end is None:
-        return result, []
+        return result, [], []
     resolved = local_events[intent_end].fields
     resolved_actions = {action.strip() for action in resolved.get("actions", "").strip("[]").split(",")}
     actions = _target_actions(local_events[intent_end + 1:])
     # A single utterance can execute a local command and then use the cloud
     # for its remaining intent. Keep the log order of the accepted actions.
-    return result, [
+    matched_actions = [
         action for action in actions
         if action.plan == cloud_plan or (
             action.plan.startswith(_LOCAL_PLANS)
             and resolved.get("matched") == "true" and action.name in resolved_actions
         )
     ]
+    return result, matched_actions, [intent_entry, *local_events]
 
 
 def summarize_secperf(
@@ -337,6 +338,7 @@ def summarize_secperf(
                 candidates = {trace: None for at, trace in textless_entries
                               if input_ms <= at < stop_at and trace not in used_traces}
             actions = []
+            log_scope: list[SecPerfEvent] = []
             if len(candidates) == 1:
                 trace, window_asr_text = next(iter(candidates.items()))
                 used_traces.add(trace)
@@ -346,6 +348,7 @@ def summarize_secperf(
                 # Cloud replies can arrive after the next utterance was sent.
                 # The trace, rather than the next input boundary, owns its actions.
                 trace_events = sorted(traces[trace], key=lambda event: event.epoch_ms)
+                log_scope = trace_events
                 actions = _target_actions(trace_events)
                 row.update(trace=trace, status="no_action")
                 if control_metrics and text_mode:
@@ -371,17 +374,17 @@ def summarize_secperf(
                 last = bisect_left(compact_times, stop_at)
                 reply_stop = bisect_left(compact_times, reply_stop_at)
                 bracket_end = observation_ms + 1 if text_mode else stop_at
-                evidence, actions = _match_compact_step(
+                evidence, actions, log_scope = _match_compact_step(
                     compact_events[first:last], bracket_end, step["text"], tuple(compact_events[last:reply_stop]),
                 )
                 row.update(evidence)
 
             if actions:
                 action = actions[0]
-                action_start = _EPOCH + timedelta(milliseconds=action.started_ms)
+                action_start = _EPOCH + timedelta(milliseconds=action.start_event.epoch_ms)
                 action_end = (
-                    _EPOCH + timedelta(milliseconds=action.ended_ms)
-                    if action.ended_ms is not None else None
+                    _EPOCH + timedelta(milliseconds=action.end_event.epoch_ms)
+                    if action.end_event is not None else None
                 )
                 if control_metrics:
                     path = _actual_path(action, row.get("cloud"))
@@ -394,6 +397,16 @@ def summarize_secperf(
                     action_ended_at=beijing_iso(action_end) if action_end is not None else None,
                     action=action.name, plan=action.plan, actual_path=path,
                 )
+                if path == "fast":
+                    raw_events = [event for event in log_scope if event.fields.get("stage") in {"INPUT", "ASR", "INTENT"}]
+                    if action.plan:
+                        raw_events.extend(plan_log_events(log_scope, action.plan))
+                    raw_events.append(action.start_event)
+                    if action.end_event is not None:
+                        raw_events.append(action.end_event)
+                    local_logs: dict[str, Any] = {}
+                    attach_raw_logs(local_logs, raw_events)
+                    row["local_logs"] = local_logs
                 if not enabled:
                     row["status"] = "skipped"
                 elif action_end is None:

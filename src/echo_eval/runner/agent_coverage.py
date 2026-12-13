@@ -470,7 +470,7 @@ def run_coverage(
             event("secperf", step=step, error=f"采样 S50 时间失败：{exc}")
             return None
 
-    def emit_cloud_log(
+    def emit_secperf_log(
         step: int, utterance: str, start: datetime, end: datetime, end_observed: float,
         video_tap_start: datetime | None,
     ) -> None:
@@ -496,12 +496,13 @@ def run_coverage(
                 raw, inputs,
                 text_mode=text_mode, enabled=False, window_sec=time.monotonic() - end_observed,
             )
-            cloud = summary["utterances"][0].get("cloud")
+            evidence = summary["utterances"][0]
         except Exception as exc:
             event("secperf", step=step, error=str(exc) or type(exc).__name__)
             return
-        if cloud:
-            event("secperf", step=step, cloud=cloud)
+        logs = {key: evidence[key] for key in ("cloud", "local_logs") if evidence.get(key)}
+        if logs:
+            event("secperf", step=step, **logs)
 
     def verify(
         step: int, candidate: Candidate, before: Path, dispatched: float, pending_candidates: list[QueuedAction],
@@ -781,7 +782,7 @@ def run_coverage(
             result = verify(step, candidate, before, dispatched, first_tier(pending), mark_video_tap_start)
         finally:
             if input_start is not None and input_end is not None and not stop_file.is_file():
-                emit_cloud_log(step, candidate.utterance, input_start, input_end, end_observed, video_tap_start)
+                emit_secperf_log(step, candidate.utterance, input_start, input_end, end_observed, video_tap_start)
         actions.finish(selected, result.outcome)
         coverage.record(result.outcome)
         current = result.image

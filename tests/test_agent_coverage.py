@@ -280,7 +280,9 @@ def test_samples_device_clock_and_reports_secperf_after_verify_before_restoring(
     end = start + timedelta(milliseconds=100)
     timestamps = iter((start, end))
     timeline = []
-    cloud = {"session_id": "example-session", "reply": "received"}
+    evidence = {"local_logs": {"raw_log_lines": ["stage=ACTION event=END"]}} if use_text else {
+        "cloud": {"session_id": "example-session", "reply": "received"},
+    }
 
     def device_time():
         timeline.append("clock")
@@ -301,7 +303,7 @@ def test_samples_device_clock_and_reports_secperf_after_verify_before_restoring(
             end_key: "2026-12-09T18:48:43.100000+08:00",
         }]
         assert text_mode is use_text and not enabled and window_sec >= 0
-        return {"utterances": [{"cloud": cloud}]}
+        return {"utterances": [evidence]}
 
     def answer(prompt, _context, _frames):
         if prompt == DISCOVER_PROMPT:
@@ -331,7 +333,7 @@ def test_samples_device_clock_and_reports_secperf_after_verify_before_restoring(
     verification = next(event for event in events if event["type"] == "verification")
     assert (verification["attempt"], verification["final"]) == (1, True)
     annotation = next(event for event in events if event["type"] == "secperf")
-    assert annotation["step"] == 1 and annotation["cloud"] == cloud
+    assert annotation["step"] == 1 and {key: annotation[key] for key in evidence} == evidence
     assert events[-1]["coverage"]["passed"] == 1
 
 
