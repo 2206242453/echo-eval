@@ -161,6 +161,8 @@ def test_capture_reads_device_clock_on_each_side_of_playback(tmp_path, monkeypat
     assert timeline["steps"][0]["play_ended_at"] == "2020-01-01T08:00:02.875000+08:00"
     summary = json.loads((capture.run_dir / "latency_summary.json").read_text(encoding="utf-8"))
     first_tail, second_tail = summary["asr_tail"]["utterances"]
+    assert summary["device_control_start_event"] == "asr_final"
+    assert timeline["steps"][0]["latency"]["device_control_started_at"] == first_tail["end_at"]
     assert first_tail["text"] == "first"
     assert first_tail["asr_text"] == "识别成另一句"
     assert first_tail["start_at"] == timeline["steps"][0]["play_ended_at"]

@@ -124,7 +124,7 @@ def _control_measurements(
     text_mode: bool, enabled: bool,
 ) -> None:
     received_at = _EPOCH + timedelta(milliseconds=ingress[0]) if ingress else None
-    device_start = _read_time(row.get("intent_started_at")) if text_mode else received_at
+    device_start = _read_time(row.get("intent_started_at")) if text_mode else None
     action_end = _read_time(row.get("action_ended_at"))
     row.update(device_received_at=beijing_iso(received_at) if received_at else None,
                device_received_event=ingress[1] if ingress else None,
@@ -134,15 +134,17 @@ def _control_measurements(
         row.update(playback_ended_at=beijing_iso(playback_end) if playback_end else None,
                    end_to_end_control_ms=None, end_to_end_control_status=row["status"])
     if enabled and action_end is not None:
-        started = _read_time(row.get("action_started_at"))
-        if device_start is None:
-            row["device_control_status"] = "no_intent_start" if text_mode else "no_ingress"
-        elif started is None or started < device_start:
-            row["device_control_status"] = "invalid_clock"
+        if text_mode:
+            started = _read_time(row.get("action_started_at"))
+            if device_start is None:
+                row["device_control_status"] = "no_intent_start"
+            elif started is None or started < device_start:
+                row["device_control_status"] = "invalid_clock"
+            else:
+                row.update(device_control_status="measured",
+                           device_control_ms=round((action_end - device_start).total_seconds() * 1000, 3))
         else:
-            row.update(device_control_status="measured",
-                       device_control_ms=round((action_end - device_start).total_seconds() * 1000, 3))
-        if not text_mode:
+            row["device_control_status"] = "no_asr_final"
             if playback_end is None:
                 row["end_to_end_control_status"] = "invalid_clock"
             else:
@@ -193,13 +195,12 @@ def _match_compact_step(
     )
     following = events[intent_index + 1:next_intent]
     control_thread = intent.get("thread")
-    local_events = [entry for entry in following if entry.fields.get("thread") == control_thread]
     intent_end = next(
-        (i for i, entry in enumerate(local_events)
-         if entry.fields.get("stage") == "INTENT" and entry.fields.get("event") == "END"),
+        (i for i, entry in enumerate(following) if entry.fields.get("thread") == control_thread
+         and entry.fields.get("stage") == "INTENT" and entry.fields.get("event") == "END"),
         None,
     )
-    input_events = (intent_entry, local_events[intent_end]) if intent_end is not None else (intent_entry,)
+    input_events = (intent_entry, following[intent_end]) if intent_end is not None else (intent_entry,)
     cloud, cloud_plan = summarize_cloud(
         following, later_replies=(*events[next_intent:], *later_events), input_events=input_events,
     )
@@ -207,19 +208,20 @@ def _match_compact_step(
         result["cloud"] = cloud
     if intent_end is None:
         return result, [], []
-    resolved = local_events[intent_end].fields
+    resolved = following[intent_end].fields
     resolved_actions = {action.strip() for action in resolved.get("actions", "").strip("[]").split(",")}
-    actions = _target_actions(local_events[intent_end + 1:])
+    actions = _target_actions(following[intent_end + 1:])
     # A single utterance can execute a local command and then use the cloud
     # for its remaining intent. Keep the log order of the accepted actions.
     matched_actions = [
         action for action in actions
         if action.plan == cloud_plan or (
             action.plan.startswith(_LOCAL_PLANS)
+            and action.start_event.fields.get("thread") == control_thread
             and resolved.get("matched") == "true" and action.name in resolved_actions
         )
     ]
-    return result, matched_actions, [intent_entry, *local_events]
+    return result, matched_actions, [intent_entry, *(entry for entry in following if entry.fields.get("thread") == control_thread)]
 
 
 def summarize_secperf(

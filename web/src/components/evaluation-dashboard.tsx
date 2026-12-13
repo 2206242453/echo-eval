@@ -36,7 +36,7 @@ const charts: Record<DashboardKind, TrendConfig[]> = {
     { title: "平均 ASR 尾字时延", description: "秒控语音 · 按有效语料逐句求平均", unit: "ms", series: [
       { key: "asrTail", label: "平均 ASR 尾字时延", color: "#0369a1" },
     ] },
-    controlTrend("端侧操控时延（语音）", "SDK 收到语音指令 → 目标 API 返回", controlLatencyKeys.deviceVoice),
+    controlTrend("端侧操控时延（语音）", "ASR 终稿 → 目标 API 返回", controlLatencyKeys.deviceVoice),
     controlTrend("端侧操控时延（ADB 文字）", "开始意图处理 → 目标 API 返回", controlLatencyKeys.deviceText),
     controlTrend("端到端操控时延（语音）", "播放结束后设备取时 → 目标 API 返回", controlLatencyKeys.endToEnd),
     { title: "历史实测平均时延", description: "按当时的时延口径展示", unit: "秒", optional: true, series: [

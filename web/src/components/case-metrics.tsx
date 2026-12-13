@@ -70,6 +70,7 @@ type AsrTailUtterance = {
 type LatencySummary = {
   schema_version?: number;
   input_mode?: "text" | "voice";
+  device_control_start_event?: string;
   enabled?: boolean;
   mode?: string;
   start_event?: string;
@@ -87,6 +88,7 @@ const latencyStatuses: Record<string, string> = {
   no_action_end: "未匹配到目标动作结束日志",
   no_trace: "未匹配到语料日志",
   no_ingress: "缺少 SDK 收指令日志",
+  no_asr_final: "缺少可配对的 ASR 终稿",
   no_intent_start: "缺少意图处理开始日志",
   no_action: "未见目标动作",
   ambiguous_trace: "匹配到多条日志",
@@ -158,6 +160,7 @@ function LatencyValue({ label, value, status }: { label: string; value?: number 
 function SecControlLatencyPanel({ latency }: { latency: LatencySummary }) {
   const voice = latency.input_mode === "voice";
   const fromIntent = latency.start_event === "text_intent_start";
+  const fromAsrFinal = latency.device_control_start_event === "asr_final";
   const tailRows = new Map(latency.asr_tail?.utterances?.map((row) => [row.index, row]));
   return (
     <section className="min-w-0 space-y-3 rounded-xl border bg-card p-4 shadow-sm sm:p-5">
@@ -190,10 +193,10 @@ function SecControlLatencyPanel({ latency }: { latency: LatencySummary }) {
               </dl>
               <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground" aria-label="取点（北京时间）">
                 {voice && <><span>播放结束取时 {displayLatencyTime(row.playback_ended_at)}</span>
-                  <span>ASR 终稿 {displayLatencyTime(tail?.end_at)}</span></>}
-                {fromIntent
+                  <span>{fromAsrFinal ? "ASR 终稿 · 端侧起点" : "ASR 终稿"} {displayLatencyTime(tail?.end_at)}</span></>}
+                {!fromAsrFinal && (fromIntent
                   ? <span title="SecPerf INTENT START">开始意图处理 {displayLatencyTime(row.start_at)}</span>
-                  : <span title={row.device_received_event ?? undefined}>SDK 收到指令 {displayLatencyTime(row.device_received_at)}</span>}
+                  : <span title={row.device_received_event ?? undefined}>SDK 收到指令 {displayLatencyTime(row.device_received_at)}</span>)}
                 <span>目标 API 返回 {displayLatencyTime(row.action_ended_at)}</span>
               </div>
               {row.error && <p className="text-xs text-muted-foreground">{formatBeijingLog(row.error)}</p>}
