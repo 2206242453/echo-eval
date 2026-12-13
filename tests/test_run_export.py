@@ -84,14 +84,14 @@ def test_xlsx_export_preserves_template_and_matches_each_source_row(tmp_path):
         assert [cell.value for cell in data[1]] == [*SOURCE_HEADERS, *HEADERS]
         assert [cell.value for cell in data[2][6:]] == [
             "通过", "已经进入设置页", "2026-12-01T15:00:01.376+08:00", "2026-12-01T15:00:01.376+08:00", 0, None,
-        ] + [None] * 4
+        ] + [None] * (len(HEADERS) - 6)
         assert data["H3"].value == "=模型服务不可用"
         assert data["H3"].data_type == "s"
         assert [cell.value for cell in data[4][6:]] == [
             "失败", "未进入显示页", "2026-12-01T15:00:04.125+08:00\n2026-12-01T15:00:08.125+08:00",
             "—\n2026-12-01T15:00:08.625+08:00", "—\n0.5", None,
-        ] + [None] * 4
-        assert [cell.value for cell in data[5][6:]] == ["未执行"] + [None] * 9
+        ] + [None] * (len(HEADERS) - 6)
+        assert [cell.value for cell in data[5][6:]] == ["未执行"] + [None] * (len(HEADERS) - 1)
     finally:
         result.close()
 
@@ -131,11 +131,13 @@ def test_csv_export_preserves_input_and_protects_generated_text(tmp_path):
         result = list(csv.reader(f))
     assert [row[:6] for row in result] == [[str(value) for value in row] for row in rows]
     assert result[0][6:] == list(HEADERS)
-    assert result[1][6:] == [
+    assert result[1][6:16] == [
         "通过", "设置页正确\n显示页正确", "2026-12-01T15:00:02.000+08:00\n2026-12-01T15:00:04.100001+08:00",
         "2026-12-01T15:00:02.250+08:00\n2026-12-01T15:00:04.000+08:00", "0.25\n-0.100001", "—\n慢路径",
     ] + [""] * 4
-    assert result[2][6:] == ["已停止", "'  =2+2"] + [""] * 8
+    playback = result[0].index("播放结束取时")
+    assert result[1][playback] == "2026-12-01T15:00:02.000+08:00\n2026-12-01T15:00:04.100001+08:00"
+    assert result[2][6:] == ["已停止", "'  =2+2"] + [""] * (len(HEADERS) - 2)
 
 
 def test_cloud_stage_export_keeps_utterance_alignment_and_separate_outcomes(tmp_path):
@@ -172,14 +174,15 @@ def test_cloud_stage_export_keeps_utterance_alignment_and_separate_outcomes(tmp_
     with output.open(encoding="utf-8-sig", newline="") as file:
         result = list(csv.reader(file))
 
-    assert result[0][-4:] == ["截图上传", "业务报文", "云侧回包", "云控执行"]
-    assert result[1][-4:] == [
+    cloud_columns = slice(result[0].index("截图上传"), result[0].index("云控执行") + 1)
+    assert result[0][cloud_columns] == ["截图上传", "业务报文", "云侧回包", "云控执行"]
+    assert result[1][cloud_columns] == [
         "上传失败（UPLOAD_TRANSPORT_NETWORK）\n—\n上传成功",
         "已发出（未带图）\n—\n已发出（带图）",
         "已收到回包\n—\n已收到回包",
         "未观察到云控执行\n—\n云控执行成功",
     ]
-    assert result[2][-4:] == ["云会话未确认", "", "未观察到回包", "云控执行失败"]
+    assert result[2][cloud_columns] == ["云会话未确认", "", "未观察到回包", "云控执行失败"]
 
 
 def test_export_uses_action_end_for_text_latency_without_falling_back_to_action_start(tmp_path):
@@ -215,6 +218,89 @@ def test_export_uses_action_end_for_text_latency_without_falling_back_to_action_
         "2026-12-01T15:00:01.100001+08:00", "2026-12-01T15:00:01.900+08:00", "0.799999", "快路径",
     ]
     assert result[2][8:12] == ["2026-12-01T15:00:06.000+08:00", "", "", "快路径"]
+
+
+@pytest.mark.parametrize("extension", ["csv", "xlsx"])
+def test_export_secperf_transcript_metrics_and_timestamps_per_utterance(tmp_path, extension):
+    source = tmp_path / f"dataset.{extension}"
+    output = tmp_path / f"result.{extension}"
+    rows = [
+        SOURCE_HEADERS,
+        ("VOICE-1", "语音", 1, "调高音量\n调低音量", "验证音量", "快路径"),
+        ("VOICE-1", None, 2, "调整亮度", "验证亮度", "慢路径"),
+        ("TEXT-1", "文字", 1, "返回", "回到上页", "快路径"),
+    ]
+    if extension == "xlsx":
+        openpyxl = pytest.importorskip("openpyxl")
+        workbook = openpyxl.Workbook()
+        for row in rows:
+            workbook.active.append(row)
+        workbook.save(source)
+        workbook.close()
+    else:
+        with source.open("w", encoding="utf-8", newline="") as handle:
+            csv.writer(handle).writerows(rows)
+
+    artifacts = tmp_path / "artifacts"
+    voice = artifacts / "voice"
+    text = artifacts / "text"
+    voice.mkdir(parents=True)
+    text.mkdir()
+    _write_json(voice, "timeline.json", {"steps": [
+        {"index": 1, "source_row": 2, "play_ended_at": "2026-12-01T07:00:01.100001Z",
+         "latency": {"mode": "secperf", "actual_path": None}},
+        {"index": 2, "source_row": 2, "play_ended_at": "2026-12-01T07:00:02.100Z"},
+    ]})
+    _write_json(voice, "latency_summary.json", {
+        "input_mode": "voice", "start_event": "voice_playback_end", "device_control_start_event": "asr_final",
+        "asr_tail": {"utterances": [
+            {"index": 2, "latency_ms": 60, "end_at": "2026-12-01T07:00:02.160Z", "asr_text_length": 5},
+            {"index": 1, "latency_ms": -10.001, "end_at": "2026-12-01T07:00:01.090Z", "asr_text": "=调高\n音量"},
+        ]},
+        "utterances": [
+            {"index": 1, "mode": "secperf", "actual_path": "fast", "device_control_ms": 50,
+             "end_to_end_control_ms": 39.999, "action_ended_at": "2026-12-01T07:00:01.140Z"},
+            {"index": 2, "mode": "secperf", "plan": "cloud_operation", "action_started_at": "2026-12-01T07:00:02.300Z"},
+            {"index": 3, "mode": "secperf", "actual_path": "medium", "start_at": "2026-12-01T07:00:03.100Z",
+             "device_control_started_at": "2026-12-01T07:00:03.200Z", "action_ended_at": "2026-12-01T07:00:03.220Z",
+             "device_control_ms": 20, "end_to_end_control_ms": 120},
+        ],
+    })
+    _write_json(text, "run_meta.json", {"latency": {"input_mode": "text", "utterances": [
+        {"index": 1, "mode": "secperf", "actual_path": "fast", "end_event": "action_end", "device_control_ms": 50,
+         "start_at": "2026-12-01T07:00:04.100Z", "action_ended_at": "2026-12-01T07:00:04.150Z"},
+    ]}})
+
+    export_results(source, output, [
+        {"case_id": "VOICE-1", "status": "passed", "run_dir": str(voice)},
+        {"case_id": "TEXT-1", "status": "passed", "run_dir": str(text)},
+    ], artifacts)
+    if extension == "xlsx":
+        workbook = openpyxl.load_workbook(output)
+        result = list(workbook.active.values)
+        assert workbook.active.cell(2, result[0].index("实际ASR转写") + 1).data_type == "s"
+        workbook.close()
+    else:
+        with output.open(encoding="utf-8-sig", newline="") as handle:
+            result = list(csv.reader(handle))
+
+    first, second, adb = [dict(zip(result[0], row, strict=True)) for row in result[1:]]
+    assert first["实际ASR转写"] == ("'=调高 音量\n—" if extension == "csv" else "=调高 音量\n—")
+    assert first["ASR尾字时延（ms）"] == "-10.001\n60.0"
+    assert first["端侧操控时延（ms）"] == "50.0\n—"
+    assert first["端到端操控时延（ms）"] == "39.999\n—"
+    assert first["播放结束取时"] == "2026-12-01T15:00:01.100001+08:00\n2026-12-01T15:00:02.100+08:00"
+    assert first["ASR终稿时间"] == "2026-12-01T15:00:01.090+08:00\n2026-12-01T15:00:02.160+08:00"
+    assert first["目标API返回时间"] == "2026-12-01T15:00:01.140+08:00\n—"
+    assert first["实测路径"] == "快路径\n慢路径"
+    assert second["实测路径"] == "慢路径"
+    assert second["ASR终稿时间"] == "2026-12-01T15:00:03.200+08:00"
+    assert float(second["端到端操控时延（ms）"]) == 120
+    assert float(adb["端侧操控时延（ms）"]) == 50
+    assert adb["时延起点"] == "2026-12-01T15:00:04.100+08:00"
+    assert adb["目标API返回时间"] == "2026-12-01T15:00:04.150+08:00"
+    for header in ("实际ASR转写", "ASR尾字时延（ms）", "端到端操控时延（ms）", "播放结束取时", "ASR终稿时间"):
+        assert adb[header] in (None, "")
 
 
 @pytest.mark.parametrize(("verdict", "expected"), [("passed", "通过"), ("failed", "失败")])

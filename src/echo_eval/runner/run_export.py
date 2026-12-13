@@ -17,8 +17,18 @@ from echo_eval.cases.excel_cases import EvalCase, _expected_chunks_from_cell, _r
 from echo_eval.time_display import beijing_iso
 
 
-EVIDENCE_HEADERS = ("时延起点", "时延终点", "时延", "实际执行类型", "截图上传", "业务报文", "云侧回包", "云控执行")
-HEADERS = ("执行结果", "评判摘要", *EVIDENCE_HEADERS)
+MILLISECOND_HEADERS = ("ASR尾字时延（ms）", "端侧操控时延（ms）", "端到端操控时延（ms）")
+RESULT_COLUMNS = (
+    ("执行结果", 14), ("评判摘要", 55),
+    ("时延起点", 37), ("时延终点", 37), ("时延", 14), ("实测路径", 18),
+    ("截图上传", 38), ("业务报文", 25), ("云侧回包", 22), ("云控执行", 22),
+    ("实际ASR转写", 42),
+    *((header, 22) for header in MILLISECOND_HEADERS),
+    ("播放结束取时", 37), ("ASR终稿时间", 37), ("目标API返回时间", 37),
+)
+HEADERS = tuple(header for header, _ in RESULT_COLUMNS)
+EVIDENCE_HEADERS = HEADERS[2:]
+NUMERIC_HEADERS = {"时延", *MILLISECOND_HEADERS}
 STATUS_TEXT = {
     "passed": "通过", "failed": "失败", "error": "错误",
     "skipped": "已跳过", "cancelled": "已停止", "pending": "未执行",
@@ -158,7 +168,7 @@ def _timestamp(reference: datetime | None, offset: float | None, *, exact: bool 
 def _step_latency(step: dict, fallback: dict, recording_start: datetime | None) -> tuple[CellValue, ...]:
     latency = step.get("latency") or {}
     if latency.get("mode") == "secperf" or fallback.get("mode") == "secperf":
-        result = latency if latency.get("mode") == "secperf" else fallback
+        result = {**latency, **fallback}
         end_key = "action_ended_at" if result.get("end_event") == "action_end" else "action_started_at"
         actual_path = result.get("actual_path")
         if str(result.get("plan") or "").startswith("cloud_") or actual_path == "medium":
@@ -193,6 +203,31 @@ def _step_latency(step: dict, fallback: dict, recording_start: datetime | None) 
     return start, end, seconds, None
 
 
+def _step_control_metrics(step: dict, fallback: dict, asr: dict, summary: dict) -> tuple[CellValue, ...]:
+    result = {**(step.get("latency") or {}), **fallback}
+    start_event = str(result.get("start_event") or summary.get("start_event") or "")
+    text_mode = summary.get("input_mode") == "text" or start_event.startswith("text_") or bool(step.get("broadcast_started_at"))
+    transcript = asr.get("asr_text")
+    spoken_text = " ".join(transcript.splitlines()).strip() if isinstance(transcript, str) else ""
+    playback_end = (_datetime(result.get("playback_ended_at")) or _datetime(asr.get("start_at"))
+                    or _datetime(step.get("play_ended_at")))
+    if playback_end is None and start_event == "voice_playback_end":
+        playback_end = _datetime(result.get("start_at"))
+    asr_final = _datetime(asr.get("end_at"))
+    if (result.get("device_control_start_event") or summary.get("device_control_start_event")) == "asr_final":
+        asr_final = asr_final or _datetime(result.get("device_control_started_at"))
+
+    return (
+        (spoken_text or None) if not text_mode else None,
+        _number(asr.get("latency_ms")) if not text_mode else None,
+        _number(result.get("device_control_ms")),
+        _number(result.get("end_to_end_control_ms")) if not text_mode else None,
+        _timestamp(playback_end, 0, exact=True) if not text_mode else None,
+        _timestamp(asr_final, 0, exact=True) if not text_mode else None,
+        _timestamp(_datetime(result.get("action_ended_at")), 0, exact=True),
+    )
+
+
 def _cloud_results(step: dict, fallback: dict) -> tuple[CellValue, ...]:
     cloud = (step.get("latency") or {}).get("cloud") or fallback.get("cloud")
     if not isinstance(cloud, dict):
@@ -209,18 +244,20 @@ def _cloud_results(step: dict, fallback: dict) -> tuple[CellValue, ...]:
     return screenshot, request, reply, execution
 
 
+def _indexed_utterances(rows: Any) -> dict[int, dict]:
+    if not isinstance(rows, list):
+        return {}
+    return {_integer(item.get("index")) or position: item for position, item in enumerate(rows, 1)
+            if isinstance(item, dict)}
+
+
 def _round_evidence(case: EvalCase, timeline: dict, summary: dict) -> dict[int, list[tuple[CellValue, ...]]]:
     expected_rows = [round_.source_row for round_ in case.rounds for _ in round_.utterances]
     source_rows = set(expected_rows)
     recording_start = _datetime(timeline.get("record_started_at"))
-    timeline_steps = {
-        _integer(item.get("index")) or pos: item
-        for pos, item in enumerate(timeline.get("steps") or [], 1) if isinstance(item, dict)
-    }
-    summary_steps = {
-        _integer(item.get("index")) or pos: item
-        for pos, item in enumerate(summary.get("utterances") or [], 1) if isinstance(item, dict)
-    }
+    timeline_steps = _indexed_utterances(timeline.get("steps"))
+    summary_steps = _indexed_utterances(summary.get("utterances"))
+    asr_steps = _indexed_utterances((summary.get("asr_tail") or {}).get("utterances"))
     by_row: dict[int, list[tuple[CellValue, ...]]] = defaultdict(list)
     for index, source_row in enumerate(expected_rows, 1):
         step = timeline_steps.get(index) or {}
@@ -230,6 +267,7 @@ def _round_evidence(case: EvalCase, timeline: dict, summary: dict) -> dict[int, 
             by_row[actual_source_row].append((
                 *_step_latency(step, fallback, recording_start),
                 *_cloud_results(step, fallback),
+                *_step_control_metrics(step, fallback, asr_steps.get(index) or {}, summary),
             ))
     return by_row
 
@@ -281,10 +319,10 @@ def _result_rows(source: Path, cases: list[dict], artifacts_root: Path) -> dict[
     return rows
 
 
-def _csv_value(value: CellValue) -> str | float:
+def _csv_value(value: CellValue, *, numeric: bool = False) -> str | float:
     if value is None:
         return ""
-    if isinstance(value, str) and (value[:1] in ("\t", "\r", "\n") or value.lstrip()[:1] in ("=", "+", "-", "@")):
+    if not numeric and isinstance(value, str) and (value[:1] in ("\t", "\r", "\n") or value.lstrip()[:1] in ("=", "+", "-", "@")):
         return "'" + value
     return value
 
@@ -296,7 +334,9 @@ def _export_csv(source: Path, output: Path, results: dict[int, tuple[CellValue, 
         writer = csv.writer(file)
         for number, row in enumerate(rows, 1):
             suffix = HEADERS if number == 1 else results.get(number, (None,) * len(HEADERS))
-            writer.writerow(row + [""] * (width - len(row)) + [_csv_value(value) for value in suffix])
+            writer.writerow(row + [""] * (width - len(row)) + [
+                _csv_value(value, numeric=header in NUMERIC_HEADERS) for header, value in zip(HEADERS, suffix, strict=True)
+            ])
 
 
 def _export_xlsx(source: Path, output: Path, results: dict[int, tuple[CellValue, ...]]) -> None:
@@ -311,7 +351,7 @@ def _export_xlsx(source: Path, output: Path, results: dict[int, tuple[CellValue,
     try:
         sheet = book.active
         source_width = sheet.max_column
-        for offset, width in enumerate((14, 55, 37, 37, 14, 18, 38, 25, 22, 22), 1):
+        for offset, (_, width) in enumerate(RESULT_COLUMNS, 1):
             column = get_column_letter(source_width + offset)
             sheet.column_dimensions[column].width = width
         for row, values in [(1, HEADERS), *results.items()]:
@@ -324,7 +364,9 @@ def _export_xlsx(source: Path, output: Path, results: dict[int, tuple[CellValue,
                     cell.data_type = "s"
                 else:
                     cell.value = value
-                cell.number_format = '0.0#####" s"' if isinstance(value, float) else "General"
+                cell.number_format = "General"
+                if isinstance(value, float):
+                    cell.number_format = '0.0#####" s"' if HEADERS[offset - 1] == "时延" else "0.###"
                 alignment = copy(cell.alignment)
                 alignment.wrap_text = True
                 cell.alignment = alignment
