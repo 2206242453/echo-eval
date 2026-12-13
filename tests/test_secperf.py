@@ -59,7 +59,7 @@ def test_control_v2_measures_both_voice_intervals_by_target_route(route, expecte
         event(445, "actual", "INPUT", "START", "source=VOICE requestId=voice-2"),
         entry(455, "actual", "返回桌面", request_id="voice-2"),
         *operation(460, "actual", "preparation", "gui_screenshot"),
-        event(500, "actual", "ASR", "FINAL", "source=VOICE requestId=voice-2 text=返回桌面"),
+        event(500, "actual", "ASR", "FINAL", "source=VOICE requestId=voice-2 turn=turn-2 textLen=4"),
         *operation(672, "actual", "cloud_2" + (f" route={route}" if route else ""), "gui_click_by_point"),
     ])
     steps = [voice_step(1, "点击播放", 100, 300)]
@@ -74,7 +74,9 @@ def test_control_v2_measures_both_voice_intervals_by_target_route(route, expecte
     assert row["actual_path"] == expected
     assert row["action"] == "gui_click_by_point"
     assert summary["device_control_start_event"] == "asr_final"
-    assert row["device_control_started_at"] == summary["asr_tail"]["utterances"][0]["end_at"]
+    [tail] = summary["asr_tail"]["utterances"]
+    assert row["device_control_started_at"] == tail["end_at"]
+    assert (tail["latency_ms"], tail["asr_text"], tail["asr_text_length"], tail["text_differs"]) == (200, None, 4, None)
     assert row["device_control_ms"] == steps[0]["latency"]["device_control_ms"] == 180
     assert row["end_to_end_control_ms"] == 380
 

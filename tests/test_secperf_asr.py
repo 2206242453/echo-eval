@@ -85,3 +85,30 @@ def test_tail_uses_matched_control_trace_when_another_final_is_in_window():
     [row] = summarize_asr_tail([utterance], raw, "", window_sec=3, log_errors=[])["utterances"]
     assert row["asr_text"] == "返回桌面"
     assert row["latency_ms"] == 30
+
+
+def test_metadata_only_finals_keep_follow_up_turns_on_the_same_trace_separate():
+    raw = "\n".join([
+        secperf(100, "shared", "START"),
+        secperf(320, "shared", "FINAL", "turn=first textLen=6"),
+        secperf(710, "shared", "FINAL", "turn=second textLen=4"),
+        secperf(990, "shared", "FINAL", "turn=third textLen=0"),
+    ])
+    steps = [step(1, 110, 300), step(2, 500, 700), step(3, 800, 950)]
+    summary = summarize_asr_tail(steps, raw, "", window_sec=1, log_errors=[])
+    first, second, third = summary["utterances"]
+    assert (first["latency_ms"], second["latency_ms"], third["latency_ms"]) == (20, 10, None)
+    assert (first["asr_text_length"], second["asr_text_length"]) == (6, 4)
+    assert first["asr_text"] is second["text_differs"] is None
+    assert summary["measured"] == 2
+
+
+def test_metadata_only_finals_in_the_same_window_must_be_unambiguous():
+    raw = "\n".join([
+        secperf(320, "shared", "FINAL", "turn=first textLen=6"),
+        secperf(340, "shared", "FINAL", "turn=second textLen=6"),
+    ])
+    summary = summarize_asr_tail([step(1, 110, 300)], raw, "", window_sec=1, log_errors=[])
+    [row] = summary["utterances"]
+    assert row["status"] == "ambiguous"
+    assert row["end_at"] is None

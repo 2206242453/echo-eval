@@ -24,6 +24,8 @@ class AsrRecord:
     part: int = 1
     parts: int = 1
     request_id: str = ""
+    trace: str = ""
+    text_length: int | None = None
 
 
 def _identifier(value: Any) -> str:
@@ -40,6 +42,8 @@ def _device_timestamp(value: Any, fallback: Any) -> datetime | None:
 
 
 def _read_event(line: str, source: str) -> AsrRecord | None:
+    trace = ""
+    text_length = None
     if source == "secperf":
         fields = dict(_FIELD.findall(line))
         if fields.get("stage") != "ASR":
@@ -54,9 +58,13 @@ def _read_event(line: str, source: str) -> AsrRecord | None:
         trace = _identifier(fields.get("trace"))
         scope = _identifier(fields.get("sessionId"))
         text = unquote_plus(fields.get("text", ""))
-        if request.startswith("adb-asr-") or fields.get("source", "").upper() in ("TEXT", "ADB"):
+        length = fields.get("textLen", "")
+        if length.isdecimal() and int(length) > 0:
+            text_length = int(length)
+        if request.startswith("adb-asr-") or fields.get("source", "").upper() in ("TEXT", "ADB", "ADB_TEXT"):
             return None
-        identity = (source, trace) if trace else (source, request, scope, turn) if request and turn else ()
+        # SecPerf can keep one trace across several follow-up turns.
+        identity = (source, trace, turn) if trace else (source, request, scope, turn) if request and turn else ()
     else:
         fields = timing_event(line) or {}
         event = fields.get("event")
@@ -83,19 +91,23 @@ def _read_event(line: str, source: str) -> AsrRecord | None:
         return None
     if not isinstance(text, str):
         return None
+    if text.strip() == "-":
+        text = ""
     try:
         part, parts = int(fields.get("part", 1)), int(fields.get("parts", 1))
     except (TypeError, ValueError):
         return None
     if not 1 <= part <= parts:
         return None
+    if is_final and parts == 1 and not text.strip() and text_length is None:
+        return None
     return AsrRecord(
         identity, at, source, is_final, text, _identifier(fields.get("revision")),
-        _identifier(fields.get("text_id") or fields.get("textId")), part, parts, request,
+        _identifier(fields.get("text_id") or fields.get("textId")), part, parts, request, trace, text_length,
     )
 
 
-def _latest_final(records: list[AsrRecord]) -> tuple[datetime, str] | None:
+def _latest_final(records: list[AsrRecord]) -> tuple[datetime, str | None, int | None] | None:
     ordered = sorted(records, key=lambda record: record.at)
     latest = ordered[-1]
     if all(record.revision.isdecimal() for record in ordered):
@@ -115,8 +127,11 @@ def _latest_final(records: list[AsrRecord]) -> tuple[datetime, str] | None:
         return None
     text = "".join(fragments[index].text for index in range(1, latest.parts + 1)).strip()
     if not text or text == "-":
+        # A positive textLen marks a SecPerf final whose transcript was omitted.
+        if latest.text_length is not None and latest.parts == 1 and len({(record.at, record.text_length) for record in version}) == 1:
+            return latest.at, None, latest.text_length
         return None
-    return max(record.at for record in fragments.values()), text
+    return max(record.at for record in fragments.values()), text, latest.text_length
 
 
 def summarize_asr_tail(
@@ -163,7 +178,7 @@ def summarize_asr_tail(
                 continue
             if starts.get(record.identity, record.at) < playback_start:
                 continue
-            if trace and record.source == "secperf" and len(record.identity) == 2 and record.identity[1] != trace:
+            if trace and record.trace and record.trace != trace:
                 continue
             by_source[record.source][record.identity].append(record)
         # A final from the seconds-control log takes precedence over the shared voice stream.
@@ -187,13 +202,15 @@ def summarize_asr_tail(
         matched = _latest_final(records)
         if matched is None:
             continue
-        end, text = matched
+        end, text, text_length = matched
         elapsed = round((end - start).total_seconds() * 1000, 3)
         row.update(
             end_at=beijing_iso(end), asr_text=text, latency_ms=elapsed,
             status="final_before_start" if elapsed < 0 else "measured", source=records[0].source,
-            text_differs=_normalize(text) != _normalize(step["text"]),
+            text_differs=_normalize(text) != _normalize(step["text"]) if text is not None else None,
         )
+        if text_length is not None:
+            row["asr_text_length"] = text_length
         values.append(elapsed)
 
     summary = {"utterances": rows, "measured": len(values),
