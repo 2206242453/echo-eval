@@ -1,7 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { isFinalAgentVerification, type AgentCandidate, type AgentCoverage, type AgentEvent, type AgentStepVerdict, type AgentTaskHistoryPage, type AgentTaskOptions, type AgentTaskSelection, type AgentTaskStatus, type AgentTaskSummary, type AgentTaskView } from "./agent-task-types";
-import type { CloudSecperfEvidence } from "./secperf-cloud-types";
+import type { CloudSecperfEvidence, SecPerfRawLogs } from "./secperf-cloud-types";
 import { cloudMode } from "./cloud-mode";
 import { cancelJob, jobDir, listJobs, queueCloudAgentTask, readJob, writeJob, type JobMeta } from "./jobs";
 
@@ -109,6 +109,21 @@ function parseCandidate(value: unknown): AgentCandidate | null {
   };
 }
 
+function parseRawLogs(value: unknown): SecPerfRawLogs | undefined {
+  const row = recordOf(value);
+  const lines = row?.raw_log_lines;
+  if (!Array.isArray(lines) || lines.length > maxRawLogLines) return;
+  let remaining = maxRawLogChars;
+  if (!lines.every((line): line is string => {
+    if (!eventText(line, remaining - 1)) return false;
+    remaining -= Array.from(line).length + 1;
+    return true;
+  })) return;
+  const omitted = row?.raw_log_omitted;
+  return { raw_log_lines: lines,
+    ...(integerInRange(omitted, 0, Number.MAX_SAFE_INTEGER) ? { raw_log_omitted: omitted } : {}) };
+}
+
 function parseCloudEvidence(value: unknown): CloudSecperfEvidence | undefined {
   const row = recordOf(value);
   if (!row) return;
@@ -128,19 +143,7 @@ function parseCloudEvidence(value: unknown): CloudSecperfEvidence | undefined {
   if (Array.isArray(row.execution_actions)) {
     output.execution_actions = row.execution_actions.filter((action): action is string => eventText(action, 240)).slice(0, 48);
   }
-  if (Array.isArray(row.raw_log_lines) && row.raw_log_lines.length <= maxRawLogLines) {
-    let remaining = maxRawLogChars;
-    const bounded = row.raw_log_lines.every((line) => {
-      if (!eventText(line, remaining - 1)) return false;
-      remaining -= Array.from(line).length + 1;
-      return true;
-    });
-    if (bounded) {
-      output.raw_log_lines = row.raw_log_lines;
-      if (integerInRange(row.raw_log_omitted, 0, Number.MAX_SAFE_INTEGER)) output.raw_log_omitted = row.raw_log_omitted;
-    }
-  }
-  return output as CloudSecperfEvidence;
+  return { ...output, ...parseRawLogs(row) } as CloudSecperfEvidence;
 }
 
 function parseCoverageEvent(value: unknown): AgentEvent | null {
@@ -206,7 +209,8 @@ function parseCoverageEvent(value: unknown): AgentEvent | null {
   if (type === "dispatch") return { type, ...timing, step };
   if (type === "secperf") {
     const cloud = parseCloudEvidence(row.cloud);
-    if (cloud) return { type, ...timing, step, cloud };
+    const localLogs = parseRawLogs(row.local_logs);
+    if (cloud || localLogs) return { type, ...timing, step, ...(cloud ? { cloud } : {}), ...(localLogs ? { local_logs: localLogs } : {}) };
     return typeof row.error === "string" && row.error.trim() ? { type, ...timing, step, error: row.error.slice(0, 2000) } : null;
   }
   if (!integerInRange(attempt, 1, maxAttempts)) return null;

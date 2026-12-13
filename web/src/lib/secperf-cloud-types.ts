@@ -1,4 +1,9 @@
-export type CloudSecperfEvidence = {
+export type SecPerfRawLogs = {
+  raw_log_lines?: string[];
+  raw_log_omitted?: number;
+};
+
+export type CloudSecperfEvidence = SecPerfRawLogs & {
   session_status: "matched" | "unavailable" | "ambiguous" | "unconfirmed";
   screenshot_status: "uploaded" | "failed" | "not_started" | "not_observed";
   request_status: "sent_with_image" | "sent_without_image" | "sent_image_unverified" | "not_observed";
@@ -20,6 +25,4 @@ export type CloudSecperfEvidence = {
   reply_at?: string;
   execution_started_at?: string;
   execution_finished_at?: string;
-  raw_log_lines?: string[];
-  raw_log_omitted?: number;
 };

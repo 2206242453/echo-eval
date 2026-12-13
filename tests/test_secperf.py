@@ -96,6 +96,7 @@ def test_control_v2_keeps_end_to_end_when_compact_log_lacks_ingress():
     assert row["device_control_status"] == "no_ingress"
     assert row["device_received_at"] is row["device_control_ms"] is None
     assert row["end_to_end_control_ms"] == 18
+    assert row["local_logs"]["raw_log_lines"] == raw.splitlines()
 
 
 def test_text_control_v2_leaves_latency_empty_without_matching_intent_start():
@@ -136,10 +137,15 @@ def test_same_utterance_uses_its_own_trace_and_ignores_preparation_screenshot():
         entry(600, "cloud", "点击播放"),
         *operation(9600, "cloud", "cloud_click", "gui_click_by_point"),
     ]
+    assert rows[1]["local_logs"]["raw_log_lines"] == [
+        entry(3100, "local", "点击播放"),
+        *operation(3200, "local", "turn_click", "gui_click_by_message"),
+    ]
 
     types_only = summarize_secperf(raw, steps, text_mode=True, enabled=False, window_sec=12)
     assert [row["actual_path"] for row in types_only["utterances"]] == ["slow", "fast"]
     assert all(row["latency_sec"] is None for row in types_only["utterances"])
+    assert types_only["utterances"][1]["local_logs"] == rows[1]["local_logs"]
 
 
 @pytest.mark.parametrize(("action_started_ms", "status", "latency_sec"), [

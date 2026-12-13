@@ -1,4 +1,4 @@
-import type { CloudSecperfEvidence } from "./secperf-cloud-types";
+import type { CloudSecperfEvidence, SecPerfRawLogs } from "./secperf-cloud-types";
 
 export type AgentTaskStatus = "queued" | "running" | "succeeded" | "interrupted" | "error" | "cancelled";
 export type AgentStepVerdict = "passed" | "failed";
@@ -60,6 +60,7 @@ export type AgentEvent = {
   warnings?: string[];
   coverage?: AgentCoverage;
   cloud?: CloudSecperfEvidence | null;
+  local_logs?: SecPerfRawLogs;
   error?: string;
   outcome?: "passed" | "failed" | "inconclusive" | Exclude<AgentTaskStatus, "queued" | "running">;
 };

@@ -3,9 +3,9 @@
 import { Badge } from "@/components/ui/badge";
 import { AudioLines, Timer, Waves } from "lucide-react";
 import { CaseActualPaths } from "@/components/case-execution-details";
-import { SecPerfCloudStatus } from "@/components/secperf-cloud-status";
+import { SecPerfCloudStatus, SecPerfRawLog } from "@/components/secperf-cloud-status";
 import { formatBeijingLog, formatBeijingTime, parseBeijingTimestamp } from "@/lib/beijing-time";
-import type { CloudSecperfEvidence } from "@/lib/secperf-cloud-types";
+import type { CloudSecperfEvidence, SecPerfRawLogs } from "@/lib/secperf-cloud-types";
 
 type AsrUtterance = {
   index?: number;
@@ -37,6 +37,7 @@ type LatencyUtterance = {
   asr_text?: string;
   error?: string;
   cloud?: CloudSecperfEvidence | null;
+  local_logs?: SecPerfRawLogs;
 };
 
 type MosUtterance = {
@@ -197,6 +198,7 @@ function SecControlLatencyPanel({ latency }: { latency: LatencySummary }) {
               </div>
               {row.error && <p className="text-xs text-muted-foreground">{formatBeijingLog(row.error)}</p>}
               {row.cloud && <SecPerfCloudStatus evidence={row.cloud} />}
+              {row.local_logs && <SecPerfRawLog evidence={row.local_logs} label={row.cloud ? "查看端侧原始日志" : undefined} />}
             </li>
           );
         })}
@@ -379,6 +381,7 @@ export function CaseMetricsPanels({
                   <div className="mt-0.5 text-xs text-muted-foreground">日志转写 {u.asr_text}</div>
                 ) : null}
                 {u.cloud && <div className="mt-2"><SecPerfCloudStatus evidence={u.cloud} /></div>}
+                {u.local_logs && <SecPerfRawLog evidence={u.local_logs} label={u.cloud ? "查看端侧原始日志" : undefined} />}
                 {u.action_frame ? (
                   <div className="mt-0.5 text-xs text-muted-foreground">首变帧：{u.action_frame}</div>
                 ) : null}

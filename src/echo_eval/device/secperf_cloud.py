@@ -61,7 +61,7 @@ def _summary(session_status: str) -> dict[str, Any]:
     }
 
 
-def _attach_logs(evidence: dict[str, Any], events: list[SecPerfEvent]) -> None:
+def attach_raw_logs(evidence: dict[str, Any], events: list[SecPerfEvent]) -> None:
     # Preserve the captured lines exactly. Keep evidence from both ends if
     # repeated streaming replies exceed the storage budget.
     ordered = sorted({event.line_number: event for event in events}.values(),
@@ -90,7 +90,7 @@ def _attach_logs(evidence: dict[str, Any], events: list[SecPerfEvent]) -> None:
         evidence["raw_log_omitted"] = len(ordered) - len(selected)
 
 
-def _plan_logs(events: list[SecPerfEvent], plan: str) -> list[SecPerfEvent]:
+def plan_log_events(events: list[SecPerfEvent], plan: str) -> list[SecPerfEvent]:
     active_threads: set[str] = set()
     related = []
     for event in events:
@@ -182,11 +182,11 @@ def summarize_cloud(
     related = list(input_events)
     if len(sessions) > 1:
         evidence = _summary("ambiguous")
-        _attach_logs(evidence, related)
+        attach_raw_logs(evidence, related)
         return evidence, None
     if not sessions and unavailable is not None and not seeds and not (traced and plans):
         evidence = {**_summary("unavailable"), "observed_at": _time(events[unavailable].epoch_ms)}
-        _attach_logs(evidence, [*related, events[unavailable]])
+        attach_raw_logs(evidence, [*related, events[unavailable]])
         return evidence, None
     if not seeds and not (traced and plans):
         return None, None
@@ -261,7 +261,7 @@ def summarize_cloud(
         paths = set().union(*(control_paths(entry.fields) for entry in related))
         if len(paths) == 1:
             evidence["actual_path"] = next(iter(paths))
-        related.extend(_plan_logs(events, plan))
+        related.extend(plan_log_events(events, plan))
         for i in plans[plan]:
             entry = events[i]
             fields = entry.fields
@@ -275,5 +275,5 @@ def summarize_cloud(
             actions = fields.get("actions", "").strip("[]")
             if actions:
                 evidence["execution_actions"] = [action.strip() for action in actions.split(",") if action.strip()]
-    _attach_logs(evidence, related)
+    attach_raw_logs(evidence, related)
     return evidence, plan
