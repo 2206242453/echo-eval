@@ -60,6 +60,7 @@ type AsrTailUtterance = {
   index: number;
   text: string;
   asr_text: string | null;
+  asr_text_length?: number;
   start_at: string | null;
   end_at: string | null;
   latency_ms: number | null;
@@ -106,6 +107,11 @@ function displayLatencyTime(iso?: string | null) {
   );
 }
 
+function displayAsrTranscript(row?: AsrTailUtterance) {
+  if (row?.asr_text) return row.asr_text;
+  return row?.asr_text_length ? `日志记录了文本长度 ${row.asr_text_length}` : "—";
+}
+
 const asrTailStatuses: Record<AsrTailUtterance["status"], string> = {
   measured: "",
   final_before_start: "终稿早于取时",
@@ -132,7 +138,7 @@ function AsrTailPanel({ utterances }: { utterances: AsrTailUtterance[] }) {
               </span>
             </div>
             <div className="flex flex-wrap items-baseline gap-2">
-              <p className="min-w-0 whitespace-pre-wrap break-words text-sm">实际 ASR 转写 · {row.asr_text || "—"}</p>
+              <p className="min-w-0 whitespace-pre-wrap break-words text-sm">实际 ASR 转写 · {displayAsrTranscript(row)}</p>
               {row.text_differs && <Badge variant="secondary">转写与语料不同</Badge>}
             </div>
             <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground">
@@ -179,7 +185,7 @@ function SecControlLatencyPanel({ latency }: { latency: LatencySummary }) {
                 {row.match_source === "asr_window" && <Badge variant="secondary">按时间窗口关联</Badge>}
               </div>
               {voice && <div className="flex flex-wrap items-center gap-2">
-                <span className="whitespace-pre-wrap">实际 ASR 转写 · {tail?.asr_text || "—"}</span>
+                <span className="whitespace-pre-wrap">实际 ASR 转写 · {displayAsrTranscript(tail)}</span>
                 {tail?.text_differs && <Badge variant="secondary">转写与语料不同</Badge>}
                 {!tail?.asr_text && row.asr_text && <span className="text-xs text-muted-foreground">指令入口文本 · {row.asr_text}</span>}
               </div>}
