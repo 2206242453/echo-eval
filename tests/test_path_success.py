@@ -5,6 +5,9 @@ from pathlib import Path
 from echo_eval.runner.path_success import job_path_success
 
 
+EMPTY_ASR_MATCH = {path: {"passed": 0, "count": 0} for path in ("overall", "fast", "medium", "slow")}
+
+
 def _write_json(folder: Path, filename: str, data) -> None:
     folder.mkdir(parents=True, exist_ok=True)
     (folder / filename).write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
@@ -34,12 +37,14 @@ def test_counts_each_mixed_path_round_by_its_own_judgment(tmp_path):
         "fast": {"passed": 1, "count": 1},
         "medium": {"passed": 0, "count": 1},
         "slow": {"passed": 0, "count": 0},
+        "asr_match": EMPTY_ASR_MATCH,
     }
     for verdict in ("manual_pass", "manual_fail"):
-        assert counts[verdict] == {
+        expected = {
             path: {"passed": count if verdict == "manual_pass" else 0, "count": count}
             for path, count in {"overall": 4, "fast": 1, "medium": 1, "slow": 2}.items()
         }
+        assert counts[verdict] == {**expected, "asr_match": EMPTY_ASR_MATCH}
 
 
 def test_resolves_legacy_categories_and_keeps_unclassified_utterances_in_overall(tmp_path):
@@ -72,6 +77,7 @@ def test_resolves_legacy_categories_and_keeps_unclassified_utterances_in_overall
         "fast": {"passed": 1, "count": 1},
         "medium": {"passed": 0, "count": 0},
         "slow": {"passed": 0, "count": 0},
+        "asr_match": EMPTY_ASR_MATCH,
     }
 
 
@@ -108,6 +114,7 @@ def test_separates_numbered_results_and_keeps_compound_failures_unscored(tmp_pat
         "fast": {"passed": 1, "count": 2},
         "medium": {"passed": 2, "count": 3},
         "slow": {"passed": 2, "count": 2},
+        "asr_match": EMPTY_ASR_MATCH,
     }
 
 
@@ -132,6 +139,7 @@ def test_error_counts_only_confirmed_command_prefix(tmp_path):
         "fast": {"passed": 0, "count": 1},
         "medium": {"passed": 0, "count": 1},
         "slow": {"passed": 0, "count": 0},
+        "asr_match": EMPTY_ASR_MATCH,
     }
 
 
@@ -150,4 +158,60 @@ def test_legacy_single_utterance_counts_without_a_path_or_round(tmp_path):
             "fast": {"passed": 0, "count": 0},
             "medium": {"passed": 0, "count": 0},
             "slow": {"passed": 0, "count": 0},
+            "asr_match": EMPTY_ASR_MATCH,
         }
+
+
+def test_matches_asr_and_gui_verdicts_per_utterance(tmp_path):
+    capture = tmp_path / "mixed"
+    _write_json(capture, "case.json", {"case_id": "MIX", "rounds": [
+        {"round_index": 1, "source_row": 2, "category": "快路径", "utterances": ["声音大一点", "屏幕暗一点"],
+         "expected": "1. 音量提高\n2. 亮度下降"},
+        {"round_index": 2, "source_row": 3, "category": "慢路径", "utterances": ["点上方图标", "点右侧按钮"],
+         "expected": "1. 打开节目详情\n2. 开始播放"},
+        {"round_index": 3, "source_row": 4, "category": "慢路径", "utterances": ["点绿色按钮"],
+         "expected": "进入新页面"},
+    ]})
+    _write_json(capture, "evaluation.json", {"result_parsed": [
+        {"expectation": "亮度下降", "result": "failed"},
+        {"expectation": "音量提高", "result": "success"},
+        {"expectation": "打开节目详情", "result": "failed"},
+        {"expectation": "开始播放", "result": "success"},
+    ]})
+    _write_json(capture, "latency_summary.json", {"asr_tail": {"utterances": [
+        {"index": 3, "text": "点上方图标", "text_differs": False},
+        {"index": 2, "text": "屏幕暗一点", "text_differs": True},
+        {"index": 1, "text": "声音大一点", "text_differs": False},
+        {"index": 4, "text": "点右侧按钮", "text_differs": None},
+        {"index": 5, "text": "点绿色按钮", "text_differs": False},
+    ]}})
+    result = {"case_id": "MIX", "status": "failed", "run_dir": str(capture)}
+    metrics = job_path_success({
+        "auto": {"cases": [result]},
+        "manual_fail": {"cases": [{**result, "manual_verdict": "failed"}]},
+    }, tmp_path)
+
+    assert metrics["auto"]["fast"] == metrics["auto"]["slow"] == {"passed": 1, "count": 2}
+    assert metrics["auto"]["asr_match"]["fast"] == {"passed": 1, "count": 1}
+    assert metrics["auto"]["asr_match"]["slow"] == {"passed": 0, "count": 1}
+    assert metrics["manual_fail"]["asr_match"]["fast"] == {"passed": 0, "count": 1}
+    assert metrics["manual_fail"]["asr_match"]["slow"] == {"passed": 0, "count": 2}
+
+
+def test_matching_asr_execution_errors_require_a_confirmed_utterance(tmp_path):
+    capture = tmp_path / "partial"
+    _write_json(capture, "case.json", {"case_id": "PARTIAL", "rounds": [
+        {"round_index": 1, "source_row": 2, "category": "快路径", "utterances": ["调高音量"]},
+        {"round_index": 2, "source_row": 3, "category": "慢路径", "utterances": ["点黄色图标"]},
+    ]})
+    _write_json(capture, "timeline.json", {"steps": [{"index": 1, "text": "调高音量"}]})
+    _write_json(capture, "run_meta.json", {"latency": {"asr_tail": {"utterances": [
+        {"index": 1, "text": "调高音量", "text_differs": False},
+        {"index": 2, "text": "点黄色图标", "text_differs": False},
+    ]}}})
+    counts = job_path_success({"job": {"cases": [
+        {"case_id": "PARTIAL", "status": "error", "run_dir": str(capture)},
+    ]}}, tmp_path)["job"]
+
+    assert counts["asr_match"]["fast"] == {"passed": 0, "count": 1}
+    assert counts["asr_match"]["slow"] == {"passed": 0, "count": 0}

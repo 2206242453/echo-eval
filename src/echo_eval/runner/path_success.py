@@ -15,6 +15,7 @@ from echo_eval.runner.run_export import _normal_expectation, _read_json, step_ju
 
 
 _PATHS = {"快路径": "fast", "中路径": "medium", "慢路径": "slow"}
+_COUNT_KEYS = ("overall", *_PATHS.values())
 _FINAL_STATUSES = ("passed", "failed", "error")
 
 
@@ -69,6 +70,27 @@ def _evaluation(folder: Path, root: Path) -> dict:
     return embedded if isinstance(embedded, dict) else {}
 
 
+def _matching_asr_indices(case: EvalCase, folder: Path, root: Path) -> set[int]:
+    latency = _read_json(folder / "latency_summary.json", root)
+    if not latency:
+        latency = _read_json(folder / "run_meta.json", root).get("latency")
+    tail = latency.get("asr_tail") if isinstance(latency, dict) else None
+    utterances = tail.get("utterances") if isinstance(tail, dict) else None
+    if not isinstance(utterances, list):
+        return set()
+    commands = [text for row in case.rounds for text in row.utterances]
+    matching = set()
+    for utterance in utterances:
+        if not isinstance(utterance, dict) or utterance.get("text_differs") is not False:
+            continue
+        index = utterance.get("index")
+        if type(index) is not int or not 1 <= index <= len(commands):
+            continue
+        if utterance.get("text") in (None, commands[index - 1]):
+            matching.add(index)
+    return matching
+
+
 def _restore_legacy_steps(case: EvalCase, data: dict) -> None:
     steps = data.get("steps")
     if data.get("case_id") != case.case_id or not isinstance(steps, list):
@@ -79,12 +101,12 @@ def _restore_legacy_steps(case: EvalCase, data: dict) -> None:
         case.rounds.append(CaseRound(0, 0, commands, str(data.get("expected") or "")))
 
 
-def _tally(counts: dict[str, dict[str, int]], row: CaseRound, passed: int, total: int) -> None:
+def _tally(counts: dict[str, dict[str, int]], row: CaseRound, passed: bool) -> None:
     counts["overall"]["passed"] += passed
-    counts["overall"]["count"] += total
+    counts["overall"]["count"] += 1
     if category := _PATHS.get(row.category.strip()):
         counts[category]["passed"] += passed
-        counts[category]["count"] += total
+        counts[category]["count"] += 1
 
 
 def _confirmed_commands(case: EvalCase, timeline: dict) -> Iterator[CaseRound]:
@@ -123,8 +145,9 @@ def _numbered_verdicts(parts: list[str], items: list[dict]) -> list[bool | None]
     return outcomes
 
 
-def _count_judgments(counts: dict[str, dict[str, int]], case: EvalCase, evaluation: dict, status: str) -> None:
+def _judged_commands(case: EvalCase, evaluation: dict, status: str) -> Iterator[tuple[CaseRound, bool | None]]:
     utterance_count = sum(len(row.utterances) for row in case.rounds)
+    case_passed = status == "passed"
     numbered = {}
     for row in case.rounds:
         if len(row.utterances) > 1:
@@ -138,30 +161,29 @@ def _count_judgments(counts: dict[str, dict[str, int]], case: EvalCase, evaluati
         count = len(row.utterances)
         items = judgments.get(row.source_row)
         if not items:
-            if status == "passed" or utterance_count == 1:
-                _tally(counts, row, count if status == "passed" else 0, count)
-            continue
-
-        all_passed = all(item.get("result") == "success" for item in items)
-        if count == 1:
-            _tally(counts, row, int(all_passed), 1)
-        elif parts := numbered.get(row.source_row):
-            outcomes = _numbered_verdicts(parts, items)
-            if status == "passed" and all_passed:
-                _tally(counts, row, count, count)
+            verdict = case_passed if case_passed or utterance_count == 1 else None
+            outcomes = [verdict] * count
+        else:
+            all_passed = all(item.get("result") == "success" for item in items)
+            if count == 1:
+                outcomes = [all_passed]
+            elif parts := numbered.get(row.source_row):
+                outcomes = [True] * count if case_passed and all_passed else _numbered_verdicts(parts, items)
             else:
-                _tally(counts, row, outcomes.count(True), count - outcomes.count(None))
-        elif all_passed and len(items) >= len(_expected_chunks_from_cell(row.expected)):
-            # A passed compound expectation supports every command in its round.
-            _tally(counts, row, count, count)
+                # A passed compound expectation supports every command in its round.
+                verdict = True if all_passed and len(items) >= len(_expected_chunks_from_cell(row.expected)) else None
+                outcomes = [verdict] * count
+        for outcome in outcomes:
+            yield row, outcome
 
 
-def job_path_success(jobs: dict[str, dict], artifacts_root: Path) -> dict[str, dict[str, dict[str, int]]]:
+def job_path_success(jobs: dict[str, dict], artifacts_root: Path) -> dict[str, dict]:
     root = artifacts_root.resolve()
     source_cache: dict[str | None, dict[str, EvalCase]] = {}
     results = {}
     for job_id, job in jobs.items():
-        counts = {path: {"passed": 0, "count": 0} for path in ("overall", *_PATHS.values())}
+        counts = {path: {"passed": 0, "count": 0} for path in _COUNT_KEYS}
+        asr_match_counts = {path: {"passed": 0, "count": 0} for path in _COUNT_KEYS}
         source = job.get("source")
         for result in job["cases"]:
             status = result.get("status")
@@ -185,19 +207,25 @@ def job_path_success(jobs: dict[str, dict], artifacts_root: Path) -> dict[str, d
                             row.category = match.category
             if not case.rounds:
                 _restore_legacy_steps(case, saved_data)
+            if not case.rounds:
+                continue
             manual = result.get("manual_verdict")
             if manual in ("passed", "failed"):
-                for row in case.rounds:
-                    count = len(row.utterances)
-                    _tally(counts, row, count if manual == "passed" else 0, count)
+                commands = ((row, manual == "passed") for row in case.rounds for _ in row.utterances)
             elif status == "error":
                 timeline = _read_json(folder / "timeline.json", root) if folder else {}
-                for row in _confirmed_commands(case, timeline):
-                    _tally(counts, row, 0, 1)
-            elif case.rounds:
+                commands = ((row, False) for row in _confirmed_commands(case, timeline))
+            else:
                 evaluation = _evaluation(folder, root) if folder else {}
-                _count_judgments(counts, case, evaluation, status)
-        results[job_id] = counts
+                commands = _judged_commands(case, evaluation, status)
+            matching_asr = _matching_asr_indices(case, folder, root) if folder else set()
+            for index, (row, passed) in enumerate(commands, 1):
+                if passed is None:
+                    continue
+                _tally(counts, row, passed)
+                if index in matching_asr:
+                    _tally(asr_match_counts, row, passed)
+        results[job_id] = {**counts, "asr_match": asr_match_counts}
     return results
 
 

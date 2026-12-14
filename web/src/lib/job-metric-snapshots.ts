@@ -5,12 +5,12 @@ import type { JobMeta } from "./jobs";
 import { jobsRoot, safeId } from "./paths";
 
 export type JobMetric = "case-success" | "path-success" | "path-latency";
-const schema = 1;
+const schemaVersions: Record<JobMetric, number> = { "case-success": 1, "path-success": 2, "path-latency": 8 };
 
 export function completedMetricKey(job: JobMeta, metric: JobMetric): string | undefined {
   if (job.status === "queued" || job.status === "running") return undefined;
   const verdicts = metric === "path-latency" ? undefined : Object.entries(job.manualVerdicts ?? {}).sort();
-  return JSON.stringify([metric === "path-latency" ? 8 : schema, job.status, job.createdAt, job.startedAt, job.finishedAt, job.summaryPath, job.remote?.attempt, verdicts]);
+  return JSON.stringify([schemaVersions[metric], job.status, job.createdAt, job.startedAt, job.finishedAt, job.summaryPath, job.remote?.attempt, verdicts]);
 }
 
 function snapshotPath(id: string, metric: JobMetric) {

@@ -18,7 +18,6 @@ import type { JobSummary } from "@/lib/jobs";
 
 const pathMetrics = [
   { key: "fast", label: "快路径", dot: "bg-emerald-500" },
-  { key: "medium", label: "中路径", dot: "bg-yellow-500" },
   { key: "slow", label: "慢路径", dot: "bg-orange-500" },
 ] as const;
 
@@ -356,16 +355,16 @@ export function RunsListClient({ initialJobs }: { initialJobs: JobSummary[] }) {
               <div
                 role="group"
                 aria-label="整体用例成功率、整体语料成功率、路径成功率和平均时延"
-                className="grid grid-cols-6 gap-px overflow-hidden rounded-lg border bg-border/70 text-sm tabular-nums xl:col-span-2 xl:grid-cols-5"
+                className="grid grid-cols-2 gap-px overflow-hidden rounded-lg border bg-border/70 text-sm tabular-nums xl:col-span-2 xl:grid-cols-4"
               >
-                <dl className="col-span-3 min-w-0 bg-accent/60 px-3 py-2.5 xl:col-span-1" title={successRateMethod}>
+                <dl className="min-w-0 bg-accent/60 px-3 py-2.5" title={successRateMethod}>
                   <dt className="text-xs font-medium text-muted-foreground">整体用例成功率 <span className="sr-only">{successRateMethod}</span></dt>
                   <dd className="mt-1 flex flex-wrap items-baseline gap-x-2 font-semibold text-primary">
                     {j.successRate === null ? "—" : successRateFormat.format(j.successRate)}
                     {j.scoredCount > 0 ? <span className="text-[11px] font-normal text-muted-foreground">{j.passed ?? 0}/{j.scoredCount} 条</span> : null}
                   </dd>
                 </dl>
-                <dl className="col-span-3 min-w-0 bg-accent/60 px-3 py-2.5 xl:col-span-1" title={utteranceSuccessMethod}>
+                <dl className="min-w-0 bg-accent/60 px-3 py-2.5" title={utteranceSuccessMethod}>
                   <dt className="text-xs font-medium text-muted-foreground">整体语料成功率 <span className="sr-only">{utteranceSuccessMethod}</span></dt>
                   <dd className="mt-1 flex flex-wrap items-baseline gap-x-2 font-semibold text-primary">
                     {overallSuccess?.count ? successRateFormat.format(overallSuccess.passed / overallSuccess.count) : emptySuccess}
@@ -375,7 +374,7 @@ export function RunsListClient({ initialJobs }: { initialJobs: JobSummary[] }) {
                 {pathMetrics.map(({ key, label, dot }) => {
                   const success = jobSuccess?.[key];
                   return (
-                    <div key={key} className="col-span-2 min-w-0 bg-card px-3 py-2.5 xl:col-span-1">
+                    <div key={key} className="min-w-0 bg-card px-3 py-2.5">
                       <h3 className="flex items-center gap-1.5 text-xs font-medium">
                         <span className={`size-1.5 shrink-0 rounded-full ${dot}`} aria-hidden="true" />{label}
                       </h3>
@@ -388,12 +387,10 @@ export function RunsListClient({ initialJobs }: { initialJobs: JobSummary[] }) {
                           </dd>
                         </div>
                       </dl>
-                      {key !== "medium" && (
-                        <div className="mt-2 border-t pt-2" aria-label={`实测${label}时延`}>
-                          <p className="mb-1 text-xs font-medium text-muted-foreground">实测时延</p>
-                          <PathLatencyValues metrics={jobLatency} path={key} loading={pathLatency.status === "loading"} />
-                        </div>
-                      )}
+                      <div className="mt-2 border-t pt-2" aria-label={`实测${label}时延`}>
+                        <p className="mb-1 text-xs font-medium text-muted-foreground">实测时延</p>
+                        <PathLatencyValues metrics={jobLatency} path={key} loading={pathLatency.status === "loading"} />
+                      </div>
                     </div>
                   );
                 })}

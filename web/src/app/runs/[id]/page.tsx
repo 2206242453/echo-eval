@@ -8,6 +8,7 @@ import { readCaseTimingFilterMetrics, readJob, type JobMeta } from "@/lib/jobs";
 import { loadJobPathLabels } from "@/lib/job-case-metadata";
 import { getJobCaseStatus, getManualCaseVerdict, type JobCaseStatus } from "@/lib/job-case-status";
 import { readJobPathLatency, type JobLatency } from "@/lib/job-path-latency";
+import { readJobsPathSuccess, type JobPathSuccess } from "@/lib/job-path-success";
 import { aggregateJobMetrics } from "@/lib/metrics-aggregate";
 import { actualPathLabels, asrFilterLabels, caseListHref, caseListSearch, categoryLabels, pageSizes, parseCaseListQuery, resultLabels, type CaseListQuery } from "@/lib/run-case-list-query";
 import { Button, buttonVariants } from "@/components/ui/button";
@@ -71,6 +72,52 @@ function PathLatencyTiles({ metrics }: { metrics?: JobLatency }) {
 
 async function RunPathLatency({ job }: { job: JobMeta }) {
   return <PathLatencyTiles metrics={await readJobPathLatency(job)} />;
+}
+
+const successRateFormat = new Intl.NumberFormat("zh-CN", { style: "percent", maximumFractionDigits: 1 });
+
+function PathSuccessValue({ label, result, loading }: { label: string; result?: JobPathSuccess["fast"]; loading: boolean }) {
+  return (
+    <div className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5">
+      <dt className="text-muted-foreground">{label}</dt>
+      <dd className="flex flex-wrap items-baseline gap-x-1.5 font-semibold tabular-nums">
+        {result?.count ? successRateFormat.format(result.passed / result.count) : loading ? "…" : "—"}
+        {result ? <span className="text-[11px] font-normal text-muted-foreground">{result.passed}/{result.count} 句</span> : null}
+      </dd>
+    </div>
+  );
+}
+
+function PathSuccessTiles({ metrics, showAsr, loading = false, error = false }: {
+  metrics?: JobPathSuccess; showAsr: boolean; loading?: boolean; error?: boolean;
+}) {
+  return (
+    <section aria-labelledby="path-success-heading" aria-busy={loading} className="space-y-2">
+      <div className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-1">
+        <h2 id="path-success-heading" className="text-sm font-semibold">语料成功率</h2>
+        <p className="text-xs text-muted-foreground" title="统计已有逐句评判或执行错误的语料，人工标注优先。">按评测集的语料分类统计</p>
+      </div>
+      {error ? <p className="text-sm text-muted-foreground">语料成功率暂未加载，请刷新重试。</p> : (
+        <div className="grid grid-cols-2 gap-2 sm:gap-3">
+          {([["fast", "快路径"], ["slow", "慢路径"]] as const).map(([path, label]) => (
+            <Card key={path} className="min-w-0 px-3 py-3.5 sm:px-4 sm:py-4">
+              <h3 className="mb-2 text-sm font-medium">{label}</h3>
+              <dl className="space-y-1 text-xs">
+                <PathSuccessValue label="成功率" result={metrics?.[path]} loading={loading} />
+                {showAsr && <PathSuccessValue label="转写相同时的成功率" result={metrics?.asr_match?.[path]} loading={loading} />}
+              </dl>
+            </Card>
+          ))}
+        </div>
+      )}
+    </section>
+  );
+}
+
+async function RunPathSuccess({ job, showAsr }: { job: JobMeta; showAsr: boolean }) {
+  const { data } = await readJobsPathSuccess([job]);
+  const metrics = data.items?.[job.id];
+  return <PathSuccessTiles metrics={metrics} showAsr={showAsr} error={!metrics} />;
 }
 
 function countResults(cases: { status: JobCaseStatus }[]) {
@@ -266,6 +313,11 @@ export default async function RunDetailPage({ params, searchParams }: {
               </>
             ) : null}
           </div>
+          {job.taskType !== "agent-task" && (
+            <Suspense fallback={<PathSuccessTiles showAsr={showAsrFilter} loading />}>
+              <RunPathSuccess job={job} showAsr={showAsrFilter} />
+            </Suspense>
+          )}
           <Suspense fallback={<PathLatencyTiles />}>
             <RunPathLatency job={job} />
           </Suspense>

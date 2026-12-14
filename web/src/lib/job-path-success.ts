@@ -5,10 +5,11 @@ import { resolveJobDataset, type JobMeta } from "./jobs";
 import { repoRoot } from "./paths";
 import { runPythonModule } from "./python-settings";
 
-export type JobPathSuccess = Record<"overall" | "fast" | "medium" | "slow", {
+type PathSuccessCounts = Record<"overall" | "fast" | "medium" | "slow", {
   passed: number;
   count: number;
 }>;
+export type JobPathSuccess = PathSuccessCounts & { asr_match: PathSuccessCounts };
 
 type PathSuccessResponse = { items?: Record<string, JobPathSuccess>; error?: string };
 type PathSuccessOutcome = { value: JobPathSuccess } | { error: string; status: number };
