@@ -8,19 +8,21 @@ export function PathLatencyValues({ metrics, path, loading = false }: {
 }) {
   const voice = metrics?.control.deviceVoice[path];
   const text = metrics?.control.deviceText[path];
+  const controlEndLabel = metrics?.controlEndEvent === "action_start" ? "终点为目标动作开始"
+    : metrics?.controlEndEvent === "action_end" ? "终点为目标 API 返回" : undefined;
   const rows = [
-    { label: "平均端到端时延", metric: metrics?.control.endToEnd[path] },
+    { label: "平均端到端时延", metric: metrics?.control.endToEnd[path], title: controlEndLabel },
     { label: "平均 ASR 尾字时延", metric: metrics?.asrTailByPath[path] },
     ...(voice?.count && text?.count ? [
-      { label: "平均端侧操控时延（语音）", metric: voice },
-      { label: "平均端侧操控时延（文字）", metric: text },
-    ] : [{ label: "平均端侧操控时延", metric: voice?.count ? voice : text }]),
+      { label: "平均端侧操控时延（语音）", metric: voice, title: controlEndLabel },
+      { label: "平均端侧操控时延（文字）", metric: text, title: controlEndLabel },
+    ] : [{ label: "平均端侧操控时延", metric: voice?.count ? voice : text, title: controlEndLabel }]),
   ];
 
   return (
     <dl className="space-y-1 text-xs tabular-nums">
-      {rows.map(({ label, metric }) => (
-        <div key={label} className="flex flex-wrap items-baseline justify-between gap-x-2">
+      {rows.map(({ label, metric, title }) => (
+        <div key={label} title={title} className="flex flex-wrap items-baseline justify-between gap-x-2">
           <dt className="text-muted-foreground">{label}</dt>
           <dd className="flex flex-wrap items-baseline gap-x-1.5 font-semibold">
             {metric?.meanMs != null ? `${(metric.meanMs / 1000).toFixed(3)} 秒` : loading ? "…" : "—"}

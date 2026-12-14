@@ -58,11 +58,13 @@ export async function GET(request: Request) {
           metrics[path === "fast" ? "fastLatency" : "slowLatency"] = { value: meanMs / 1000, samples: `${count} 句` };
         }
       }
-      for (const series of ["deviceVoice", "deviceText", "endToEnd"] as const) {
-        for (const path of ["fast", "slow"] as const) {
-          const { count, meanMs } = latency.control[series][path];
-          if (count > 0 && meanMs !== null && Number.isFinite(meanMs)) {
-            metrics[controlLatencyKeys[series][path]] = { value: meanMs, samples: `${count} 句` };
+      if (latency.controlEndEvent === "action_start") {
+        for (const series of ["deviceVoice", "deviceText", "endToEnd"] as const) {
+          for (const path of ["fast", "slow"] as const) {
+            const { count, meanMs } = latency.control[series][path];
+            if (count > 0 && meanMs !== null && Number.isFinite(meanMs)) {
+              metrics[controlLatencyKeys[series][path]] = { value: meanMs, samples: `${count} 句` };
+            }
           }
         }
       }

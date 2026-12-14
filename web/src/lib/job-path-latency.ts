@@ -7,10 +7,12 @@ import { measuredPath, type MeasuredPath } from "./secperf-path";
 type LatencyMetric = { count: number; meanMs: number | null };
 export type JobPathLatency = Record<MeasuredPath, LatencyMetric>;
 type ControlSeries = "deviceVoice" | "deviceText" | "endToEnd";
+type ControlEndEvent = "action_start" | "action_end";
 export type JobLatency = JobPathLatency & {
   asrTail: LatencyMetric;
   asrTailByPath: JobPathLatency;
   control: Record<ControlSeries, JobPathLatency>;
+  controlEndEvent: ControlEndEvent | null;
   legacyPaths: JobPathLatency;
 };
 
@@ -121,6 +123,8 @@ async function readSamples(dir: string) {
   const hasControlSchema = summary?.schema_version === 2;
   const voice = hasControlSchema ? summary?.input_mode === "voice" : summary?.start_event === "voice_playback_end";
   const versioned = hasControlSchema && (voice || summary?.start_event === "text_intent_start");
+  const controlEndEvent: ControlEndEvent | null = !versioned ? null
+    : summary?.end_event === "action_start" ? "action_start" : "action_end";
   if (voice) {
     for (const [index, row] of indexed(summary?.asr_tail?.utterances)) {
       const value = row?.latency_ms;
@@ -166,7 +170,7 @@ async function readSamples(dir: string) {
       if (milliseconds !== undefined) paths.push({ actualPath, milliseconds });
     }
   }
-  return { paths, control, asrTail: asrTail.values(), asrTailByPath, versioned };
+  return { paths, control, asrTail: asrTail.values(), asrTailByPath, controlEndEvent };
 }
 
 function currentCaptures(job: JobMeta): string[] {
@@ -188,15 +192,17 @@ function currentCaptures(job: JobMeta): string[] {
 async function aggregate(captures: string[]): Promise<JobLatency> {
   const pathTotals = () => ({ fast: { sum: 0, count: 0 }, slow: { sum: 0, count: 0 } });
   const legacyTotals = pathTotals();
-  const currentTotals = pathTotals();
   const tailTotals = pathTotals();
-  const controlTotals = { deviceVoice: pathTotals(), deviceText: pathTotals(), endToEnd: pathTotals() };
-  let hasCurrent = false;
+  const controlTotals = () => ({ deviceVoice: pathTotals(), deviceText: pathTotals(), endToEnd: pathTotals() });
+  const byEndEvent = {
+    action_start: { paths: pathTotals(), control: controlTotals() },
+    action_end: { paths: pathTotals(), control: controlTotals() },
+  };
+  const observedEndEvents = new Set<ControlEndEvent>();
   const tail = { sum: 0, count: 0 };
   for (let i = 0; i < captures.length; i += 8) {
     const batch = await Promise.all(captures.slice(i, i + 8).map(readSamples));
-    for (const { paths, control, asrTail, asrTailByPath, versioned } of batch) {
-      hasCurrent ||= versioned;
+    for (const { paths, control, asrTail, asrTailByPath, controlEndEvent } of batch) {
       for (const milliseconds of asrTail) {
         tail.sum += milliseconds;
         tail.count++;
@@ -205,14 +211,18 @@ async function aggregate(captures: string[]): Promise<JobLatency> {
         tailTotals[actualPath].sum += milliseconds;
         tailTotals[actualPath].count++;
       }
-      const totals = versioned ? currentTotals : legacyTotals;
+      const totals = controlEndEvent ? byEndEvent[controlEndEvent].paths : legacyTotals;
       for (const { actualPath, milliseconds } of paths) {
         totals[actualPath].sum += milliseconds;
         totals[actualPath].count++;
       }
-      for (const { series, actualPath, milliseconds } of control) {
-        controlTotals[series][actualPath].sum += milliseconds;
-        controlTotals[series][actualPath].count++;
+      if (controlEndEvent) {
+        observedEndEvents.add(controlEndEvent);
+        for (const { series, actualPath, milliseconds } of control) {
+          const total = byEndEvent[controlEndEvent].control[series][actualPath];
+          total.sum += milliseconds;
+          total.count++;
+        }
       }
     }
   }
@@ -220,11 +230,15 @@ async function aggregate(captures: string[]): Promise<JobLatency> {
   const byPath = (totals: ReturnType<typeof pathTotals>) => ({
     fast: metric(totals.fast), slow: metric(totals.slow),
   });
-  const legacyPaths = byPath(legacyTotals);
-  return { ...(hasCurrent ? byPath(currentTotals) : legacyPaths), legacyPaths, asrTail: metric(tail),
+  const controlEndEvent = observedEndEvents.has("action_start") ? "action_start"
+    : observedEndEvents.has("action_end") ? "action_end" : null;
+  const selected = controlEndEvent ? byEndEvent[controlEndEvent] : null;
+  const control = selected?.control ?? controlTotals();
+  const legacyPaths = byPath(observedEndEvents.has("action_end") ? byEndEvent.action_end.paths : legacyTotals);
+  return { ...(selected ? byPath(selected.paths) : legacyPaths), legacyPaths, controlEndEvent, asrTail: metric(tail),
     asrTailByPath: byPath(tailTotals),
-    control: { deviceVoice: byPath(controlTotals.deviceVoice), deviceText: byPath(controlTotals.deviceText),
-      endToEnd: byPath(controlTotals.endToEnd) } };
+    control: { deviceVoice: byPath(control.deviceVoice), deviceText: byPath(control.deviceText),
+      endToEnd: byPath(control.endToEnd) } };
 }
 
 export async function readJobPathLatency(job: JobMeta): Promise<JobLatency> {

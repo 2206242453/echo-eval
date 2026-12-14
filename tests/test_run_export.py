@@ -252,17 +252,20 @@ def test_export_secperf_transcript_metrics_and_timestamps_per_utterance(tmp_path
         {"index": 2, "source_row": 2, "play_ended_at": "2026-12-01T07:00:02.100Z"},
     ]})
     _write_json(voice, "latency_summary.json", {
-        "input_mode": "voice", "start_event": "voice_playback_end", "device_control_start_event": "asr_final",
+        "input_mode": "voice", "start_event": "voice_playback_end", "end_event": "action_start",
+        "device_control_start_event": "asr_final",
         "asr_tail": {"utterances": [
             {"index": 2, "latency_ms": 60, "end_at": "2026-12-01T07:00:02.160Z", "asr_text_length": 5},
             {"index": 1, "latency_ms": -10.001, "end_at": "2026-12-01T07:00:01.090Z", "asr_text": "=调高\n音量"},
         ]},
         "utterances": [
-            {"index": 1, "mode": "secperf", "actual_path": "fast", "device_control_ms": 50,
-             "end_to_end_control_ms": 39.999, "action_ended_at": "2026-12-01T07:00:01.140Z"},
+            {"index": 1, "mode": "secperf", "actual_path": "fast", "device_control_ms": 30,
+             "start_at": "2026-12-01T07:00:01.100001Z", "latency_sec": 0.019999,
+             "end_to_end_control_ms": 19.999, "action_started_at": "2026-12-01T07:00:01.120Z",
+             "action_ended_at": "2026-12-01T07:00:01.140Z"},
             {"index": 2, "mode": "secperf", "plan": "cloud_operation", "action_started_at": "2026-12-01T07:00:02.300Z"},
             {"index": 3, "mode": "secperf", "actual_path": "medium", "start_at": "2026-12-01T07:00:03.100Z",
-             "device_control_started_at": "2026-12-01T07:00:03.200Z", "action_ended_at": "2026-12-01T07:00:03.220Z",
+             "device_control_started_at": "2026-12-01T07:00:03.200Z", "action_started_at": "2026-12-01T07:00:03.220Z",
              "device_control_ms": 20, "end_to_end_control_ms": 120},
         ],
     })
@@ -287,10 +290,12 @@ def test_export_secperf_transcript_metrics_and_timestamps_per_utterance(tmp_path
     first, second, adb = [dict(zip(result[0], row, strict=True)) for row in result[1:]]
     assert first["实际ASR转写"] == ("'=调高 音量\n—" if extension == "csv" else "=调高 音量\n—")
     assert first["ASR尾字时延（ms）"] == "-10.001\n60.0"
-    assert first["端侧操控时延（ms）"] == "50.0\n—"
-    assert first["端到端操控时延（ms）"] == "39.999\n—"
+    assert first["端侧操控时延（ms）"] == "30.0\n—"
+    assert first["端到端操控时延（ms）"] == "19.999\n—"
     assert first["播放结束取时"] == "2026-12-01T15:00:01.100001+08:00\n2026-12-01T15:00:02.100+08:00"
     assert first["ASR终稿时间"] == "2026-12-01T15:00:01.090+08:00\n2026-12-01T15:00:02.160+08:00"
+    assert first["目标动作开始时间"] == "2026-12-01T15:00:01.120+08:00\n2026-12-01T15:00:02.300+08:00"
+    assert first["时延终点"] == first["目标动作开始时间"]
     assert first["目标API返回时间"] == "2026-12-01T15:00:01.140+08:00\n—"
     assert first["实测路径"] == "快路径\n慢路径"
     assert second["实测路径"] == "慢路径"

@@ -46,7 +46,7 @@ python -m venv .venv
 | --- | --- |
 | GUI 成功率 | 开启模型评判后，提交录屏抽帧、预置条件、逐轮语料和预期结果给视觉模型。音量、亮度和静音优先根据截图判断，截图证据不足时参考该轮执行前后的 ADB 读数。 |
 | ASR 准确率 | 语音外放模式下，从界面识别字幕中提取 S50 的识别结果，与文本语料比较。 |
-| 时延 | 秒控语音记录 ASR 尾字、端侧操控和端到端操控时延。ADB 文字的端侧操控时延从 `INTENT START` 开始，到首个目标 API 返回结束。 |
+| 时延 | 秒控语音记录 ASR 尾字、端侧操控和端到端操控时延。ADB 文字的端侧操控时延从 `INTENT START` 起算。操控时延统一取首个目标动作的 `ACTION START` 为终点。 |
 | MOS | 「TTS MOS」默认关闭，可按本次测试勾选。开启后从 scrcpy 录屏音轨或笔记本麦克风提取设备回复，估算语音流畅度。无有效语音时显示 N/A。 |
 
 上传的数据集和任务日志分别保存在 `artifacts/web/datasets/` 和 `artifacts/web/jobs/`。用例产物默认位于 `artifacts/` 下的各用例目录，包含 `capture.mp4`、`frames/`、`timeline.json`、`evaluation.json` 和 `report.md`。各指标的产物随对应评判项生成。

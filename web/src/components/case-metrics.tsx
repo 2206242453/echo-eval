@@ -185,6 +185,7 @@ function SecControlLatencyPanel({ latency, utteranceLogs }: { latency: LatencySu
           const tail = tailRows.get(step);
           const actualPath = measuredPath(row.actual_path, row.plan);
           const fullLog = utteranceLogs[step];
+          const endsAtStart = (row.end_event ?? latency.end_event) === "action_start";
           return (
             <li key={step} className="space-y-2 px-3 py-3 text-sm [overflow-wrap:anywhere]">
               <div className="flex flex-wrap items-center gap-2">
@@ -213,7 +214,9 @@ function SecControlLatencyPanel({ latency, utteranceLogs }: { latency: LatencySu
                 {!fromAsrFinal && (fromIntent
                   ? <span title="SecPerf INTENT START">开始意图处理 {displayLatencyTime(row.start_at)}</span>
                   : <span title={row.device_received_event ?? undefined}>SDK 收到指令 {displayLatencyTime(row.device_received_at)}</span>)}
-                <span>目标 API 返回 {displayLatencyTime(row.action_ended_at)}</span>
+                {endsAtStart
+                  ? <span title="SecPerf ACTION START">目标动作开始 {displayLatencyTime(row.action_started_at)}</span>
+                  : <span title="SecPerf ACTION END">目标 API 返回 {displayLatencyTime(row.action_ended_at)}</span>}
               </div>
               {row.error && <p className="text-xs text-muted-foreground">{formatBeijingLog(row.error)}</p>}
               {fullLog && <UtteranceLogLink url={fullLog} />}

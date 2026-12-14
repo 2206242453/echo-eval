@@ -24,7 +24,7 @@ RESULT_COLUMNS = (
     ("截图上传", 38), ("业务报文", 25), ("云侧回包", 22), ("云控执行", 22),
     ("实际ASR转写", 42),
     *((header, 22) for header in MILLISECOND_HEADERS),
-    ("播放结束取时", 37), ("ASR终稿时间", 37), ("目标API返回时间", 37),
+    ("播放结束取时", 37), ("ASR终稿时间", 37), ("目标动作开始时间", 37), ("目标API返回时间", 37),
 )
 HEADERS = tuple(header for header, _ in RESULT_COLUMNS)
 EVIDENCE_HEADERS = HEADERS[2:]
@@ -165,11 +165,12 @@ def _timestamp(reference: datetime | None, offset: float | None, *, exact: bool 
     return beijing_iso(stamp, timespec="microseconds" if exact and stamp.microsecond % 1000 else "milliseconds")
 
 
-def _step_latency(step: dict, fallback: dict, recording_start: datetime | None) -> tuple[CellValue, ...]:
+def _step_latency(step: dict, fallback: dict, recording_start: datetime | None, summary: dict) -> tuple[CellValue, ...]:
     latency = step.get("latency") or {}
     if latency.get("mode") == "secperf" or fallback.get("mode") == "secperf":
         result = {**latency, **fallback}
-        end_key = "action_ended_at" if result.get("end_event") == "action_end" else "action_started_at"
+        end_event = result.get("end_event") or summary.get("end_event")
+        end_key = "action_ended_at" if end_event == "action_end" else "action_started_at"
         actual_path = result.get("actual_path")
         if str(result.get("plan") or "").startswith("cloud_") or actual_path == "medium":
             actual_path = "slow"
@@ -224,6 +225,7 @@ def _step_control_metrics(step: dict, fallback: dict, asr: dict, summary: dict) 
         _number(result.get("end_to_end_control_ms")) if not text_mode else None,
         _timestamp(playback_end, 0, exact=True) if not text_mode else None,
         _timestamp(asr_final, 0, exact=True) if not text_mode else None,
+        _timestamp(_datetime(result.get("action_started_at")), 0, exact=True),
         _timestamp(_datetime(result.get("action_ended_at")), 0, exact=True),
     )
 
@@ -265,7 +267,7 @@ def _round_evidence(case: EvalCase, timeline: dict, summary: dict) -> dict[int, 
         actual_source_row = _integer(step.get("source_row")) or source_row
         if actual_source_row in source_rows:
             by_row[actual_source_row].append((
-                *_step_latency(step, fallback, recording_start),
+                *_step_latency(step, fallback, recording_start, summary),
                 *_cloud_results(step, fallback),
                 *_step_control_metrics(step, fallback, asr_steps.get(index) or {}, summary),
             ))

@@ -62,10 +62,11 @@ def write_utterance_logs(
             cloud = result.get("cloud") or {}
             session = cloud.get("client_session_id")
             trace = result.get("trace")
-            action_end = _read_time(result.get("action_ended_at"))
-            trace_last = max(deadline, action_end) if trace and action_end else deadline
+            last_action_event = (_read_time(result.get("action_ended_at"))
+                                 or _read_time(result.get("action_started_at")))
+            trace_last = max(deadline, last_action_event) if trace and last_action_event else deadline
             matched.extend(line for at, line, fields in entries[last:bisect_right(times, trace_last)] if (
-                (trace and action_end and at <= action_end and fields.get("trace") == trace)
+                (trace and last_action_event and at <= last_action_event and fields.get("trace") == trace)
                 or (session and owners.get(("clientSessionId", session)) == i
                     and at <= deadline and fields.get("clientSessionId") == session
                     and fields.get("stage") == "CLOUD" and fields.get("event") == "RX_RECEIVED")

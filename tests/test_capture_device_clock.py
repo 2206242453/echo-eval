@@ -280,10 +280,10 @@ def test_text_broadcast_uses_intent_start_as_latency_start(tmp_path, monkeypatch
     adb.read_voice_timing_log.assert_not_called()
     assert summary["schema_version"] == 2 and summary["input_mode"] == "text"
     assert summary["start_event"] == "text_intent_start"
-    assert summary["end_event"] == "action_end"
+    assert summary["end_event"] == "action_start"
     assert summary["mode"] == "secperf"
-    assert [row["latency_sec"] for row in summary["utterances"]] == [0.13, 0.45]
-    assert [row["device_control_ms"] for row in summary["utterances"]] == [130, 450]
+    assert [row["latency_sec"] for row in summary["utterances"]] == [0.075, 0.425]
+    assert [row["device_control_ms"] for row in summary["utterances"]] == [75, 425]
     assert [row["device_received_event"] for row in summary["utterances"]] == ["INPUT START", None]
     assert summary["utterances"][1]["match_source"] == "intent_window"
     assert all("end_to_end_control_ms" not in row for row in summary["utterances"])
@@ -293,8 +293,8 @@ def test_text_broadcast_uses_intent_start_as_latency_start(tmp_path, monkeypatch
     assert summary["utterances"][0]["action_started_at"] == "2020-01-01T08:00:00.700000+08:00"
     assert summary["utterances"][0]["action_ended_at"] == "2020-01-01T08:00:00.755000+08:00"
     report = (capture.run_dir / "report.md").read_text(encoding="utf-8")
-    assert "开始意图处理 → 目标动作接口返回" in report
-    assert "end=`2020-01-01T08:00:00.755000+08:00`" in report
+    assert "开始意图处理 → 目标动作开始" in report
+    assert "end=`2020-01-01T08:00:00.700000+08:00`" in report
     adb.read_secperf_log.assert_called_once()
     assert not (capture.run_dir / "asr_summary.json").exists()
 

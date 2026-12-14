@@ -123,7 +123,7 @@ def _control_measurements(
 ) -> None:
     received_at = _EPOCH + timedelta(milliseconds=ingress[0]) if ingress else None
     device_start = _read_time(row.get("intent_started_at")) if text_mode else None
-    action_end = _read_time(row.get("action_ended_at"))
+    action_start = _read_time(row.get("action_started_at"))
     row.update(device_received_at=beijing_iso(received_at) if received_at else None,
                device_received_event=ingress[1] if ingress else None,
                device_request_id=(ingress[2] or None) if ingress else None,
@@ -131,22 +131,21 @@ def _control_measurements(
     if not text_mode:
         row.update(playback_ended_at=beijing_iso(playback_end) if playback_end else None,
                    end_to_end_control_ms=None, end_to_end_control_status=row["status"])
-    if enabled and action_end is not None:
+    if enabled and action_start is not None:
         if text_mode:
-            started = _read_time(row.get("action_started_at"))
             if device_start is None:
                 row["device_control_status"] = "no_intent_start"
-            elif started is None or started < device_start:
+            elif action_start < device_start:
                 row["device_control_status"] = "invalid_clock"
             else:
                 row.update(device_control_status="measured",
-                           device_control_ms=round((action_end - device_start).total_seconds() * 1000, 3))
+                           device_control_ms=round((action_start - device_start).total_seconds() * 1000, 3))
         else:
             row["device_control_status"] = "no_asr_final"
             if playback_end is None:
                 row["end_to_end_control_status"] = "invalid_clock"
             else:
-                elapsed = round((action_end - playback_end).total_seconds() * 1000, 3)
+                elapsed = round((action_start - playback_end).total_seconds() * 1000, 3)
                 row.update(end_to_end_control_ms=elapsed, end_to_end_control_status=(
                     "action_before_start" if elapsed < 0 else "measured"
                 ))
@@ -243,7 +242,7 @@ def summarize_secperf(
     """Set step latency evidence and return the case summary in Beijing time."""
     before_key = "broadcast_started_at" if text_mode else "play_started_at"
     start_event = ("text_intent_start" if control_metrics else "text_broadcast_start") if text_mode else "voice_playback_end"
-    end_event = "action_end"
+    end_event = "action_start"
     inputs = [_read_time(step.get(before_key)) for step in steps]
     floor = _epoch_ms(first) if (first := next((value for value in inputs if value), None)) else 0
     traces: dict[str, list[SecPerfEvent]] = defaultdict(list)
@@ -420,10 +419,8 @@ def summarize_secperf(
                     row["local_logs"] = local_logs
                 if not enabled:
                     row["status"] = "skipped"
-                elif action_end is None:
-                    row["status"] = "no_action_end"
                 elif not control_metrics:
-                    elapsed = (action_end - start).total_seconds()
+                    elapsed = (action_start - start).total_seconds()
                     row.update(
                         status="action_before_start" if elapsed < 0 else "measured",
                         latency_sec=elapsed,

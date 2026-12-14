@@ -259,7 +259,7 @@ def apply_voice_control_latency(steps: list[dict[str, Any]], summary: dict[str, 
     summary["device_control_start_event"] = "asr_final"
     for step, row, tail in zip(steps, summary["utterances"], summary["asr_tail"]["utterances"], strict=True):
         start = _read_time(tail["end_at"])
-        end = _read_time(row["action_ended_at"])
+        end = _read_time(row["action_started_at"])
         measurement: dict[str, Any] = {
             "device_control_start_event": "asr_final",
             "device_control_started_at": tail["end_at"],
