@@ -153,7 +153,8 @@ def test_cloud_stage_export_keeps_utterance_alignment_and_separate_outcomes(tmp_
     capture = artifacts / "capture"
     capture.mkdir(parents=True)
     _write_json(capture, "timeline.json", {"steps": [
-        {"index": 1, "source_row": 2, "latency": {"mode": "secperf", "cloud": {
+        {"index": 1, "source_row": 2, "latency": {"mode": "secperf", "actual_path": "slow", "cloud": {
+            "session_status": "matched", "wss_output_status": "status_only",
             "screenshot_status": "failed", "screenshot_reason": "UPLOAD_TRANSPORT_NETWORK",
             "request_status": "sent_without_image", "reply_status": "received", "execution_status": "not_observed",
         }}},
@@ -161,6 +162,7 @@ def test_cloud_stage_export_keeps_utterance_alignment_and_separate_outcomes(tmp_
     ]})
     _write_json(capture, "latency_summary.json", {"utterances": [
         {"index": 3, "mode": "secperf", "actual_path": "slow", "cloud": {
+            "session_status": "matched", "wss_output_status": "measured", "wss_first_output_ms": 1068,
             "screenshot_status": "uploaded", "request_status": "sent_with_image",
             "reply_status": "received", "execution_status": "succeeded",
         }},
@@ -179,10 +181,13 @@ def test_cloud_stage_export_keeps_utterance_alignment_and_separate_outcomes(tmp_
     assert result[1][cloud_columns] == [
         "上传失败（UPLOAD_TRANSPORT_NETWORK）\n—\n上传成功",
         "已发出（未带图）\n—\n已发出（带图）",
-        "已收到回包\n—\n已收到回包",
+        "仅收到任务状态\n—\n已收到回包",
         "未观察到云控执行\n—\n云控执行成功",
     ]
     assert result[2][cloud_columns] == ["云会话未确认", "", "未观察到回包", "云控执行失败"]
+    column = result[0].index("WSS 写出 → 首条业务输出（ms）")
+    assert result[1][column] == "—\n—\n1068.0"
+    assert result[2][column] == ""
 
 
 def test_export_uses_action_end_for_text_latency_without_falling_back_to_action_start(tmp_path):
@@ -260,11 +265,15 @@ def test_export_secperf_transcript_metrics_and_timestamps_per_utterance(tmp_path
         ]},
         "utterances": [
             {"index": 1, "mode": "secperf", "actual_path": "fast", "device_control_ms": 30,
+             "cloud": {"session_status": "matched", "wss_output_status": "measured", "wss_first_output_ms": 900},
              "start_at": "2026-12-01T07:00:01.100001Z", "latency_sec": 0.019999,
              "end_to_end_control_ms": 19.999, "action_started_at": "2026-12-01T07:00:01.120Z",
              "action_ended_at": "2026-12-01T07:00:01.140Z"},
-            {"index": 2, "mode": "secperf", "plan": "cloud_operation", "action_started_at": "2026-12-01T07:00:02.300Z"},
+            {"index": 2, "mode": "secperf", "plan": "cloud_operation", "action_started_at": "2026-12-01T07:00:02.300Z",
+             "cloud": {"session_status": "matched", "reply_message_type": "UserOutput",
+                       "request_at": "2026-12-01T07:00:02.180Z", "reply_at": "2026-12-01T07:00:02.275Z"}},
             {"index": 3, "mode": "secperf", "actual_path": "medium", "start_at": "2026-12-01T07:00:03.100Z",
+             "cloud": {"session_status": "matched", "wss_output_status": "measured", "wss_first_output_ms": 0},
              "device_control_started_at": "2026-12-01T07:00:03.200Z", "action_started_at": "2026-12-01T07:00:03.220Z",
              "device_control_ms": 20, "end_to_end_control_ms": 120},
         ],
@@ -292,6 +301,9 @@ def test_export_secperf_transcript_metrics_and_timestamps_per_utterance(tmp_path
     assert first["ASR尾字时延（ms）"] == "-10.001\n60.0"
     assert first["端侧操控时延（ms）"] == "30.0\n—"
     assert first["端到端操控时延（ms）"] == "19.999\n—"
+    assert first["WSS 写出 → 首条业务输出（ms）"] == "—\n95"
+    assert float(second["WSS 写出 → 首条业务输出（ms）"]) == 0
+    assert adb["WSS 写出 → 首条业务输出（ms）"] in (None, "")
     assert first["播放结束取时"] == "2026-12-01T15:00:01.100001+08:00\n2026-12-01T15:00:02.100+08:00"
     assert first["ASR终稿时间"] == "2026-12-01T15:00:01.090+08:00\n2026-12-01T15:00:02.160+08:00"
     assert first["目标动作开始时间"] == "2026-12-01T15:00:01.120+08:00\n2026-12-01T15:00:02.300+08:00"

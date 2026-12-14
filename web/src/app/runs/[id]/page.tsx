@@ -63,7 +63,7 @@ function PathLatencyTiles({ metrics }: { metrics?: JobLatency }) {
             </span>
             {label}
           </h2>
-          <PathLatencyValues metrics={metrics} path={path} loading={!metrics} />
+          <PathLatencyValues metrics={metrics} path={path} loading={!metrics} showWss />
         </Card>
       ))}
     </section>

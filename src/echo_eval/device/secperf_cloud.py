@@ -44,11 +44,13 @@ def _identifier(value: str | None) -> str | None:
 
 
 def _task_assignment(fields: dict[str, str]) -> bool:
-    return fields.get("event") == "TX_WRITTEN" and fields.get("messageType") == "TaskAssignment"
+    return (fields.get("event") == "TX_WRITTEN" and fields.get("messageType") == "TaskAssignment"
+            and fields.get("metadata") not in {"OVERSIZE", "INVALID_JSON"})
 
 
 def _business_reply(fields: dict[str, str]) -> bool:
-    return fields.get("event") == "RX_RECEIVED" and fields.get("messageType") in _BUSINESS_REPLIES
+    return (fields.get("event") == "RX_RECEIVED" and fields.get("messageType") in _BUSINESS_REPLIES
+            and fields.get("metadata") not in {"OVERSIZE", "INVALID_JSON"})
 
 
 def _summary(session_status: str) -> dict[str, Any]:
@@ -247,6 +249,19 @@ def summarize_cloud(
             and fields.get("clientSessionId") == session and _business_reply(fields)
         ]
         related.extend(replies)
+        # The first reply may be a task status. Only the first UserOutput
+        # measures WSS latency, including a streaming fragment before Completed.
+        if request_index is not None:
+            output = next((entry for entry in replies if entry.fields["messageType"] == "UserOutput"), None)
+            if len(session_requests) != 1:
+                evidence["wss_output_status"] = "ambiguous_request"
+            elif output is not None:
+                evidence.update(
+                    wss_output_status="measured", first_output_at=_time(output.epoch_ms),
+                    wss_first_output_ms=output.epoch_ms - events[request_index].epoch_ms,
+                )
+            else:
+                evidence["wss_output_status"] = "status_only" if replies else "no_output"
         if replies:
             reply = replies[0]
             fields = reply.fields

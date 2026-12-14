@@ -5,7 +5,7 @@ import { AudioLines, Timer, Waves } from "lucide-react";
 import { CaseActualPaths } from "@/components/case-execution-details";
 import { SecPerfCloudStatus, SecPerfRawLog } from "@/components/secperf-cloud-status";
 import { formatBeijingLog, formatBeijingTime, parseBeijingTimestamp } from "@/lib/beijing-time";
-import type { CloudSecperfEvidence, SecPerfRawLogs } from "@/lib/secperf-cloud-types";
+import { wssFirstOutputMs, type CloudSecperfEvidence, type SecPerfRawLogs } from "@/lib/secperf-cloud-types";
 import { measuredPath } from "@/lib/secperf-path";
 
 type AsrUtterance = {
@@ -165,6 +165,14 @@ function LatencyValue({ label, value, status }: { label: string; value?: number 
   );
 }
 
+function WssLatencyValue({ cloud }: { cloud?: CloudSecperfEvidence | null }) {
+  const ms = wssFirstOutputMs(cloud);
+  const reason = cloud?.wss_output_status === "status_only" ? "仅收到任务状态"
+    : cloud?.wss_output_status === "ambiguous_request" ? "同一会话有多次任务写出"
+    : cloud?.wss_output_status === "no_output" ? "未收到业务输出" : "缺少可配对的日志";
+  return <LatencyValue label="WSS 写出 → 首条业务输出" value={ms} status={ms == null ? reason : undefined} />;
+}
+
 function UtteranceLogLink({ url }: { url: string }) {
   return <a href={url} target="_blank" rel="noreferrer" className="inline-block text-xs text-primary underline underline-offset-2">查看该句完整日志</a>;
 }
@@ -184,6 +192,7 @@ function SecControlLatencyPanel({ latency, utteranceLogs }: { latency: LatencySu
           const step = row.index ?? index + 1;
           const tail = tailRows.get(step);
           const actualPath = measuredPath(row.actual_path, row.plan);
+          const showWss = actualPath === "slow" && latency.enabled !== false;
           const fullLog = utteranceLogs[step];
           const endsAtStart = (row.end_event ?? latency.end_event) === "action_start";
           return (
@@ -200,13 +209,14 @@ function SecControlLatencyPanel({ latency, utteranceLogs }: { latency: LatencySu
                 {tail?.text_differs && <Badge variant="secondary">转写与语料不同</Badge>}
                 {!tail?.asr_text && row.asr_text && <span className="text-xs text-muted-foreground">指令入口文本 · {row.asr_text}</span>}
               </div>}
-              <dl className={`grid gap-2 ${voice ? "sm:grid-cols-3" : "sm:grid-cols-1"}`}>
+              <dl className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,12rem),1fr))] gap-2">
                 {voice && <LatencyValue label="ASR 尾字时延" value={tail?.latency_ms}
                   status={tail ? asrTailStatuses[tail.status] : undefined} />}
                 <LatencyValue label="端侧操控时延" value={row.device_control_ms}
                   status={latencyStatuses[row.device_control_status ?? ""]} />
                 {voice && <LatencyValue label="端到端操控时延" value={row.end_to_end_control_ms}
                   status={latencyStatuses[row.end_to_end_control_status ?? ""]} />}
+                {showWss && <WssLatencyValue cloud={row.cloud} />}
               </dl>
               <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground" aria-label="取点（北京时间）">
                 {voice && <><span>播放结束取时 {displayLatencyTime(row.playback_ended_at)}</span>
@@ -405,6 +415,8 @@ export function CaseMetricsPanels({
                 {fromSecperf && u.match_source === "asr_window" && u.asr_text ? (
                   <div className="mt-0.5 text-xs text-muted-foreground">日志转写 {u.asr_text}</div>
                 ) : null}
+                {fromSecperf && latency.enabled !== false && measuredPath(u.actual_path, u.plan) === "slow" &&
+                  <dl className="mt-2"><WssLatencyValue cloud={u.cloud} /></dl>}
                 {u.cloud && <div className="mt-2"><SecPerfCloudStatus evidence={u.cloud} /></div>}
                 {u.local_logs && <SecPerfRawLog evidence={u.local_logs} label={u.cloud ? "查看端侧原始日志" : undefined} />}
                 {u.action_frame ? (

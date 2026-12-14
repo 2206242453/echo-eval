@@ -92,6 +92,7 @@ def test_control_v2_uses_route_for_associated_cloud_session_only():
     [row] = summarize_secperf(raw, [voice_step(1, "点击按钮", 100, 300)], text_mode=False,
                               enabled=True, window_sec=8, control_metrics=True)["utterances"]
     assert row["actual_path"] == "slow"
+    assert row["cloud"]["wss_first_output_ms"] == 20
 
 
 def test_control_v2_keeps_end_to_end_when_compact_log_lacks_ingress():
@@ -343,6 +344,59 @@ def compact_cloud(ms, reply_session="session-1"):
     ]
 
 
+@pytest.mark.parametrize("text_mode", [False, True])
+def test_wss_first_streamed_output_is_independent_of_status_and_action(text_mode):
+    raw = "\n".join([
+        *compact_intent(350, 4),
+        event(460, "-", "CLOUD", "RX_RECEIVED", "clientSessionId=s1 messageType=UserOutput"),
+        event(497, "-", "CLOUD", "TX_WRITTEN",
+              "clientSessionId=s1 messageType=TaskAssignment taskId= wireMessage=1 hasFileUUID=true"),
+        event(510, "-", "CLOUD", "TX_WRITTEN", "clientSessionId=s1 messageType=UserInput"),
+        event(600, "-", "CLOUD", "RX_RECEIVED", "clientSessionId=s1 messageType=TaskStatusReport"),
+        event(620, "-", "CLOUD", "RX_RECEIVED", "clientSessionId=s2 messageType=UserOutput"),
+        event(630, "-", "CLOUD", "RX_RECEIVED", "clientSessionId=s1 messageType=SdkTrace"),
+        event(640, "-", "CLOUD", "RX_RECEIVED", "clientSessionId=s1 messageType=UserOutput metadata=INVALID_JSON"),
+        event(1565, "s1", "CLOUD", "RX_RECEIVED",
+              "clientSessionId=s1 messageType=UserOutput taskId=17_0 streamStatus=Running wireMessage=9"),
+        event(1700, "-", "CLOUD", "RX_RECEIVED",
+              "clientSessionId=s1 messageType=UserOutput taskId=17 streamStatus=Completed wireMessage=10"),
+    ])
+    step = text_step(1, "点击播放", 100, 400) if text_mode else voice_step(1, "点击播放", 100, 300)
+    [row] = summarize_secperf(raw, [step], text_mode=text_mode, enabled=True, window_sec=8,
+                              control_metrics=True)["utterances"]
+    assert row["actual_path"] == "slow" and row["action_started_at"] is None
+    cloud = row["cloud"]
+    assert cloud["reply_message_type"] == "TaskStatusReport"
+    assert cloud["wss_output_status"] == "measured"
+    assert cloud["wss_first_output_ms"] == step["latency"]["cloud"]["wss_first_output_ms"] == 1068
+    assert cloud["first_output_at"] == "2026-12-02T14:00:01.565000+08:00"
+
+
+def test_wss_zero_latency_with_untraced_gateway_reply():
+    raw = "\n".join([
+        entry(150, "input", "返回"),
+        event(300, "input", "CLOUD", "TX_WRITTEN", "clientSessionId=s1 messageType=TaskAssignment"),
+        event(300, "-", "CLOUD", "RX_RECEIVED", "clientSessionId=s1 messageType=UserOutput"),
+    ])
+    [row] = summarize_secperf(raw, [text_step(1, "返回", 100, 200)], text_mode=True,
+                              enabled=True, window_sec=8, control_metrics=True)["utterances"]
+    assert row["cloud"]["wss_first_output_ms"] == 0
+
+
+@pytest.mark.parametrize(("other_session", "status"), [("s1", "ambiguous_request"), ("s2", None)])
+def test_wss_ambiguous_writes_are_not_measured(other_session, status):
+    raw = "\n".join([
+        *compact_intent(150, 4),
+        event(300, "-", "CLOUD", "TX_WRITTEN", "clientSessionId=s1 messageType=TaskAssignment"),
+        event(310, "-", "CLOUD", "TX_WRITTEN", f"clientSessionId={other_session} messageType=TaskAssignment"),
+        event(400, "-", "CLOUD", "RX_RECEIVED", "clientSessionId=s1 messageType=UserOutput"),
+    ])
+    [row] = summarize_secperf(raw, [text_step(1, "点击播放", 100, 200)], text_mode=True,
+                              enabled=True, window_sec=8, control_metrics=True)["utterances"]
+    assert row["cloud"].get("wss_output_status") == status
+    assert "wss_first_output_ms" not in row["cloud"]
+
+
 @pytest.mark.parametrize(("use_cloud", "path"), [(False, "fast"), (True, "slow")])
 def test_compact_voice_uses_final_length_to_find_target_action(use_cloud, path):
     raw = [event(310, "asr-1", "ASR", "FINAL", "turn=u-first textLen=5")]
@@ -478,6 +532,7 @@ def test_compact_log_does_not_use_an_ambiguous_intent_or_an_unrelated_cloud_repl
     assert [row["status"] for row in summary["utterances"]] == ["no_action", "ambiguous_trace", "no_trace"]
     assert all(row["action_started_at"] is None for row in summary["utterances"])
     assert summary["utterances"][0]["cloud"]["reply_status"] == "not_observed"
+    assert summary["utterances"][0]["cloud"]["wss_output_status"] == "no_output"
     assert summary["utterances"][0]["cloud"]["execution_status"] == "not_observed"
     raw_log = "\n".join(summary["utterances"][0]["cloud"]["raw_log_lines"])
     assert "other-session" not in raw_log
@@ -536,6 +591,7 @@ def test_late_business_reply_uses_its_session_without_borrowing_an_older_plan():
     assert first["cloud"]["screenshot_status"] == "not_started"
     assert first["cloud"]["request_status"] == "sent_without_image"
     assert first["cloud"]["reply_status"] == "received"
+    assert first["cloud"]["wss_first_output_ms"] == 475
     assert first["cloud"]["execution_status"] == "not_observed"
     assert first["action_started_at"] is None
     assert second["cloud"]["session_status"] == "unavailable"
@@ -563,6 +619,8 @@ def test_cloud_task_completion_and_an_unverified_file_reference_are_independent(
     assert row["cloud"]["screenshot_status"] == "uploaded"
     assert row["cloud"]["request_status"] == "sent_image_unverified"
     assert row["cloud"]["reply_status"] == "received"
+    assert row["cloud"]["wss_output_status"] == "status_only"
+    assert "wss_first_output_ms" not in row["cloud"]
     assert row["cloud"]["execution_status"] == "not_observed"
     assert row["actual_path"] == "slow"
     assert row["action_ended_at"] is None

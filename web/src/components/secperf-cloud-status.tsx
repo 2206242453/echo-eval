@@ -64,8 +64,9 @@ export function SecPerfCloudStatus({ evidence }: { evidence: CloudSecperfEvidenc
   const times = [
     { label: "会话状态时间", timestamp: evidence.observed_at },
     { label: "截图上传时间", timestamp: evidence.screenshot_at },
-    { label: "业务报文发送时间", timestamp: evidence.request_at },
-    { label: "云侧回包时间", timestamp: evidence.reply_at },
+    { label: "WSS 写出时间", timestamp: evidence.request_at },
+    { label: "云侧首次回包时间", timestamp: evidence.reply_at },
+    { label: "首条业务输出时间", timestamp: evidence.first_output_at },
     { label: "云控开始时间", timestamp: evidence.execution_started_at },
     { label: "云控结束时间", timestamp: evidence.execution_finished_at },
   ].filter((entry): entry is { label: string; timestamp: string } =>
@@ -98,7 +99,8 @@ export function SecPerfCloudStatus({ evidence }: { evidence: CloudSecperfEvidenc
           {requestLabels[evidence.request_status]}
         </Badge>
         <Badge variant={evidence.reply_status === "received" ? "pass" : "secondary"}>
-          {evidence.reply_status === "received" ? "已收到云侧业务回包" : "未见云侧业务回包"}
+          {evidence.wss_output_status === "status_only" ? "仅收到任务状态"
+            : evidence.reply_status === "received" ? "已收到云侧回包" : "未见云侧回包"}
         </Badge>
         <Badge variant={evidence.execution_status === "succeeded" ? "pass" : evidence.execution_status === "failed" ? "fail" : "secondary"}>
           {executionLabels[evidence.execution_status]}

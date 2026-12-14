@@ -80,7 +80,7 @@ const cloudStatuses = {
 const cloudTextFields = [
   "client_session_id", "screenshot_reason", "screenshot_file_uuid", "request_file_uuid",
   "reply_message_type", "reply_task_id", "execution_plan", "observed_at", "screenshot_at",
-  "request_at", "reply_at", "execution_started_at", "execution_finished_at",
+  "request_at", "reply_at", "first_output_at", "execution_started_at", "execution_finished_at",
 ] as const;
 
 function recordOf(value: unknown): Record<string, unknown> | null {
@@ -137,6 +137,13 @@ function parseCloudEvidence(value: unknown): CloudSecperfEvidence | undefined {
     if (typeof row[key] === "string") output[key] = row[key].slice(0, 600);
   }
   if (integerInRange(row.screenshot_bytes, 0, Number.MAX_SAFE_INTEGER)) output.screenshot_bytes = row.screenshot_bytes;
+  if (integerInRange(row.wss_first_output_ms, 0, Number.MAX_SAFE_INTEGER)) {
+    output.wss_first_output_ms = row.wss_first_output_ms;
+  }
+  if (typeof row.wss_output_status === "string" &&
+      ["measured", "status_only", "no_output", "ambiguous_request"].includes(row.wss_output_status)) {
+    output.wss_output_status = row.wss_output_status;
+  }
   if (typeof row.execution_match === "string" && ["trace", "session_id", "window"].includes(row.execution_match)) {
     output.execution_match = row.execution_match;
   }

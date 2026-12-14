@@ -290,6 +290,11 @@ def _write_report(path: Path, case: EvalCase, payload: dict[str, Any]) -> None:
                 )
             cloud = row.get("cloud")
             if isinstance(cloud, dict):
+                if lat.get("enabled") and row.get("actual_path") == "slow" and cloud.get("wss_output_status"):
+                    lines.append(
+                        f"  - WSS 写出 → 首条业务输出 {cloud.get('wss_first_output_ms', '—')} ms，"
+                        f"状态 {cloud['wss_output_status']}"
+                    )
                 lines.append(
                     f"  - cloud: session=`{cloud.get('client_session_id') or cloud.get('session_status')}` "
                     f"screenshot=`{cloud.get('screenshot_status')}` "

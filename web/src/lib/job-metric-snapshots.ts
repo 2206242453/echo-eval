@@ -5,7 +5,7 @@ import type { JobMeta } from "./jobs";
 import { jobsRoot, safeId } from "./paths";
 
 export type JobMetric = "case-success" | "path-success" | "path-latency";
-const schemaVersions: Record<JobMetric, number> = { "case-success": 1, "path-success": 2, "path-latency": 8 };
+const schemaVersions: Record<JobMetric, number> = { "case-success": 1, "path-success": 2, "path-latency": 9 };
 
 export function completedMetricKey(job: JobMeta, metric: JobMetric): string | undefined {
   if (job.status === "queued" || job.status === "running") return undefined;

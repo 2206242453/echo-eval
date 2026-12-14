@@ -18,6 +18,7 @@ from echo_eval.time_display import beijing_iso
 
 
 MILLISECOND_HEADERS = ("ASR尾字时延（ms）", "端侧操控时延（ms）", "端到端操控时延（ms）")
+WSS_HEADER = "WSS 写出 → 首条业务输出（ms）"
 RESULT_COLUMNS = (
     ("执行结果", 14), ("评判摘要", 55),
     ("时延起点", 37), ("时延终点", 37), ("时延", 14), ("实测路径", 18),
@@ -25,10 +26,11 @@ RESULT_COLUMNS = (
     ("实际ASR转写", 42),
     *((header, 22) for header in MILLISECOND_HEADERS),
     ("播放结束取时", 37), ("ASR终稿时间", 37), ("目标动作开始时间", 37), ("目标API返回时间", 37),
+    (WSS_HEADER, 32),
 )
 HEADERS = tuple(header for header, _ in RESULT_COLUMNS)
 EVIDENCE_HEADERS = HEADERS[2:]
-NUMERIC_HEADERS = {"时延", *MILLISECOND_HEADERS}
+NUMERIC_HEADERS = {"时延", *MILLISECOND_HEADERS, WSS_HEADER}
 STATUS_TEXT = {
     "passed": "通过", "failed": "失败", "error": "错误",
     "skipped": "已跳过", "cancelled": "已停止", "pending": "未执行",
@@ -165,20 +167,24 @@ def _timestamp(reference: datetime | None, offset: float | None, *, exact: bool 
     return beijing_iso(stamp, timespec="microseconds" if exact and stamp.microsecond % 1000 else "milliseconds")
 
 
+def _measured_path(result: dict) -> str | None:
+    path = result.get("actual_path")
+    if str(result.get("plan") or "").startswith("cloud_") or path == "medium":
+        return "slow"
+    return path
+
+
 def _step_latency(step: dict, fallback: dict, recording_start: datetime | None, summary: dict) -> tuple[CellValue, ...]:
     latency = step.get("latency") or {}
     if latency.get("mode") == "secperf" or fallback.get("mode") == "secperf":
         result = {**latency, **fallback}
         end_event = result.get("end_event") or summary.get("end_event")
         end_key = "action_ended_at" if end_event == "action_end" else "action_started_at"
-        actual_path = result.get("actual_path")
-        if str(result.get("plan") or "").startswith("cloud_") or actual_path == "medium":
-            actual_path = "slow"
         return (
             _timestamp(_datetime(result.get("start_at")), 0, exact=True),
             _timestamp(_datetime(result.get(end_key)), 0, exact=True),
             _number(result.get("latency_sec")),
-            {"fast": "快路径", "slow": "慢路径"}.get(actual_path),
+            {"fast": "快路径", "slow": "慢路径"}.get(_measured_path(result)),
         )
     if latency.get("status") != "measured" and fallback.get("status") == "measured":
         latency = {**latency, **fallback}
@@ -204,6 +210,21 @@ def _step_latency(step: dict, fallback: dict, recording_start: datetime | None, 
     return start, end, seconds, None
 
 
+def _wss_first_output_ms(result: dict) -> float | None:
+    cloud = result.get("cloud")
+    if _measured_path(result) != "slow" or not isinstance(cloud, dict) or cloud.get("session_status") != "matched":
+        return None
+    value = _number(cloud.get("wss_first_output_ms"))
+    if cloud.get("wss_output_status") == "measured" and value is not None and value >= 0:
+        return value
+    # Older Agents only stored the first reply, which could also be a status report.
+    if "wss_output_status" not in cloud and cloud.get("reply_message_type") == "UserOutput":
+        start, end = _datetime(cloud.get("request_at")), _datetime(cloud.get("reply_at"))
+        if start and end and end >= start:
+            return round((end - start).total_seconds() * 1000)
+    return None
+
+
 def _step_control_metrics(step: dict, fallback: dict, asr: dict, summary: dict) -> tuple[CellValue, ...]:
     result = {**(step.get("latency") or {}), **fallback}
     start_event = str(result.get("start_event") or summary.get("start_event") or "")
@@ -227,17 +248,20 @@ def _step_control_metrics(step: dict, fallback: dict, asr: dict, summary: dict) 
         _timestamp(asr_final, 0, exact=True) if not text_mode else None,
         _timestamp(_datetime(result.get("action_started_at")), 0, exact=True),
         _timestamp(_datetime(result.get("action_ended_at")), 0, exact=True),
+        _wss_first_output_ms(result) if summary.get("enabled") is not False else None,
     )
 
 
 def _cloud_results(step: dict, fallback: dict) -> tuple[CellValue, ...]:
-    cloud = (step.get("latency") or {}).get("cloud") or fallback.get("cloud")
+    cloud = fallback.get("cloud") or (step.get("latency") or {}).get("cloud")
     if not isinstance(cloud, dict):
         return (None,) * len(CLOUD_STAGE_TEXT)
 
     screenshot, request, reply, execution = (
         labels.get(cloud.get(field)) for field, labels in CLOUD_STAGE_TEXT.items()
     )
+    if cloud.get("wss_output_status") == "status_only":
+        reply = "仅收到任务状态"
     if cloud.get("screenshot_status") in ("failed", "not_started"):
         if isinstance(reason := cloud.get("screenshot_reason"), str) and reason.strip():
             screenshot = f"{screenshot}（{reason.strip()}）"

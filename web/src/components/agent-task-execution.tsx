@@ -8,6 +8,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { formatBeijingLog, formatBeijingTime } from "@/lib/beijing-time";
+import { wssFirstOutputMs } from "@/lib/secperf-cloud-types";
 
 const statusLabels: Record<AgentTaskView["status"], string> = {
   queued: "排队中",
@@ -198,6 +199,7 @@ function StepLog({ id, step, running, verdict, onSave }: {
 }) {
   const attempts = Array.from(step.attempts.entries());
   const verificationResult = finalVerification(step);
+  const wssMs = step.secperf?.local_logs ? undefined : wssFirstOutputMs(step.secperf?.cloud);
   const hasError = Boolean(verificationResult?.error || step.errors.length);
   const canReview = Boolean(step.generated?.utterance && (verificationResult || step.errors.length || (!running && step.dispatch)));
   return (
@@ -222,6 +224,7 @@ function StepLog({ id, step, running, verdict, onSave }: {
           {step.generated && <span>生成时间 <time dateTime={step.generated.at}>{formatBeijingTime(step.generated.at, clock)}</time></span>}
           {step.dispatch && <span>下发完成 <time dateTime={step.dispatch.at}>{formatBeijingTime(step.dispatch.at, clock)}</time></span>}
           {step.dispatch?.elapsedMs != null && <span>下发耗时 {duration(step.dispatch.elapsedMs)}</span>}
+          {wssMs != null && <span>WSS 写出 → 首条业务输出 {wssMs} ms</span>}
           {verificationResult?.elapsedMs != null && <span>执行至验证完成 {duration(verificationResult.elapsedMs)}</span>}
         </div>
         {step.secperf?.cloud && <SecPerfCloudStatus evidence={step.secperf.cloud} />}

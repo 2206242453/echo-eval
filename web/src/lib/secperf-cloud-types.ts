@@ -23,6 +23,24 @@ export type CloudSecperfEvidence = SecPerfRawLogs & {
   screenshot_at?: string;
   request_at?: string;
   reply_at?: string;
+  first_output_at?: string;
+  wss_first_output_ms?: number;
+  wss_output_status?: "measured" | "status_only" | "no_output" | "ambiguous_request";
   execution_started_at?: string;
   execution_finished_at?: string;
 };
+
+export function wssFirstOutputMs(cloud?: CloudSecperfEvidence | null): number | undefined {
+  if (cloud?.session_status !== "matched") return;
+  if (cloud.wss_output_status === "measured") {
+    const ms = cloud.wss_first_output_ms;
+    return typeof ms === "number" && Number.isFinite(ms) && ms >= 0 ? ms : undefined;
+  }
+  // Older captures only identified the first reply. A status report alone
+  // does not establish when (or whether) a UserOutput arrived.
+  if (cloud.wss_output_status === undefined && cloud.reply_message_type === "UserOutput" &&
+      cloud.request_at && cloud.reply_at) {
+    const ms = Date.parse(cloud.reply_at) - Date.parse(cloud.request_at);
+    if (Number.isFinite(ms) && ms >= 0) return ms;
+  }
+}

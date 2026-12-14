@@ -3,6 +3,7 @@ import path from "node:path";
 import type { JobMeta } from "./jobs";
 import { completedMetricKey, readJobMetric, saveJobMetric } from "./job-metric-snapshots";
 import { measuredPath, type MeasuredPath } from "./secperf-path";
+import { wssFirstOutputMs, type CloudSecperfEvidence } from "./secperf-cloud-types";
 
 type LatencyMetric = { count: number; meanMs: number | null };
 export type JobPathLatency = Record<MeasuredPath, LatencyMetric>;
@@ -11,6 +12,7 @@ type ControlEndEvent = "action_start" | "action_end";
 export type JobLatency = JobPathLatency & {
   asrTail: LatencyMetric;
   asrTailByPath: JobPathLatency;
+  wssFirstOutput: LatencyMetric & { statusOnlyCount: number };
   control: Record<ControlSeries, JobPathLatency>;
   controlEndEvent: ControlEndEvent | null;
   legacyPaths: JobPathLatency;
@@ -18,6 +20,7 @@ export type JobLatency = JobPathLatency & {
 
 type StepKey = { index?: number };
 type Latency = StepKey & {
+  cloud?: CloudSecperfEvidence;
   actual_path?: MeasuredPath | "medium" | null;
   plan?: string;
   mode?: string;
@@ -135,6 +138,7 @@ async function readSamples(dir: string) {
   const asrTailByPath: Sample[] = [];
   const paths: Sample[] = [];
   const control: ControlSample[] = [];
+  const wss = { sum: 0, count: 0, statusOnlyCount: 0 };
 
   const timelineSteps = indexed(timeline?.steps);
   const summarySteps = indexed(summary?.utterances);
@@ -148,6 +152,16 @@ async function readSamples(dir: string) {
     if (tail !== undefined) asrTailByPath.push({ actualPath, milliseconds: tail });
     if (summary?.enabled === false) continue;
 
+    if (actualPath === "slow") {
+      const cloud = recorded.cloud ?? step?.latency?.cloud;
+      const ms = wssFirstOutputMs(cloud);
+      if (ms !== undefined) {
+        wss.sum += ms;
+        wss.count++;
+      } else if (cloud?.wss_output_status === "status_only") {
+        wss.statusOnlyCount++;
+      }
+    }
     if (versioned) {
       const row = { ...step?.latency, ...recorded };
       const device = row.device_control_ms;
@@ -170,7 +184,7 @@ async function readSamples(dir: string) {
       if (milliseconds !== undefined) paths.push({ actualPath, milliseconds });
     }
   }
-  return { paths, control, asrTail: asrTail.values(), asrTailByPath, controlEndEvent };
+  return { paths, control, asrTail: asrTail.values(), asrTailByPath, controlEndEvent, wss };
 }
 
 function currentCaptures(job: JobMeta): string[] {
@@ -200,9 +214,13 @@ async function aggregate(captures: string[]): Promise<JobLatency> {
   };
   const observedEndEvents = new Set<ControlEndEvent>();
   const tail = { sum: 0, count: 0 };
+  const wssTotal = { sum: 0, count: 0, statusOnlyCount: 0 };
   for (let i = 0; i < captures.length; i += 8) {
     const batch = await Promise.all(captures.slice(i, i + 8).map(readSamples));
-    for (const { paths, control, asrTail, asrTailByPath, controlEndEvent } of batch) {
+    for (const { paths, control, asrTail, asrTailByPath, controlEndEvent, wss } of batch) {
+      wssTotal.sum += wss.sum;
+      wssTotal.count += wss.count;
+      wssTotal.statusOnlyCount += wss.statusOnlyCount;
       for (const milliseconds of asrTail) {
         tail.sum += milliseconds;
         tail.count++;
@@ -237,6 +255,7 @@ async function aggregate(captures: string[]): Promise<JobLatency> {
   const legacyPaths = byPath(observedEndEvents.has("action_end") ? byEndEvent.action_end.paths : legacyTotals);
   return { ...(selected ? byPath(selected.paths) : legacyPaths), legacyPaths, controlEndEvent, asrTail: metric(tail),
     asrTailByPath: byPath(tailTotals),
+    wssFirstOutput: { ...metric(wssTotal), statusOnlyCount: wssTotal.statusOnlyCount },
     control: { deviceVoice: byPath(control.deviceVoice), deviceText: byPath(control.deviceText),
       endToEnd: byPath(control.endToEnd) } };
 }

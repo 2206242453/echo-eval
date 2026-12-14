@@ -251,6 +251,7 @@ def summarize_secperf(
     textless_entries: list[tuple[int, str]] = []
     voice_entries: list[tuple[int, str, str]] = []
     compact_events: list[SecPerfEvent] = []
+    cloud_replies: dict[str, list[SecPerfEvent]] = defaultdict(list)
     for line_number, line in enumerate(raw.splitlines(), start=1):
         fields = dict(_FIELD.findall(line))
         timestamp = fields.get("epochMs", "")
@@ -265,6 +266,13 @@ def summarize_secperf(
             continue
         event = SecPerfEvent(epoch_ms, fields, line_number, line)
         trace = fields.get("trace")
+        if fields.get("stage") == "CLOUD":
+            session = fields.get("clientSessionId")
+            if session and session != "-" and fields.get("event") == "RX_RECEIVED":
+                cloud_replies[session].append(event)
+            # Some builds use the ACM session itself as the screenshot trace.
+            if trace and trace != "-" and trace == session:
+                compact_events.append(event)
         if not trace or trace == "-":
             if fields.get("stage") in {"INTENT", "CONTROL", "ACTION", "CLOUD"}:
                 compact_events.append(event)
@@ -291,6 +299,16 @@ def summarize_secperf(
 
     voice_entries.sort(key=lambda entry: entry[0])
     voice_times = [entry[0] for entry in voice_entries]
+    # Gateway replies may carry a different trace (often "-") than the
+    # assignment. Only extend a scope with replies from its own sessions.
+    for scope in (compact_events, *traces.values()):
+        sessions = {entry.fields.get("clientSessionId") for entry in scope
+                    if entry.fields.get("stage") == "CLOUD" and entry.fields.get("event") == "TX_WRITTEN"
+                    and entry.fields.get("messageType") == "TaskAssignment"}
+        if sessions:
+            present = {entry.line_number for entry in scope}
+            scope.extend(reply for session in sessions if session for reply in cloud_replies.get(session, ())
+                         if reply.line_number not in present)
     compact_events.sort(key=lambda event: event.epoch_ms)
     compact_times = [event.epoch_ms for event in compact_events]
     utterances = []
