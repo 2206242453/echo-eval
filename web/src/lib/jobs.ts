@@ -36,6 +36,7 @@ export type JobRerunMode = "case" | "non_success" | "pending" | "failed" | "erro
 export type CaseMetricsBrief = {
   asr_accuracy?: number | null;
   asr_text_differs?: boolean;
+  asr_transcript_status?: "match" | "mismatch" | "unavailable";
   asr_passed?: number;
   asr_failed?: number;
   asr_total?: number;
@@ -344,15 +345,33 @@ function readJsonFile(filePath: string): Record<string, unknown> | null {
   }
 }
 
-function asrTextDiffers(latency: Record<string, unknown> | null | undefined): boolean {
-  const utterances = (latency?.asr_tail as { utterances?: unknown } | undefined)?.utterances;
-  return Array.isArray(utterances) && utterances.some((row) => row?.text_differs === true);
+type CaseTimingFilterMetrics = Pick<CaseMetricsBrief, "asr_transcript_status" | "actual_paths">;
+
+function caseTimingFilterMetrics(latency: Record<string, unknown> | undefined): CaseTimingFilterMetrics {
+  const asr = (latency?.asr_tail as { utterances?: unknown } | undefined)?.utterances;
+  const utterances = Array.isArray(asr) ? asr : [];
+  const metrics: CaseTimingFilterMetrics = { asr_transcript_status: "unavailable" };
+  if (utterances.some((row) => row?.text_differs === true)) {
+    metrics.asr_transcript_status = "mismatch";
+  } else if (utterances.length && utterances.every((row) => row?.text_differs === false) &&
+      (typeof latency?.total !== "number" || latency.total === utterances.length)) {
+    metrics.asr_transcript_status = "match";
+  }
+  if (latency?.mode === "secperf" && Array.isArray(latency.utterances)) {
+    const paths = new Set<MeasuredPath>();
+    for (const row of latency.utterances) {
+      const path = measuredPath(row?.actual_path, row?.plan);
+      if (path) paths.add(path);
+    }
+    metrics.actual_paths = [...paths];
+  }
+  return metrics;
 }
 
-export function readCaseAsrTextDiffers(runDir: string): boolean {
+export function readCaseTimingFilterMetrics(runDir: string): CaseTimingFilterMetrics {
   const latency = readJsonFile(path.join(runDir, "latency_summary.json")) ||
     (readJsonFile(path.join(runDir, "run_meta.json"))?.latency as Record<string, unknown> | undefined);
-  return asrTextDiffers(latency);
+  return caseTimingFilterMetrics(latency);
 }
 
 /** Load ASR / latency / MOS summary brief from a case run_dir. */
@@ -377,18 +396,12 @@ export function loadCaseMetricsBrief(runDir: string): CaseMetricsBrief | undefin
         : Number(asrSrc.accuracy);
   }
   if (latSrc) {
-    brief.asr_text_differs = asrTextDiffers(latSrc);
+    const filters = caseTimingFilterMetrics(latSrc);
+    Object.assign(brief, filters);
+    brief.asr_text_differs = filters.asr_transcript_status === "mismatch";
     brief.latency_total = Number(latSrc.total ?? 0);
     brief.latency_measured = Number(latSrc.measured ?? 0);
     brief.latency_no_action = Number(latSrc.no_action ?? 0);
-    if (latSrc.mode === "secperf" && Array.isArray(latSrc.utterances)) {
-      const paths = new Set<MeasuredPath>();
-      for (const row of latSrc.utterances) {
-        const path = measuredPath(row?.actual_path, row?.plan);
-        if (path) paths.add(path);
-      }
-      brief.actual_paths = [...paths];
-    }
     // Only expose a mean when at least one utterance was measured.
     brief.latency_mean_sec =
       brief.latency_measured > 0 &&
