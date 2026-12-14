@@ -19,9 +19,9 @@ export const categoryLabels = new Map([
   ["slow", "慢路径"],
 ]);
 
-export type CaseListQuery = Partial<Record<"result" | "category" | "page" | "pageSize" | "q", string | string[]>>;
+export type CaseListQuery = Partial<Record<"result" | "category" | "asr" | "page" | "pageSize" | "q", string | string[]>>;
 
-type CaseListState = { result: string; category: string; pageSize: number; page?: number; q?: string };
+type CaseListState = { result: string; category: string; asrMismatch?: boolean; pageSize: number; page?: number; q?: string };
 
 export function parseCaseListQuery(query: CaseListQuery) {
   const result = typeof query.result === "string" && resultLabels.has(query.result) ? query.result : "all";
@@ -29,13 +29,15 @@ export function parseCaseListQuery(query: CaseListQuery) {
   const pageSize = pageSizes.find((size) => String(size) === query.pageSize) ?? defaultPageSize;
   const pageNumber = typeof query.page === "string" && /^\d+$/.test(query.page) ? Number(query.page) : 1;
   const q = typeof query.q === "string" ? query.q.trim() : "";
-  return { result, category, pageSize, q, page: Number.isSafeInteger(pageNumber) ? Math.max(1, pageNumber) : 1 };
+  return { result, category, asrMismatch: query.asr === "mismatch", pageSize, q,
+    page: Number.isSafeInteger(pageNumber) ? Math.max(1, pageNumber) : 1 };
 }
 
-export function caseListSearch({ result, category, pageSize, page = 1, q }: CaseListState) {
+export function caseListSearch({ result, category, asrMismatch, pageSize, page = 1, q }: CaseListState) {
   const query = new URLSearchParams();
   if (result !== "all") query.set("result", result);
   if (category !== "all") query.set("category", category);
+  if (asrMismatch) query.set("asr", "mismatch");
   if (q) query.set("q", q);
   if (pageSize !== defaultPageSize) query.set("pageSize", String(pageSize));
   if (page > 1) query.set("page", String(page));

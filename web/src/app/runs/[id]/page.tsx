@@ -4,7 +4,7 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import { Suspense } from "react";
 import { AlertTriangle, ArrowLeft, AudioLines, CircleCheck, CircleX, ClipboardList, ListFilter, Search, Timer, Waves, type LucideIcon } from "lucide-react";
-import { readJob, type JobMeta } from "@/lib/jobs";
+import { readCaseAsrTextDiffers, readJob, type JobMeta } from "@/lib/jobs";
 import { loadJobPathLabels } from "@/lib/job-case-metadata";
 import { getJobCaseStatus, getManualCaseVerdict, type JobCaseStatus } from "@/lib/job-case-status";
 import { readJobPathLatency, type JobLatency } from "@/lib/job-path-latency";
@@ -89,7 +89,9 @@ export default async function RunDetailPage({ params, searchParams }: {
   const agentId = job.remote?.targetAgentId ?? job.remote?.agentId;
   const agentName = agentId ? getCloudAgent(agentId)?.name : undefined;
 
-  const { result: activeResult, category: activeCategory, pageSize, page: requestedPage, q } = parseCaseListQuery(query);
+  const { result: activeResult, category: activeCategory, asrMismatch, pageSize, page: requestedPage, q } = parseCaseListQuery(query);
+  const showAsrFilter = job.taskType !== "dialogue-voice" && job.params?.use_text_interface !== true;
+  const activeAsrMismatch = showAsrFilter && asrMismatch;
   const agg = aggregateJobMetrics(job.results || []);
   const progressCases = job.progress?.cases || [];
   const resultById = new Map((job.results || []).map((r) => [r.case_id, r]));
@@ -149,9 +151,18 @@ export default async function RunDetailPage({ params, searchParams }: {
       return corpusPaths?.includes(categoryLabel) || actualPaths?.some((path) => measuredPath(path) === activeCategory);
     });
   }
+  if (activeAsrMismatch) {
+    matchingCases = matchingCases.filter(({ c, automaticStatus, currentResult }) => {
+      if (automaticStatus === "pending" || (automaticStatus === "running" && !c?.run_dir)) return false;
+      const runDir = c?.run_dir || currentResult?.run_dir;
+      if (!runDir) return false;
+      const cached = runDir === currentResult?.run_dir ? currentResult.metrics?.asr_text_differs : undefined;
+      return cached ?? readCaseAsrTextDiffers(runDir);
+    });
+  }
   const filterCounts = matchingCases === cases ? resultCounts : countResults(matchingCases);
   const filteredCases = activeResult === "all" ? matchingCases : matchingCases.filter((row) => row.status === activeResult);
-  const listQuery = { result: activeResult, category: activeCategory, pageSize, q };
+  const listQuery = { result: activeResult, category: activeCategory, asrMismatch: activeAsrMismatch, pageSize, q };
   const totalPages = Math.max(1, Math.ceil(filteredCases.length / pageSize));
   const page = Math.min(totalPages, requestedPage);
   const detailSearch = caseListSearch({ ...listQuery, page });
@@ -272,6 +283,7 @@ export default async function RunDetailPage({ params, searchParams }: {
             role="search" aria-label="搜索用例" className="mb-3 flex w-full max-w-xl min-w-0 items-center gap-2">
             {activeResult !== "all" && <input type="hidden" name="result" value={activeResult} />}
             {activeCategory !== "all" && <input type="hidden" name="category" value={activeCategory} />}
+            {activeAsrMismatch && <input type="hidden" name="asr" value="mismatch" />}
             {pageSize !== pageSizes[0] && <input type="hidden" name="pageSize" value={pageSize} />}
             <Input key={q} type="search" name="q" defaultValue={q} aria-label="用例 ID 或名称"
               placeholder="搜索用例 ID 或名称" className="h-9 min-w-0 flex-1" />
@@ -314,6 +326,22 @@ export default async function RunDetailPage({ params, searchParams }: {
                 </Link>
               ))}
             </nav>
+            {showAsrFilter && (
+              <nav className="flex flex-wrap items-center gap-1.5" aria-label="按 ASR 转写筛选">
+                {[false, true].map((mismatch) => (
+                  <Link
+                    key={String(mismatch)}
+                    href={caseListHref(job.id, { ...listQuery, asrMismatch: mismatch })}
+                    prefetch={false}
+                    scroll={false}
+                    aria-current={activeAsrMismatch === mismatch ? "true" : undefined}
+                    className={buttonVariants({ size: "sm", variant: activeAsrMismatch === mismatch ? "secondary" : "ghost" })}
+                  >
+                    {mismatch ? "转写与语料不同" : "不限转写"}
+                  </Link>
+                ))}
+              </nav>
+            )}
             <nav className="flex flex-wrap items-center gap-1.5" aria-label="每页条数">
               <span className="mr-1 text-sm text-muted-foreground">每页</span>
               {pageSizes.map((size) => (

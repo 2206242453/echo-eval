@@ -35,6 +35,7 @@ export type JobRerunMode = "case" | "non_success" | "pending" | "failed" | "erro
 /** Parallel metrics (ASR / latency / MOS) brief for list views. */
 export type CaseMetricsBrief = {
   asr_accuracy?: number | null;
+  asr_text_differs?: boolean;
   asr_passed?: number;
   asr_failed?: number;
   asr_total?: number;
@@ -343,6 +344,17 @@ function readJsonFile(filePath: string): Record<string, unknown> | null {
   }
 }
 
+function asrTextDiffers(latency: Record<string, unknown> | null | undefined): boolean {
+  const utterances = (latency?.asr_tail as { utterances?: unknown } | undefined)?.utterances;
+  return Array.isArray(utterances) && utterances.some((row) => row?.text_differs === true);
+}
+
+export function readCaseAsrTextDiffers(runDir: string): boolean {
+  const latency = readJsonFile(path.join(runDir, "latency_summary.json")) ||
+    (readJsonFile(path.join(runDir, "run_meta.json"))?.latency as Record<string, unknown> | undefined);
+  return asrTextDiffers(latency);
+}
+
 /** Load ASR / latency / MOS summary brief from a case run_dir. */
 export function loadCaseMetricsBrief(runDir: string): CaseMetricsBrief | undefined {
   if (!runDir || !fs.existsSync(runDir)) return undefined;
@@ -365,6 +377,7 @@ export function loadCaseMetricsBrief(runDir: string): CaseMetricsBrief | undefin
         : Number(asrSrc.accuracy);
   }
   if (latSrc) {
+    brief.asr_text_differs = asrTextDiffers(latSrc);
     brief.latency_total = Number(latSrc.total ?? 0);
     brief.latency_measured = Number(latSrc.measured ?? 0);
     brief.latency_no_action = Number(latSrc.no_action ?? 0);
