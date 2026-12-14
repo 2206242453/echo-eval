@@ -2,7 +2,7 @@ import { CloudVoiceResults } from "@/components/cloud-voice-results";
 import Form from "next/form";
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import { Suspense } from "react";
+import { Suspense, type ReactNode } from "react";
 import { AlertTriangle, ArrowLeft, AudioLines, CircleCheck, CircleX, ClipboardList, ListFilter, Search, Timer, Waves, type LucideIcon } from "lucide-react";
 import { readCaseTimingFilterMetrics, readJob, type JobMeta } from "@/lib/jobs";
 import { loadJobPathLabels } from "@/lib/job-case-metadata";
@@ -77,6 +77,15 @@ function countResults(cases: { status: JobCaseStatus }[]) {
   const counts = new Map<string, number>([["all", cases.length]]);
   for (const row of cases) counts.set(row.status, (counts.get(row.status) || 0) + 1);
   return counts;
+}
+
+function CaseFilterRow({ label, children }: { label: string; children: ReactNode }) {
+  return (
+    <nav aria-label={label} className="grid grid-cols-[4.5rem_minmax(0,1fr)] items-start gap-x-2">
+      <span className="pt-1.5 text-sm text-muted-foreground">{label}</span>
+      <div className="flex min-w-0 flex-wrap items-center gap-1.5">{children}</div>
+    </nav>
+  );
 }
 
 export default async function RunDetailPage({ params, searchParams }: {
@@ -304,27 +313,26 @@ export default async function RunDetailPage({ params, searchParams }: {
               </Button>
             )}
           </Form>
-          <nav className="flex flex-wrap items-center gap-2" aria-label="按执行结果筛选">
-            {Array.from(resultLabels, ([result, label]) => (
-              <Link
-                key={result}
-                href={caseListHref(job.id, { ...listQuery, result })}
-                prefetch={false}
-                scroll={false}
-                aria-current={activeResult === result ? "page" : undefined}
-                className={buttonVariants({ size: "sm", variant: activeResult === result ? "default" : "outline", className: "rounded-full" })}
-              >
-                {label} <span className="tabular-nums opacity-80">{filterCounts.get(result) || 0}</span>
-              </Link>
-            ))}
-          </nav>
-          <div className="mt-3 flex flex-wrap items-center justify-between gap-3 border-t pt-3">
+          <div className="space-y-2 border-t pt-3">
+            <CaseFilterRow label="执行结果">
+              {Array.from(resultLabels, ([result, label]) => (
+                <Link
+                  key={result}
+                  href={caseListHref(job.id, { ...listQuery, result })}
+                  prefetch={false}
+                  scroll={false}
+                  aria-current={activeResult === result ? "page" : undefined}
+                  className={buttonVariants({ size: "sm", variant: activeResult === result ? "default" : "outline", className: "rounded-full" })}
+                >
+                  {label} <span className="tabular-nums opacity-80">{filterCounts.get(result) || 0}</span>
+                </Link>
+              ))}
+            </CaseFilterRow>
             {([
               ["category", "语料路径", categoryLabels],
               ["actualPath", "实测路径", actualPathLabels],
             ] as const).map(([field, name, labels]) => (
-              <nav key={field} className="flex flex-wrap items-center gap-1.5" aria-label={`按${name}筛选`}>
-                <span className="mr-1 text-sm text-muted-foreground">{name}</span>
+              <CaseFilterRow key={field} label={name}>
                 {Array.from(labels, ([value, label]) => (
                   <Link
                     key={value}
@@ -337,10 +345,10 @@ export default async function RunDetailPage({ params, searchParams }: {
                     {label}
                   </Link>
                 ))}
-              </nav>
+              </CaseFilterRow>
             ))}
             {showAsrFilter && (
-              <nav className="flex flex-wrap items-center gap-1.5" aria-label="按 ASR 转写筛选">
+              <CaseFilterRow label="转写结果">
                 {asrFilterLabels.map(([value, label]) => (
                   <Link
                     key={value}
@@ -353,9 +361,9 @@ export default async function RunDetailPage({ params, searchParams }: {
                     {label}
                   </Link>
                 ))}
-              </nav>
+              </CaseFilterRow>
             )}
-            <nav className="flex flex-wrap items-center gap-1.5" aria-label="每页条数">
+            <nav className="flex flex-wrap items-center justify-end gap-1.5" aria-label="每页条数">
               <span className="mr-1 text-sm text-muted-foreground">每页</span>
               {pageSizes.map((size) => (
                 <Link
