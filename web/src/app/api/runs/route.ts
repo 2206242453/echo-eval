@@ -8,6 +8,8 @@ import { readJobPathLatency, type JobLatency } from "@/lib/job-path-latency";
 import { readJobsPathSuccess } from "@/lib/job-path-success";
 import { readRunParamDefaults, sanitizeOverrides, type RunParamOverrides } from "@/lib/run-params";
 import { cloudMode } from "@/lib/cloud-mode";
+import { makeBackgroundPlan } from "@/lib/concurrency-config";
+import { checkBackgroundPlan } from "@/lib/concurrency-check";
 import { readDisplayMetrics, readVoiceScoring, voiceAttempt } from "@/lib/cloud-voice-reports";
 
 export const runtime = "nodejs";
@@ -59,6 +61,7 @@ export async function POST(req: Request) {
   const body = (await req.json().catch(() => null)) as {
     datasetId?: string;
     agentId?: unknown;
+    concurrency?: number;
     caseId?: string | null;
     backend?: "auto" | "vl" | "mock";
     demo?: boolean;
@@ -127,9 +130,12 @@ export async function POST(req: Request) {
   }
 
   try {
+    const background = makeBackgroundPlan(body.concurrency);
+    if (background) await checkBackgroundPlan(background);
     const job = createAndStartJob({
       datasetId,
       agentId,
+      background,
       caseId: body.caseId || null,
       backend,
       params,

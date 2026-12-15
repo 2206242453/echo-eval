@@ -282,6 +282,10 @@ export default async function RunDetailPage({ params, searchParams }: {
           {agentId ? (
             <p className="text-xs text-muted-foreground">测试设备 {agentName && agentName !== agentId ? <>{agentName} · </> : null}<span className="font-mono">{agentId}</span></p>
           ) : null}
+          {job.background && <Link className="inline-block text-xs font-semibold text-primary hover:underline"
+            href={"/concurrency?key=" + job.id + "__" + job.remote?.attempt}>
+            总并发 {job.background.lanes.length + 1} · 1 台 S50 + {job.background.lanes.length} 路背景流 · 查看线程日志 →
+          </Link>}
         </div>
         {running && !job.demo ? (
           <RunTaskControls

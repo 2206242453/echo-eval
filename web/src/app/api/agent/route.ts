@@ -7,6 +7,7 @@ import { NextResponse } from "next/server";
 import { claimAgentEnvCheck, finishAgentEnvCheck, interruptAgentEnvCheck, pendingAgentEnvCheck, validEnvCheckId } from "@/lib/agent-env-check";
 import { connectAgentState, disconnectAgentState, getAgentState, reportedS50Ip, updateAgentState, type AgentState } from "@/lib/agent-state";
 import { isAgentBridgeRequest } from "@/lib/agent-bridge";
+import { suspendStreams } from "@/lib/concurrency";
 import { beijingIsoTimestamp } from "@/lib/beijing-time";
 import { authenticateAgentBearer } from "@/lib/cloud-agent-config";
 import { agentTaskImagePath, agentTaskResult, mergeAgentTaskEvents } from "@/lib/cloud-agent-task";
@@ -164,6 +165,7 @@ export async function POST(req: Request) {
     return json({ ok: true });
   }
   if (body.action === "socket-disconnect") {
+    if (getAgentState(agentId)?.connectionId === connectionId) suspendStreams(agentId);
     disconnectAgentState(agentId, connectionId);
     interruptAgentEnvCheck(agentId, connectionId);
     return json({ ok: true });
@@ -245,7 +247,7 @@ export async function POST(req: Request) {
     job.status = "running";
     job.startedAt = beijingIsoTimestamp();
     job.note = undefined;
-    writeJob(job);
+    writeJob(job, true);
     console.info("[cloud-job] claimed", { at: job.startedAt, jobId: job.id, agentId, attempt: job.remote.attempt });
     let audioMosModel: string | undefined;
     if (job.taskType === "dialogue-voice" && job.backend !== "mock") {
@@ -316,7 +318,7 @@ export async function POST(req: Request) {
     const previousErrors = job.errors ?? 0;
     if (Array.isArray(body.progress?.cases) && body.progress.cases.length <= 20_000) syncProgress(job, body.progress);
     if (Array.isArray(body.results)) mergeResults(job, body.results);
-    writeJob(job);
+    writeJob(job, true);
     const phase = job.progress?.phase;
     const done = job.progress?.done ?? 0;
     const total = job.progress?.total ?? 0;

@@ -5,7 +5,7 @@ import { usePathname } from "next/navigation";
 import { useState } from "react";
 import {
   Activity, AudioLines, BookOpen, ChartNoAxesCombined, ChevronDown, ChevronRight, Database, FileSpreadsheet,
-  ListChecks, ListTodo, Menu, Mic, Network, Play, Settings, ShieldCheck, Terminal, X,
+  ListChecks, ListTodo, Menu, Mic, Network, Play, Settings, ShieldCheck, Terminal, Workflow, X,
   type LucideIcon,
 } from "lucide-react";
 import { buttonVariants } from "@/components/ui/button";
@@ -28,6 +28,7 @@ const evaluation: NavLink[] = [
 const tools: NavLink[] = [
   { href: "/system-config", label: "系统配置", icon: Settings },
   { href: "/agents", label: "设备管理", icon: Network, cloudOnly: true },
+  { href: "/concurrency", label: "秒控并发管理", icon: Workflow, cloudOnly: true },
   { href: "/guide", label: "使用指南", icon: BookOpen },
 ];
 

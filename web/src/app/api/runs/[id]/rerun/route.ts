@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
-import { rerunJobOverwrite } from "@/lib/jobs";
+import { readJob, rerunJobOverwrite } from "@/lib/jobs";
+import { checkBackgroundPlan } from "@/lib/concurrency-check";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -22,6 +23,8 @@ export async function POST(req: Request, ctx: { params: Promise<{ id: string }> 
     return NextResponse.json({ error: "不支持的重跑范围" }, { status: 400 });
   }
   try {
+    const background = readJob(id, {includeMetrics:false})?.background;
+    if (background) await checkBackgroundPlan(background);
     const job = rerunJobOverwrite(id, {
       mode,
       caseId: typeof caseId === "string" ? caseId : undefined,

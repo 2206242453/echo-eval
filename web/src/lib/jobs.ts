@@ -11,6 +11,8 @@ import { agentOfflineSince, getAgentState, selectReadyCloudAgent } from "./agent
 import { beijingIsoTimestamp } from "./beijing-time";
 import { getCloudAgent } from "./cloud-agent-config";
 import { cloudMode, type RemoteRun } from "./cloud-mode";
+import { syncStreams } from "./concurrency";
+import { validateBackgroundPlan, type BackgroundPlan } from "./concurrency-config";
 import { getDataset, resolveDownload } from "./datasets";
 import { isEvaluationLabel, type EvaluationLabel } from "./evaluation-label";
 import { getJobCaseStatus, getManualCaseVerdict, hasJobCaseStarted, type ManualCaseVerdict } from "./job-case-status";
@@ -112,6 +114,7 @@ export type JobMeta = {
   datasetName: string;
   datasetSourcePath?: string;
   remote?: RemoteRun;
+  background?: BackgroundPlan;
   caseId: string | null;
   backend: "auto" | "vl" | "mock";
   status: JobStatus;
@@ -301,7 +304,7 @@ function cleanupStoppedJobApps(job: JobMeta): void {
   }
 }
 
-export function writeJob(job: JobMeta): void {
+export function writeJob(job: JobMeta, confirmed = false): void {
   const dir = jobDir(job.id);
   ensureDir(dir);
   const target = path.join(dir, "job.json");
@@ -309,6 +312,7 @@ export function writeJob(job: JobMeta): void {
   delete snapshot.recoveryState;
   fs.writeFileSync(`${target}.tmp`, JSON.stringify(snapshot, null, 2));
   fs.renameSync(`${target}.tmp`, target);
+  syncStreams(job, confirmed);
   if (cloudMode()) notifyAgentGateway("job");
 }
 
@@ -715,6 +719,7 @@ export function confirmResumableRun(
       remote.claimId !== claimId || remote.attempt !== attempt) return null;
 
   runConfirmationStore.echoEvalRunConfirmation = { claimId, connectionId, at: Date.now() };
+  syncStreams(job, true);
   return { command: remote.command ?? null };
 }
 
@@ -1125,6 +1130,7 @@ export function ensureDemoJob(opts?: { force?: boolean }): JobMeta {
 export function createAndStartJob(opts: {
   datasetId: string;
   agentId?: string;
+  background?: BackgroundPlan;
   caseId?: string | null;
   backend?: "auto" | "vl" | "mock";
   forceDemo?: boolean;
@@ -1149,6 +1155,10 @@ export function createAndStartJob(opts: {
 
   const { meta: ds, absolutePath: datasetPath } = resolveDownload(opts.datasetId);
   const taskType = ds.kind || "sec-control";
+  if (opts.background) {
+    if (taskType !== "sec-control") throw Error("背景流仅支持秒控任务");
+    validateBackgroundPlan(opts.background);
+  }
   const backend = opts.backend || "auto";
   const params = sanitizeOverrides(opts.params);
   const targetAgentId = cloudMode()
@@ -1171,6 +1181,7 @@ export function createAndStartJob(opts: {
     id,
     datasetId: ds.id,
     taskType,
+    ...(opts.background ? {background: opts.background} : {}),
     evaluationLabel: isEvaluationLabel(ds.label) ? ds.label : undefined,
     datasetSha256: ds.sha256,
     datasetName: ds.name,
@@ -1351,6 +1362,7 @@ export function rerunJobOverwrite(
     throw new Error("任务仍在运行");
   }
   const targetAgentId = job.remote || cloudMode() ? rerunTargetAgent(job) : undefined;
+  if (job.background) validateBackgroundPlan(job.background);
 
   const results = [...(job.results || [])];
   const previousProgress = readProgress(job.id) || job.progress;

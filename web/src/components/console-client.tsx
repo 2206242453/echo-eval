@@ -10,6 +10,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { CloudDeviceSelect, selectedCloudDevice, useCloudDevices } from "@/components/cloud-device-select";
+import { ConcurrencyInput } from "@/components/concurrency-input";
 import { EvaluationLabelFilter, type EvaluationLabelFilterValue } from "@/components/evaluation-label-filter";
 import { MetricsChips } from "@/components/case-metrics";
 import { VoiceScoringProgress } from "@/components/voice-scoring-progress";
@@ -342,6 +343,7 @@ export function ConsoleClient({ section, cloud = false }: { section: ConsoleSect
   const activeJobId = active?.id;
   const { devices: agents, loadError: agentLoadError } = useCloudDevices(cloud && section === "run");
   const [pickedAgentId, setPickedAgentId] = useState("");
+  const [concurrency, setConcurrency] = useState("1");
   const [calJob, setCalJob] = useState<CalibrateJob | null>(null);
   const [coverage, setCoverage] = useState<CoverageReport | null>(null);
   const [coverageWarn, setCoverageWarn] = useState("");
@@ -1251,6 +1253,10 @@ export function ConsoleClient({ section, cloud = false }: { section: ConsoleSect
   }
 
   async function startRun(demo = false) {
+    if (!demo && cloud && !voiceSelected && (!Number.isInteger(Number(concurrency)) || Number(concurrency) < 1 || Number(concurrency) > 21)) {
+      setMsg("总并发数需为 1 至 21 的整数");
+      return;
+    }
     if (!demo && voiceSelected && voiceQuiet && (!Number.isSafeInteger(Number(voiceQuiet)) || Number(voiceQuiet) < 1)) {
       setMsg("主对话追问等待秒数必须是正整数");
       return;
@@ -1282,6 +1288,7 @@ export function ConsoleClient({ section, cloud = false }: { section: ConsoleSect
                 caseId: caseId || null,
                 backend: voiceSelected || modelJudgeEnabled ? "vl" : "mock",
                 ...(cloud ? { agentId: selectedAgentId } : {}),
+                ...(cloud && !voiceSelected ? { concurrency: Number(concurrency) } : {}),
                 params: {
                   ...changedRunParams(),
                   ...(!voiceSelected && !params.use_text_interface ? { wake_enabled: params.wake_enabled } : {}),
@@ -1959,6 +1966,7 @@ export function ConsoleClient({ section, cloud = false }: { section: ConsoleSect
                   onChange={setPickedAgentId}
                 />
               ) : null}
+              {cloud && !voiceSelected && <ConcurrencyInput value={concurrency} onChange={setConcurrency} disabled={busy} />}
             <div className="grid gap-4 sm:grid-cols-2">
               <div className="space-y-2">
                 <Label htmlFor="case">用例编号（默认空=跑全部）</Label>
