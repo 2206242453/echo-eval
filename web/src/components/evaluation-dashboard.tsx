@@ -70,9 +70,19 @@ const plotInset = { left: 63, right: 15, top: 16, bottom: 34 };
 function labelOf(run: DashboardRun, key: DashboardMetric, unit: TrendConfig["unit"]) {
   const sample = run.metrics[key];
   if (!sample) return "—";
-  const value = (unit === "秒" ? seconds : decimal).format(sample.value);
+  const formatter = unit === "秒" ? seconds : decimal;
+  const value = formatter.format(sample.value);
   const suffix = unit === "%" ? "%" : " " + unit;
-  return value + suffix + (sample.samples ? "（" + sample.samples + "）" : "");
+  const summary = value + suffix + (sample.samples ? "（" + sample.samples + "）" : "");
+  if (unit !== "ms" && unit !== "秒") return summary;
+  return <>
+    <span>平均 {summary}</span>
+    <span className="mt-0.5 flex flex-wrap gap-x-3 font-normal text-muted-foreground">
+      {(["p50", "p90"] as const).map(stat => <span key={stat} className="whitespace-nowrap">
+        {stat.toUpperCase()} {sample[stat] == null ? "—" : formatter.format(sample[stat]) + suffix}
+      </span>)}
+    </span>
+  </>;
 }
 
 function timeLabel(at: number, span: number) {
@@ -352,7 +362,7 @@ function Trend({ runs, config, activeIndex, onSelect, onNoteSave, loading }: {
         </div>
         <dl className="mt-2 flex flex-wrap gap-x-5 gap-y-1">
           {series.map(({ key, label }) => (
-            <div key={key} className="flex items-baseline gap-1.5">
+            <div key={key} className="flex flex-wrap items-baseline gap-x-1.5">
               <dt className="text-muted-foreground">{label}</dt>
               <dd className="font-medium tabular-nums">{labelOf(selected, key, config.unit)}</dd>
             </div>

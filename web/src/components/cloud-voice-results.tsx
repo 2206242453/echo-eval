@@ -13,11 +13,12 @@ function attemptsFor(job: JobMeta) {
   });
 }
 
-function MetricGrid({values}: {values: [string, string | undefined][]}) {
+function MetricGrid({values}: {values: [string, string | undefined, string?][]}) {
   return <dl className="grid gap-2 sm:grid-cols-2 xl:grid-cols-3">
-    {values.map(([label, value]) => <div key={label} className="rounded border p-3">
+    {values.map(([label, value, percentiles]) => <div key={label} className="rounded border p-3">
       <dt className="text-sm text-muted-foreground">{label}</dt>
       <dd className="font-semibold tabular-nums">{value || "—"}</dd>
+      {percentiles && <dd className="mt-1 text-sm tabular-nums text-muted-foreground">{percentiles}</dd>}
     </div>)}
   </dl>;
 }

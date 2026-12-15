@@ -11,7 +11,7 @@ type ControlMetric = ControlLatencyKeys[keyof ControlLatencyKeys][keyof ControlL
 export type DashboardMetric = "fastSuccess" | "slowSuccess" | "fastLatency" | "slowLatency"
   | "asrTail" | "asrAccuracy" | "replyQuality" | "firstAudio" | "asrFirst" | "ttsMos" | "dialogueMos" | ControlMetric;
 
-export type DashboardSample = { value: number; samples: string };
+export type DashboardSample = { value: number; samples: string; p50?: number | null; p90?: number | null };
 export type DashboardMetrics = Partial<Record<DashboardMetric, DashboardSample>>;
 
 export type DashboardRun = {

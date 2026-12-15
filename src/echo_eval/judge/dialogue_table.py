@@ -141,6 +141,12 @@ def write_table(out, records, summary):
               average("text"), average("e2e_mos"), average("mos"), average("asr_first_ms",1)]
     footer = html_row(["批次汇总", f'{len(rows)}/{summary["planned_rounds"]}', *values, "",
                        f'ASR 首字时延含 {summary["asr_final_proxy_count"]} 轮取最早可见终稿'])
+    for suffix in ("p50", "p90"):
+        first_audio = summary.get("first_audio_ms_" + suffix)
+        asr_first = summary.get("asr_first_ms_" + suffix)
+        footer += html_row(["时延 " + suffix.upper(), "", "",
+                            f"{first_audio:.1f}" if first_audio is not None else None, "", "", "",
+                            f"{asr_first:.1f}" if asr_first is not None else None, "", ""])
     page = """<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>S50 主对话逐轮评测</title><style>body{font:15px/1.55 system-ui,'Microsoft YaHei',sans-serif;color:#20313b;margin:2rem 3vw}section{overflow:auto}
 table{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums}th,td{padding:.65em;border-bottom:1px solid #d5dfe3;text-align:left}

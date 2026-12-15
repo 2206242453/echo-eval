@@ -1,4 +1,5 @@
 /** Pure dataset-level metric means (safe for client + server). */
+import { latencyStatistics } from "./latency-statistics";
 
 export type MetricsLike = {
   asr_accuracy?: number | null;
@@ -21,6 +22,8 @@ export function aggregateJobMetrics(results: ResultLike[]): {
   asr_mean: number | null;
   asr_n: number;
   latency_mean_sec: number | null;
+  latency_p50_sec: number | null;
+  latency_p90_sec: number | null;
   latency_n: number;
   mos_mean: number | null;
   mos_n: number;
@@ -43,11 +46,15 @@ export function aggregateJobMetrics(results: ResultLike[]): {
   }
   const mean = (xs: number[]) =>
     xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : null;
+  // The running-task preview has always given each measured case one vote.
+  const latency = latencyStatistics(lat);
   return {
     asr_mean: mean(asr),
     asr_n: asr.length,
-    latency_mean_sec: mean(lat),
-    latency_n: lat.length,
+    latency_mean_sec: latency.mean,
+    latency_p50_sec: latency.p50,
+    latency_p90_sec: latency.p90,
+    latency_n: latency.count,
     mos_mean: mean(mos),
     mos_n: mos.length,
   };

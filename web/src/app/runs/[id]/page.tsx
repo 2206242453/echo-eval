@@ -54,7 +54,7 @@ const pathLatencyTiles = [
 
 function PathLatencyTiles({ metrics }: { metrics?: JobLatency }) {
   return (
-    <section aria-label="按实测路径统计平均时延" aria-busy={!metrics} className="grid grid-cols-2 gap-2 sm:gap-3">
+    <section aria-label="按实测路径统计平均时延、P50 和 P90" aria-busy={!metrics} className="grid gap-2 sm:grid-cols-2 sm:gap-3">
       {pathLatencyTiles.map(({ path, label, color }) => (
         <Card key={path} className="min-w-0 px-3 py-3.5 sm:px-4 sm:py-4">
           <h2 className="mb-2 flex items-center gap-2 text-sm font-medium">

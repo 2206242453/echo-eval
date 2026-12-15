@@ -354,8 +354,8 @@ export function RunsListClient({ initialJobs }: { initialJobs: JobSummary[] }) {
               </div>
               <div
                 role="group"
-                aria-label="整体用例成功率、整体语料成功率、路径成功率和平均时延"
-                className="grid grid-cols-2 gap-px overflow-hidden rounded-lg border bg-border/70 text-sm tabular-nums xl:col-span-2 xl:grid-cols-4"
+                aria-label="整体用例成功率、整体语料成功率、路径成功率和时延统计"
+                className="grid grid-cols-2 gap-px overflow-hidden rounded-lg border bg-border/70 text-sm tabular-nums xl:col-span-2 xl:grid-cols-[1fr_1fr_2fr_2fr]"
               >
                 <dl className="min-w-0 bg-accent/60 px-3 py-2.5" title={successRateMethod}>
                   <dt className="text-xs font-medium text-muted-foreground">整体用例成功率 <span className="sr-only">{successRateMethod}</span></dt>
@@ -374,7 +374,7 @@ export function RunsListClient({ initialJobs }: { initialJobs: JobSummary[] }) {
                 {pathMetrics.map(({ key, label, dot }) => {
                   const success = jobSuccess?.[key];
                   return (
-                    <div key={key} className="min-w-0 bg-card px-3 py-2.5">
+                    <div key={key} className="col-span-2 min-w-0 bg-card px-3 py-2.5 sm:col-span-1">
                       <h3 className="flex items-center gap-1.5 text-xs font-medium">
                         <span className={`size-1.5 shrink-0 rounded-full ${dot}`} aria-hidden="true" />{label}
                       </h3>
@@ -388,7 +388,6 @@ export function RunsListClient({ initialJobs }: { initialJobs: JobSummary[] }) {
                         </div>
                       </dl>
                       <div className="mt-2 border-t pt-2" aria-label={`实测${label}时延`}>
-                        <p className="mb-1 text-xs font-medium text-muted-foreground">实测时延</p>
                         <PathLatencyValues metrics={jobLatency} path={key} loading={pathLatency.status === "loading"} />
                       </div>
                     </div>

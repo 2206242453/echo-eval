@@ -4,6 +4,8 @@ import { createHash } from "node:crypto";
 import { jobsRoot } from "./paths";
 import { scoringStatus, type VoiceScoringSignal } from "./voice-scoring";
 import type { DashboardMetric, DashboardMetrics } from "./evaluation-dashboard-types";
+import { latencyStatistics } from "./latency-statistics";
+import { voiceReportRows } from "./voice-report-csv";
 
 export const voiceReports: Record<string,string> = {
   "turns.html":"quality/turns.html", "turns.csv":"quality/turns.csv", "ASR待复核.csv":"quality/ASR待复核.csv",
@@ -48,11 +50,66 @@ export function readCoverage(dir: string) {
   }
 }
 
-export function readDisplayMetrics(dir: string): [string, string][] {
+const timings = [
+  { name: "asr_first_ms", label: "ASR 首字时延（ms）", key: "asrFirst" },
+  { name: "first_audio_ms", label: "端到端首音时延（ms）", key: "firstAudio" },
+] as const;
+type TimingName = typeof timings[number]["name"];
+type VoiceTimings = Record<TimingName, ReturnType<typeof latencyStatistics>>;
+const legacyCache = new Map<string, { stamp: string; values: VoiceTimings }>();
+
+// Old Agents publish the same raw timings in the CSV, but only averages in summary.json.
+function legacyTimings(file: string): VoiceTimings | undefined {
+  try {
+    const stat = fs.statSync(file);
+    const stamp = stat.mtimeMs + ":" + stat.size;
+    const saved = legacyCache.get(file);
+    if (saved?.stamp === stamp) return saved.values;
+    const samples: Record<TimingName, number[]> = { asr_first_ms: [], first_audio_ms: [] };
+    for (const {headers, row} of voiceReportRows(file)) {
+      for (const {name, label} of timings) {
+        const raw = row[headers.indexOf(label)]?.trim();
+        if (raw) samples[name].push(Number(raw));
+      }
+    }
+    const values = { asr_first_ms: latencyStatistics(samples.asr_first_ms),
+      first_audio_ms: latencyStatistics(samples.first_audio_ms) };
+    if (legacyCache.size >= 128) legacyCache.delete(legacyCache.keys().next().value!);
+    legacyCache.set(file, {stamp, values});
+    return values;
+  } catch {
+    return undefined;
+  }
+}
+
+function percentiles(dir: string, report: Record<string, unknown>, name: TimingName) {
+  const mean = report[name + "_mean"], count = report[name + "_count"];
+  const p50 = report[name + "_p50"], p90 = report[name + "_p90"];
+  if (typeof p50 === "number" && Number.isFinite(p50) && typeof p90 === "number" && Number.isFinite(p90)) {
+    return {p50, p90};
+  }
+  if (typeof mean === "number" && typeof count === "number" && count > 0) {
+    if (count === 1) return {p50: mean, p90: mean};
+    const saved = legacyTimings(path.join(dir, "batch", "quality", "turns.csv"))?.[name];
+    // The two files can arrive at different times during an active run.
+    if (saved?.count === count && saved.mean != null && Math.abs(saved.mean - mean) < 1e-6) {
+      return {p50: saved.p50, p90: saved.p90};
+    }
+  }
+  return {p50: null, p90: null};
+}
+
+export function readDisplayMetrics(dir: string): [string, string, string?][] {
   try {
     const file = path.join(dir, "batch", "quality", "summary.json");
-    const { display_metrics } = JSON.parse(fs.readFileSync(file, "utf8"));
-    return Object.entries(display_metrics ?? {}).filter((row): row is [string, string] => typeof row[1] === "string");
+    const report = JSON.parse(fs.readFileSync(file, "utf8"));
+    return Object.entries(report.display_metrics ?? {}).filter((row): row is [string, string] => typeof row[1] === "string")
+      .map(([label, value]) => {
+        const timing = timings.find(item => item.label === label);
+        if (!timing) return [label, value];
+        const {p50, p90} = percentiles(dir, report, timing.name);
+        return [label, "平均 " + value, `P50 ${p50?.toFixed(1) ?? "—"} · P90 ${p90?.toFixed(1) ?? "—"}`];
+      });
   } catch {
     return [];
   }
@@ -76,8 +133,11 @@ export function readDialogueDashboardMetrics(dir: string): DashboardMetrics {
     const asr = typeof display === "string" ? /^(-?\d+(?:\.\d+)?)%（(\d+) 轮）$/.exec(display) : null;
     if (asr) add("asrAccuracy", Number(asr[1]), Number(asr[2]), "轮", report.coverage?.asr?.inferred);
     add("replyQuality", report?.text_mean, report?.text_status?.scored, "轮", report?.coverage?.text?.inferred);
-    add("firstAudio", report?.first_audio_ms_mean, report?.first_audio_ms_count, "轮", report?.coverage?.first_audio_ms?.inferred);
-    add("asrFirst", report?.asr_first_ms_mean, report?.asr_first_ms_count, "轮", report?.coverage?.asr_first_ms?.inferred);
+    for (const {key, name} of timings) {
+      add(key, report[name + "_mean"], report[name + "_count"], "轮", report.coverage?.[name]?.inferred);
+      const sample = metrics[key];
+      if (sample) Object.assign(sample, percentiles(dir, report, name));
+    }
     add("ttsMos", report?.mos_mean, report?.mos_status?.scored, "轮", report?.coverage?.mos?.inferred);
     add("dialogueMos", report?.e2e_mos_mean, report?.e2e_mos_status?.scored, "场");
     return metrics;

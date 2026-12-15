@@ -13,6 +13,9 @@ const hook = registerHooks({
   },
 });
 const { readJobPathLatency } = await import("../src/lib/job-path-latency.ts");
+const { aggregateJobMetrics } = await import("../src/lib/metrics-aggregate.ts");
+const { latencyStatistics } = await import("../src/lib/latency-statistics.ts");
+const { completedMetricKey } = await import("../src/lib/job-metric-snapshots.ts");
 hook.deregister();
 
 async function capture(t, caseId, files) {
@@ -44,7 +47,7 @@ test("WSS mean weights slow utterances equally and counts status-only replies se
   const text = await capture(t, "text", { timeline: { steps: [{ index: 1, latency: measured(1, 432) }] } });
   const disabled = await capture(t, "off", { latency_summary: { enabled: false, utterances: [measured(1, 45)] } });
   const result = await readJobPathLatency({ status: "running", results: [voice, text, disabled] });
-  assert.deepEqual(result.wssFirstOutput, { count: 3, meanMs: 500, statusOnlyCount: 1 });
+  assert.deepEqual(result.wssFirstOutput, { count: 3, meanMs: 500, p50Ms: 432, p90Ms: 940.8, statusOnlyCount: 1 });
 });
 
 test("legacy captures require a confirmed first UserOutput and ordered timestamps", async (t) => {
@@ -57,7 +60,49 @@ test("legacy captures require a confirmed first UserOutput and ordered timestamp
   ].map((entry) => ({ actual_path: "medium", cloud: entry }));
   const result = await capture(t, "old", { run_meta: { latency: { utterances } } });
   const job = { status: "running", results: [result] };
-  assert.deepEqual((await readJobPathLatency(job)).wssFirstOutput, { count: 1, meanMs: 1885, statusOnlyCount: 0 });
+  assert.deepEqual((await readJobPathLatency(job)).wssFirstOutput, { count: 1, meanMs: 1885, p50Ms: 1885, p90Ms: 1885, statusOnlyCount: 0 });
   job.progress = { cases: [{ case_id: "old", status: "running" }] };
-  assert.deepEqual((await readJobPathLatency(job)).wssFirstOutput, { count: 0, meanMs: null, statusOnlyCount: 0 });
+  assert.deepEqual((await readJobPathLatency(job)).wssFirstOutput, { count: 0, meanMs: null, p50Ms: null, p90Ms: null, statusOnlyCount: 0 });
+});
+
+test("interpolation uses unrounded finite samples and leaves input order intact", () => {
+  const values = [110, 10, 100, 0, null, NaN, Infinity];
+  assert.deepEqual(latencyStatistics(values), { count: 4, mean: 55, p50: 55, p90: 107 });
+  assert.equal(values[0], 110);
+  assert.deepEqual(latencyStatistics([]), {count:0, mean:null, p50:null, p90:null});
+  const metrics = aggregateJobMetrics([0, 2, 4, NaN].map(latency_mean_sec => ({
+    metrics: {latency_mean_sec, latency_measured: 1},
+  })).concat([{metrics:{latency_mean_sec:100, latency_measured:0}}]));
+  assert.deepEqual([metrics.latency_n, metrics.latency_mean_sec, metrics.latency_p50_sec, metrics.latency_p90_sec],
+    [3, 2, 2, 3.6]);
+  assert.notEqual(JSON.parse(completedMetricKey({status:"passed"}, "path-latency"))[0], 9);
+});
+
+test("percentiles are per utterance, preserving path, input, timing end event and rerun boundaries", async t => {
+  const voice = (id, rows, end_event = "action_start") => capture(t, id, {latency_summary: {
+    schema_version:2, input_mode:"voice", device_control_start_event:"asr_final", end_event,
+    asr_tail: {utterances: rows.map(([,ms]) => ({status:ms < 0 ? "final_before_start" : "measured", latency_ms:ms}))},
+    utterances: rows.map(([actual_path, , device, total]) => ({
+      actual_path, device_control_status:"measured", device_control_ms:device,
+      end_to_end_control_status:"measured", end_to_end_control_ms:total,
+    })),
+  }});
+  const a = await voice("a", [["fast", 100, 200, 300], ["fast", 200, 200, 400], ["slow", -10, 30, 20]]);
+  const b = await voice("b", [["fast", 1000, 2000, 3000], ["medium", 30, null, null]]);
+  const old = await voice("old", [["fast", null, 99, 9999]], "action_end");
+  const text = await capture(t, "text", {latency_summary: {
+    schema_version:2, input_mode:"text", start_event:"text_intent_start", end_event:"action_start",
+    utterances: [10, 20, 90, -7].map(device_control_ms => ({actual_path:"fast", device_control_ms, device_control_status:"measured"})),
+  }});
+  const job = { status:"running", results:[a,b,old,text] };
+  const latency = await readJobPathLatency(job);
+  assert.deepEqual(latency.control.deviceVoice.fast, {count:3,meanMs:800,p50Ms:200,p90Ms:1640});
+  assert.deepEqual(latency.control.deviceText.fast, {count:3,meanMs:40,p50Ms:20,p90Ms:76});
+  assert.deepEqual(latency.control.endToEnd.fast, {count:3,meanMs:3700/3,p50Ms:400,p90Ms:2480});
+  assert.deepEqual(latency.asrTailByPath.slow, {count:2,meanMs:10,p50Ms:10,p90Ms:26});
+  assert.deepEqual(latency.asrTailByPath.fast, {count:3,meanMs:1300/3,p50Ms:200,p90Ms:840});
+  assert.equal(latency.asrTail.p50Ms, 100);
+  assert.equal(latency.legacyPaths.fast.p90Ms,9999);
+  job.progress = {cases:[{case_id:"b",status:"pending"}]};
+  assert.deepEqual((await readJobPathLatency(job)).control.endToEnd.fast,{count:2,meanMs:350,p50Ms:350,p90Ms:390});
 });

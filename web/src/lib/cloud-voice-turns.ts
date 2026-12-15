@@ -1,33 +1,16 @@
 import fs from "node:fs";
 import path from "node:path";
 import { voiceCaseDir } from "./cloud-voice-reports";
+import { voiceReportRows } from "./voice-report-csv";
 
 export const turnMetricNames = ["ASR 字符准确率", "ASR 首字时延（ms）", "端到端首音时延（ms）",
   "文本回复质量（百分制）", "TTS 播报 MOS（5 分制）"];
 const sessionMetric = "端到端 MOS（每场一次，5 分制）";
 
-// Python's csv.writer quotes commas, quotes and embedded newlines in transcripts.
 function caseRows(file: string, caseId: string) {
   const result = new Map<number, Record<string, string>>();
-  if (!fs.existsSync(file)) return result;
-  const text = fs.readFileSync(file, "utf8").replace(/^\uFEFF/, "");
-  let headers: string[] = [], row: string[] = [], field = "", quoted = false;
-  for (let i = 0; i <= text.length; i++) {
-    const ch = text[i];
-    if (ch === '"') {
-      if (quoted && text[i + 1] === '"') { field += '"'; i++; }
-      else quoted = !quoted;
-    } else if (ch === undefined || (!quoted && (ch === "," || ch === "\n" || ch === "\r"))) {
-      row.push(field);
-      field = "";
-      if (ch === ",") continue;
-      if (ch === "\r" && text[i + 1] === "\n") i++;
-      if (!headers.length) headers = row;
-      else if (row[0] === caseId && /^\d+$/.test(row[1])) {
-        result.set(Number(row[1]), Object.fromEntries(headers.map((key, col) => [key, row[col] ?? ""])));
-      }
-      row = [];
-    } else field += ch;
+  for (const {headers, row} of voiceReportRows(file)) {
+    if (row[0] === caseId) result.set(Number(row[1]), Object.fromEntries(headers.map((key, col) => [key, row[col] ?? ""])));
   }
   return result;
 }

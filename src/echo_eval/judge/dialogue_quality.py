@@ -272,6 +272,15 @@ def recover_batch_sessions(batch, out, model):
         return summary
 
 
+def _latency_percentile(ordered, fraction):
+    """Inclusive linear interpolation, matching the web task summaries."""
+    if not ordered:
+        return None
+    pos = (len(ordered) - 1) * fraction
+    lower = math.floor(pos)
+    return ordered[lower] + (ordered[math.ceil(pos)] - ordered[lower]) * (pos - lower)
+
+
 def publish(out, records, planned, state):
     summary = dict(state=state, planned_rounds=planned, processed_rounds=len(records), asr={})
     summary["asr_ownership_status"] = dict(Counter(r["asr"]["ownership"]["status"] for r in records if r["asr"].get("ownership")))
@@ -293,6 +302,9 @@ def publish(out, records, planned, state):
         values = [r["timing"][key] for r in records if r["timing"].get(key) is not None]
         summary[key+"_count"] = len(values)
         summary[key+"_mean"] = sum(values)/len(values) if values else None
+        values.sort()
+        summary[key+"_p50"] = _latency_percentile(values, .5)
+        summary[key+"_p90"] = _latency_percentile(values, .9)
     sessions = [r["e2e_mos"] for r in records if "e2e_mos" in r]
     summary["e2e_mos_status"] = dict(Counter(s["status"] for s in sessions))
     scores = [s["score"] for s in sessions if s["status"] == "scored"]

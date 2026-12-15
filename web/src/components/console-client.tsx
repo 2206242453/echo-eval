@@ -96,7 +96,7 @@ type CaseMetrics = {
 
 type Job = {
   taskType?: string;
-  voiceMetrics?: [string, string][];
+  voiceMetrics?: [string, string, string?][];
   voiceScoring?: VoiceScoringStatus;
   id: string;
   datasetName: string;
@@ -2461,9 +2461,10 @@ export function ConsoleClient({ section, cloud = false }: { section: ConsoleSect
                     return <>
                       <VoiceScoringProgress status={active.voiceScoring} />
                       {active.voiceMetrics?.length ? <dl className="grid gap-2 sm:grid-cols-3">
-                        {active.voiceMetrics.map(([label, value]) => <div className="rounded-md border p-2" key={label}>
+                        {active.voiceMetrics.map(([label, value, percentiles]) => <div className="rounded-md border p-2" key={label}>
                           <dt className="text-xs text-muted-foreground">{label}</dt>
                           <dd className="font-semibold tabular-nums">{value}</dd>
+                          {percentiles && <dd className="mt-1 text-xs tabular-nums text-muted-foreground">{percentiles}</dd>}
                         </div>)}
                       </dl> : !active.voiceScoring?.interrupted && <p className="text-sm text-muted-foreground">等待主对话评分结果</p>}
                     </>;
@@ -2482,13 +2483,17 @@ export function ConsoleClient({ section, cloud = false }: { section: ConsoleSect
                       </div>
                       <div className="rounded-md border border-border/70 bg-card/50 px-2 py-2">
                         <div className="text-[11px] text-muted-foreground">
-                          时延均{agg.latency_n ? ` · n=${agg.latency_n}` : ""}
+                          平均时延{agg.latency_n ? ` · ${agg.latency_n} 条` : ""}
                         </div>
                         <div className="font-semibold">
                           {agg.latency_mean_sec != null
                             ? `${agg.latency_mean_sec.toFixed(3)}s`
                             : "—"}
                         </div>
+                        {agg.latency_n > 0 && <div className="mt-1 text-xs tabular-nums text-muted-foreground" title="按各用例已测时延的均值统计">
+                          <div>P50 {agg.latency_p50_sec?.toFixed(3)}s</div>
+                          <div>P90 {agg.latency_p90_sec?.toFixed(3)}s</div>
+                        </div>}
                       </div>
                       <div className="rounded-md border border-border/70 bg-card/50 px-2 py-2">
                         <div className="text-[11px] text-muted-foreground">

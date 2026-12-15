@@ -37,3 +37,25 @@ def test_six_metrics_agree_across_summary_html_and_csv(tmp_path):
     assert all(f"<th>{label}</th>" in html for label in metrics)
     assert "问句首字算到首个可见正文 ASR 文本" in html
     assert html.count('id="case-2"') == 1
+    assert "时延 P50" in html and "时延 P90" in html
+
+
+def test_dialogue_timing_percentiles_use_valid_rounds_per_metric(tmp_path):
+    rows = [
+        dict(case_id="a", turn=index, question="你好",
+             asr=asr_score(dict(language="zh", expected_text="你好", asr_text="你好",
+                                question_playback_completed=True), []),
+             text=dict(status="scored", score=80), mos=dict(status="scored", score=4),
+             timing=dict(first_audio_ms=audio, asr_first_ms=asr))
+        for index, (asr, audio) in enumerate([(0, 1300), (60, None), (240, 1500)], 1)
+    ]
+    result = publish(tmp_path, rows, 3, "completed")
+    assert result["asr_first_ms_mean"] == 100
+    assert result["asr_first_ms_p50"] == 60
+    assert result["asr_first_ms_p90"] == 204
+    assert result["first_audio_ms_count"] == 2
+    assert result["first_audio_ms_p50"] == 1400
+    assert result["first_audio_ms_p90"] == 1480
+    single = publish(tmp_path, rows[1:2], 3, "running")
+    assert single["asr_first_ms_p50"] == single["asr_first_ms_p90"] == 60
+    assert single["first_audio_ms_p50"] is single["first_audio_ms_p90"] is None
