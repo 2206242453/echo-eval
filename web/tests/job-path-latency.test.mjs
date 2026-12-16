@@ -13,6 +13,7 @@ const hook = registerHooks({
   },
 });
 const { readJobPathLatency } = await import("../src/lib/job-path-latency.ts");
+const { controlWssLatency } = await import("../src/lib/secperf-cloud-types.ts");
 const { aggregateJobMetrics } = await import("../src/lib/metrics-aggregate.ts");
 const { latencyStatistics } = await import("../src/lib/latency-statistics.ts");
 const { completedMetricKey } = await import("../src/lib/job-metric-snapshots.ts");
@@ -30,16 +31,17 @@ async function capture(t, caseId, files) {
 }
 
 const measured = (index, ms, actual_path = "slow") => ({
-  index, actual_path, status: "no_action",
+  index, actual_path, status: "measured", device_control_ms: 1200, device_control_status: "measured",
   cloud: { session_status: "matched", wss_output_status: "measured", wss_first_output_ms: ms },
 });
 
 test("WSS mean weights slow utterances equally and counts status-only replies separately", async (t) => {
   const voice = await capture(t, "voice", {
     latency_summary: {
-      schema_version: 2, input_mode: "voice", enabled: true, utterances: [
-        measured(1, 1068), measured(2, 0), measured(3, 250, "fast"), measured(4, -10),
+      schema_version: 2, input_mode: "voice", device_control_start_event: "asr_final", enabled: true, utterances: [
+        measured(1, 1068), { ...measured(2, 0), device_control_ms: 0 }, measured(3, 250, "fast"), measured(4, -10),
         { index: 5, actual_path: "slow", cloud: { session_status: "matched", wss_output_status: "status_only" } },
+        { ...measured(6, 3977), device_control_ms: null, device_control_status: "no_action" },
       ],
     },
     timeline: { steps: [{ index: 1, latency: measured(1, 1068) }] },
@@ -50,6 +52,30 @@ test("WSS mean weights slow utterances equally and counts status-only replies se
   assert.deepEqual(result.wssFirstOutput, { count: 3, meanMs: 500, p50Ms: 432, p90Ms: 940.8, statusOnlyCount: 1 });
 });
 
+test("MGTV-SCR-019: a WSS reply without control timing is excluded even if another step has timing", async t => {
+  const missing = { ...measured(2, 3977), status: "no_action", device_control_status: "no_action",
+    device_control_ms: null, end_to_end_control_ms: null };
+  const voice = await capture(t, "MGTV-SCR-019", {
+    latency_summary: {schema_version: 2, input_mode: "voice", device_control_start_event: "asr_final",
+      end_event: "action_start", utterances: [measured(1, 200, "fast"), missing],
+      asr_tail: {utterances:[{index:2, status:"measured", latency_ms:1138.377}]}},
+    timeline: {steps: [{ index: 2, latency: measured(2, 3977) }]},
+  });
+  const text = await capture(t, "text", { latency_summary: {
+    schema_version: 2, input_mode: "text", start_event: "text_intent_start", end_event: "action_start",
+    utterances: [{ ...measured(1, 310), device_control_ms: null }, { ...measured(2, 990), device_control_status: "invalid_clock" }],
+  }});
+  const result = await readJobPathLatency({status:"running", results:[voice, text]});
+  assert.deepEqual(result.wssFirstOutput, {count:0, meanMs:null, p50Ms:null, p90Ms:null, statusOnlyCount:0});
+  assert.equal(result.asrTailByPath.slow.meanMs, 1138.377);
+  assert.equal(result.control.deviceVoice.fast.count, 1);
+  assert.deepEqual(controlWssLatency(missing), {ms:undefined, missingDevice:true});
+  assert.equal(missing.cloud.wss_first_output_ms, 3977);
+  for (const invalid of [undefined, NaN, Infinity, -1, "0", false]) {
+    assert.equal(controlWssLatency({...measured(1, 23), device_control_ms:invalid}).ms, undefined);
+  }
+});
+
 test("legacy captures require a confirmed first UserOutput and ordered timestamps", async (t) => {
   const cloud = {
     session_status: "matched", reply_message_type: "UserOutput",
@@ -57,7 +83,8 @@ test("legacy captures require a confirmed first UserOutput and ordered timestamp
   };
   const utterances = [cloud, { ...cloud, reply_message_type: "TaskStatusReport" },
     { ...cloud, session_status: "ambiguous" }, { ...cloud, reply_at: "2026-12-12T20:05:00.000+08:00" },
-  ].map((entry) => ({ actual_path: "medium", cloud: entry }));
+  ].map((entry) => ({ actual_path: "medium", device_control_ms: 2000, cloud: entry }));
+  utterances.push({ actual_path: "medium", cloud });
   const result = await capture(t, "old", { run_meta: { latency: { utterances } } });
   const job = { status: "running", results: [result] };
   assert.deepEqual((await readJobPathLatency(job)).wssFirstOutput, { count: 1, meanMs: 1885, p50Ms: 1885, p90Ms: 1885, statusOnlyCount: 0 });
@@ -75,7 +102,7 @@ test("interpolation uses unrounded finite samples and leaves input order intact"
   })).concat([{metrics:{latency_mean_sec:100, latency_measured:0}}]));
   assert.deepEqual([metrics.latency_n, metrics.latency_mean_sec, metrics.latency_p50_sec, metrics.latency_p90_sec],
     [3, 2, 2, 3.6]);
-  assert.notEqual(JSON.parse(completedMetricKey({status:"passed"}, "path-latency"))[0], 9);
+  assert.ok(JSON.parse(completedMetricKey({status:"passed"}, "path-latency"))[0] > 10);
 });
 
 test("percentiles are per utterance, preserving path, input, timing end event and rerun boundaries", async t => {

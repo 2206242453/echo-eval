@@ -27,7 +27,7 @@ export function PathLatencyValues({ metrics, path, loading = false, showWss = fa
     ] : [{ label: "端侧操控", metric: voice?.count ? voice : text, title: controlEndLabel }]),
     ...(includeWss ? [{
       label: "WSS 写出 → 首条业务输出", metric: metrics?.wssFirstOutput,
-      title: "同一会话从写出 TaskAssignment 到收到首条 UserOutput。仅收到任务状态的语料不参与时延统计。",
+      title: "从写出 TaskAssignment 到收到同一会话的首条 UserOutput。缺少有效端侧操控时延的语料不参与统计。",
     }] : []),
   ];
 

@@ -21,6 +21,12 @@ ASR 默认 `capture_mode: offline`：录屏结束后按同样时间轴从 `captu
 
 用例结束后读取 `files/secperf/secperf.log`。语音指令入口的 `stage=INPUT event=START` 或可确认输入来源的 `stage=ASR event=ENTRY` 用于关联语料、ASR 终稿和动作。匹配时先按归一化后的文本定位语料，再按 `trace` 查找目标动作和意图开始记录。ADB 广播前后的设备时间用于定位日志窗口。日志缺少 `epochMs` 时使用带时区的 `ts`。
 
+12 月 16 日版 S50 日志中，多个轮次可能共用同一个语音流和请求 ID。程序按以下规则关联各阶段。
+
+1. 将 `ASR FINAL` 的 `turn` 对应到 `TURN` 和 `INTENT` 的 `trace`。端侧操控从设备记录的 `ASR FINAL` 起算。`TURN ASR_FINAL` 用于确定本轮已接收终稿的时间上限，排除指令执行后重复出现的终稿。窗口内若有已被替换的轮次（`SUPERSEDED`），优先使用唯一仍有效的轮次。
+2. 快路径按本轮命中的动作名、执行线程和本地计划匹配 `ACTION START`。慢路径从 `CLOUD SESSION_BOUND` 或 `CLOUD_DISPATCH END` 获取云会话编号，再按 `clientSessionId` 配对 WSS 收发事件。
+3. 慢路径通过 `PREP_HIDE_START` 或 `PREP_HIDE_END` 的 `plan` 关联 `CONTROL START` 和同一计划内的目标 `ACTION START`。准备截图和隐藏悬浮窗的时间均不作为目标动作时间。仅确认云端回包时保留原始收发打点，操控时延留空。
+
 语音转写与语料的归一化文本不一致时，按时间窗口查找语音入口。窗口从本句开始播放到观察窗口结束，下一句开始播放时提前截止。窗口内只有一个候选 `trace` 时，沿这个 `trace` 查找目标动作。出现多个候选时标记为关联不明确。识别到同一 `trace` 或请求 ID 时优先用它关联 ASR 终稿。
 
 紧凑日志没有 `trace` 时，ADB 文字以广播窗口和语料 UTF-16 长度核对唯一的 `INTENT START`，并在同一执行链中找目标动作。语音窗口内唯一的 `INTENT START` 与语料长度不一致时，允许用已关联的 ASR 终稿长度核对，并要求意图开始时间在该终稿之后或同毫秒。缺少可关联的意图开始事件时，文字端侧时延留空。缺少 ASR 终稿时，语音端侧时延留空，语音端到端时延仍可使用已关联的动作终点。排除云端解析的准备截图。语音时延按起止设备时间戳相减，终点早于起点的结果保留原始差值。文字端侧起点晚于动作开始时视为时间无效。任务时间、用例详情和导出以北京时间（UTC+08:00）展示。
@@ -31,7 +37,9 @@ ASR 默认 `capture_mode: offline`：录屏结束后按同样时间轴从 `captu
 
 日志出现云端处理证据时，用例详情和探索式评测详情会逐句显示截图上传、业务报文、云侧回包和云控执行，批量结果导出也包含这四项。同一 `clientSessionId` 用于关联上传、`TaskAssignment` 和业务回包。报文的 `fileUUID` 与上传记录一致时标为带图发出，显式的 `fileUUID=-` 标为无图发出。云控状态使用可关联的 `cloud_*` 执行计划及其 `CONTROL END` 结果。
 
-开启时延统计后，实测慢路径的语音和 ADB 文字语料额外展示 **WSS 写出 → 首条业务输出**。在同一 `clientSessionId` 下，用首条 `CLOUD RX_RECEIVED(UserOutput)` 的设备时间减去 `CLOUD TX_WRITTEN(TaskAssignment)` 的设备时间。首个流式片段即可作为终点，无需等待输出完成或目标动作开始。仅有 `TaskStatusReport` 的语料单独计数。缺少配对、发出记录不唯一或只收到状态时，导出时延留空，任务均值仅按有效语料计算，每句权重相同。旧版结果仅在已关联的首条回包明确为 `UserOutput` 且有收发时间时补算。
+开启时延统计后，实测慢路径的语音和 ADB 文字语料额外展示 **WSS 写出 → 首条业务输出**。在同一 `clientSessionId` 下，用首条 `CLOUD RX_RECEIVED(UserOutput)` 的设备时间减去 `CLOUD TX_WRITTEN(TaskAssignment)` 的设备时间。首个流式片段即可作为终点。
+
+**只有同一句具备有效端侧操控时延时，WSS 时延才有效。** 端侧操控时延为 0 ms 也有效。缺少有效端侧操控时延、缺少配对、发出记录不唯一或只收到任务状态时，保留原始打点，导出时延留空，任务样本数、平均值、P50 和 P90 均排除该句的 WSS 时延。仅有 `TaskStatusReport` 的语料另行计数。旧版结果也遵循上述规则，且仅在已关联的首条回包明确为 `UserOutput` 并有收发时间时补算。
 
 用例详情中每条已下发语料可打开独立的完整日志文件，查看该句时间窗口内原样保存的 SecPerf 日志和语音模式采集的 `AISF_VOICE_TIMING` 日志。能够按 `trace` 或云会话确认的迟到日志也会保留。日志读取中断或时间窗口内没有记录时，文件会提示采集状态。
 

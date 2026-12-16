@@ -5,7 +5,7 @@ import { AudioLines, Timer, Waves } from "lucide-react";
 import { CaseActualPaths } from "@/components/case-execution-details";
 import { SecPerfCloudStatus, SecPerfRawLog } from "@/components/secperf-cloud-status";
 import { formatBeijingLog, formatBeijingTime, parseBeijingTimestamp } from "@/lib/beijing-time";
-import { wssFirstOutputMs, type CloudSecperfEvidence, type SecPerfRawLogs } from "@/lib/secperf-cloud-types";
+import { controlWssLatency, type CloudSecperfEvidence, type SecPerfRawLogs } from "@/lib/secperf-cloud-types";
 import { measuredPath } from "@/lib/secperf-path";
 
 type AsrUtterance = {
@@ -165,9 +165,11 @@ function LatencyValue({ label, value, status }: { label: string; value?: number 
   );
 }
 
-function WssLatencyValue({ cloud }: { cloud?: CloudSecperfEvidence | null }) {
-  const ms = wssFirstOutputMs(cloud);
-  const reason = cloud?.wss_output_status === "status_only" ? "仅收到任务状态"
+function WssLatencyValue({ row }: { row: LatencyUtterance }) {
+  const { cloud } = row;
+  const { ms, missingDevice } = controlWssLatency(row);
+  const reason = missingDevice ? "缺少有效端侧操控时延，未计入统计"
+    : cloud?.wss_output_status === "status_only" ? "仅收到任务状态"
     : cloud?.wss_output_status === "ambiguous_request" ? "同一会话有多次任务写出"
     : cloud?.wss_output_status === "no_output" ? "未收到业务输出" : "缺少可配对的日志";
   return <LatencyValue label="WSS 写出 → 首条业务输出" value={ms} status={ms == null ? reason : undefined} />;
@@ -216,7 +218,7 @@ function SecControlLatencyPanel({ latency, utteranceLogs }: { latency: LatencySu
                   status={latencyStatuses[row.device_control_status ?? ""]} />
                 {voice && <LatencyValue label="端到端操控时延" value={row.end_to_end_control_ms}
                   status={latencyStatuses[row.end_to_end_control_status ?? ""]} />}
-                {showWss && <WssLatencyValue cloud={row.cloud} />}
+                {showWss && <WssLatencyValue row={row} />}
               </dl>
               <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground" aria-label="取点（北京时间）">
                 {voice && <><span>播放结束取时 {displayLatencyTime(row.playback_ended_at)}</span>
@@ -416,7 +418,7 @@ export function CaseMetricsPanels({
                   <div className="mt-0.5 text-xs text-muted-foreground">日志转写 {u.asr_text}</div>
                 ) : null}
                 {fromSecperf && latency.enabled !== false && measuredPath(u.actual_path, u.plan) === "slow" &&
-                  <dl className="mt-2"><WssLatencyValue cloud={u.cloud} /></dl>}
+                  <dl className="mt-2"><WssLatencyValue row={u} /></dl>}
                 {u.cloud && <div className="mt-2"><SecPerfCloudStatus evidence={u.cloud} /></div>}
                 {u.local_logs && <SecPerfRawLog evidence={u.local_logs} label={u.cloud ? "查看端侧原始日志" : undefined} />}
                 {u.action_frame ? (

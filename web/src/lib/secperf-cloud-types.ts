@@ -44,3 +44,17 @@ export function wssFirstOutputMs(cloud?: CloudSecperfEvidence | null): number | 
     if (Number.isFinite(ms) && ms >= 0) return ms;
   }
 }
+
+// Keep the gateway timestamps available for diagnostics, but only count WSS
+// when the same utterance also has a usable device-control measurement.
+export function controlWssLatency(row: {
+  cloud?: CloudSecperfEvidence | null;
+  device_control_ms?: number | null;
+  device_control_status?: string;
+}) {
+  const ms = wssFirstOutputMs(row.cloud);
+  const device = row.device_control_ms;
+  const valid = typeof device === "number" && Number.isFinite(device) && device >= 0 &&
+    (row.device_control_status === undefined || row.device_control_status === "measured");
+  return { ms: valid ? ms : undefined, missingDevice: ms !== undefined && !valid };
+}

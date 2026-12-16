@@ -1,6 +1,7 @@
 """Correlate S50 SecPerf events with the utterances dispatched by a test case."""
 from __future__ import annotations
 
+import math
 import re
 import unicodedata
 from bisect import bisect_left
@@ -11,13 +12,20 @@ from typing import Any
 from urllib.parse import unquote_plus
 
 from echo_eval.device.secperf_cloud import SecPerfEvent, attach_raw_logs, control_paths, plan_log_events, summarize_cloud
+from echo_eval.device.secperf_turns import LOCAL_PLANS as _LOCAL_PLANS, TurnScope, turn_scopes
 from echo_eval.time_display import beijing_iso
 
 
 _FIELD = re.compile(r"(?:^|\s)([A-Za-z]\w*)=(\[[^\]]*\]|\S+)")
 _EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
 _ONE_MICROSECOND = timedelta(microseconds=1)
-_LOCAL_PLANS = ("turn_", "plan_is_")
+
+
+def has_device_control_latency(row: dict[str, Any]) -> bool:
+    """Gate WSS reporting per utterance, including older rows without a status."""
+    ms = row.get("device_control_ms")
+    return (type(ms) in (int, float) and math.isfinite(ms) and ms >= 0
+            and row.get("device_control_status", "measured") == "measured")
 
 
 def _read_time(value: str | None) -> datetime | None:
@@ -163,7 +171,7 @@ def _is_intent_start(fields: dict[str, str]) -> bool:
 
 def _match_compact_step(
     events: list[SecPerfEvent], intent_deadline: int, text: str, later_events: tuple[SecPerfEvent, ...],
-    voice_final: tuple[datetime, int] | None = None,
+    voice_final: tuple[datetime, int] | None = None, turn_scope: TurnScope | None = None,
 ) -> tuple[dict[str, Any], list[_TargetAction], list[SecPerfEvent]]:
     intent_indices = [
         i for i, entry in enumerate(events)
@@ -178,7 +186,7 @@ def _match_compact_step(
     intent = intent_entry.fields
     # Android's String.length() counts UTF-16 code units.
     match_source = "intent_window"
-    if intent.get("textLen") != str(len(text.encode("utf-16-le")) // 2):
+    if not (turn_scope and turn_scope.voice) and intent.get("textLen") != str(len(text.encode("utf-16-le")) // 2):
         if voice_final is None:
             return {}, [], []
         final_at, final_length = voice_final
@@ -205,8 +213,14 @@ def _match_compact_step(
         None,
     )
     input_events = (intent_entry, following[intent_end]) if intent_end is not None else (intent_entry,)
+    if turn_scope:
+        result.update(trace=turn_scope.turn, turn=turn_scope.turn, match_source="turn_id",
+                      turn_final_cutoff_ms=turn_scope.final_cutoff_ms)
+        input_events += tuple(e for e in events if e.fields.get("stage") in {"ASR", "TURN", "CLOUD_DISPATCH"}
+                              or e.fields.get("event") in {"SESSION_BOUND", "RX_NOTIFY", "PREP_HIDE_START"})
     cloud, cloud_plan = summarize_cloud(
-        following, later_replies=(*events[next_intent:], *later_events), input_events=input_events,
+        following, traced=turn_scope is not None, later_replies=(*events[next_intent:], *later_events),
+        input_events=input_events,
     )
     if cloud:
         result["cloud"] = cloud
@@ -225,6 +239,8 @@ def _match_compact_step(
             and resolved.get("matched") == "true" and action.name in resolved_actions
         )
     ]
+    if turn_scope:
+        return result, matched_actions, events
     return result, matched_actions, [intent_entry, *(entry for entry in following if entry.fields.get("thread") == control_thread)]
 
 
@@ -251,6 +267,8 @@ def summarize_secperf(
     textless_entries: list[tuple[int, str]] = []
     voice_entries: list[tuple[int, str, str]] = []
     compact_events: list[SecPerfEvent] = []
+    turn_events: list[SecPerfEvent] = []
+    has_turns = False
     cloud_replies: dict[str, list[SecPerfEvent]] = defaultdict(list)
     for line_number, line in enumerate(raw.splitlines(), start=1):
         fields = dict(_FIELD.findall(line))
@@ -266,6 +284,10 @@ def summarize_secperf(
             continue
         event = SecPerfEvent(epoch_ms, fields, line_number, line)
         trace = fields.get("trace")
+        if fields.get("stage") in {"ASR", "TURN", "INTENT", "CLOUD", "CLOUD_DISPATCH", "CONTROL", "ACTION"}:
+            turn_events.append(event)
+            if trace and trace != "-" and _is_intent_start(fields):
+                has_turns = True
         if fields.get("stage") == "CLOUD":
             session = fields.get("clientSessionId")
             if session and session != "-" and fields.get("event") == "RX_RECEIVED":
@@ -311,6 +333,9 @@ def summarize_secperf(
                          if reply.line_number not in present)
     compact_events.sort(key=lambda event: event.epoch_ms)
     compact_times = [event.epoch_ms for event in compact_events]
+    if has_turns:
+        turn_events.sort(key=lambda event: event.epoch_ms)
+    turn_times = [event.epoch_ms for event in turn_events] if has_turns else []
     utterances = []
     measured = []
     used_traces = set()
@@ -394,15 +419,26 @@ def summarize_secperf(
                     row["cloud"] = cloud
             elif candidates:
                 row["status"] = "ambiguous_trace"
-            elif compact_events:
+            elif compact_events or has_turns:
                 first = bisect_left(compact_times, input_ms)
                 last = bisect_left(compact_times, stop_at)
                 reply_stop = bisect_left(compact_times, reply_stop_at)
                 bracket_end = observation_ms + 1 if text_mode else stop_at
-                evidence, actions, log_scope = _match_compact_step(
-                    compact_events[first:last], bracket_end, step["text"], tuple(compact_events[last:reply_stop]),
-                    (voice_finals or {}).get(step["index"]) if not text_mode else None,
-                )
+                scopes = turn_scopes(
+                    turn_events[bisect_left(turn_times, input_ms):bisect_left(turn_times, reply_stop_at)],
+                    stop_at=stop_at, intent_deadline=bracket_end, text_mode=text_mode,
+                ) if has_turns else []
+                if len(scopes) > 1:
+                    evidence = {"status": "ambiguous_trace"}
+                elif scopes:
+                    evidence, actions, log_scope = _match_compact_step(
+                        scopes[0].events, stop_at, step["text"], (), turn_scope=scopes[0],
+                    )
+                else:
+                    evidence, actions, log_scope = _match_compact_step(
+                        compact_events[first:last], bracket_end, step["text"], tuple(compact_events[last:reply_stop]),
+                        (voice_finals or {}).get(step["index"]) if not text_mode else None,
+                    )
                 row.update(evidence)
 
             if not actions and row.get("cloud", {}).get("actual_path") == "slow":
@@ -426,7 +462,7 @@ def summarize_secperf(
                     action=action.name, plan=action.plan, actual_path=path,
                 )
                 if path == "fast":
-                    raw_events = [event for event in log_scope if event.fields.get("stage") in {"INPUT", "ASR", "INTENT"}]
+                    raw_events = [event for event in log_scope if event.fields.get("stage") in {"INPUT", "ASR", "TURN", "INTENT"}]
                     if action.plan:
                         raw_events.extend(plan_log_events(log_scope, action.plan))
                     raw_events.append(action.start_event)

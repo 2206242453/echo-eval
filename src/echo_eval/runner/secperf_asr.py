@@ -173,6 +173,8 @@ def summarize_asr_tail(
             observed = min(observed, next_input - timedelta(microseconds=1))
         control = step.get("latency") or {}
         trace = _identifier(control.get("trace"))
+        turn_id = _identifier(control.get("turn"))
+        cutoff_ms = control.get("turn_final_cutoff_ms")
         request = _identifier(control.get("device_request_id"))
         by_source: dict[str, dict[tuple[str, ...], list[AsrRecord]]] = defaultdict(lambda: defaultdict(list))
         for record in finals:
@@ -180,7 +182,15 @@ def summarize_asr_tail(
                 continue
             if starts.get(record.identity, record.at) < playback_start:
                 continue
-            if trace and record.trace and record.trace != trace:
+            if turn_id:
+                # The ASR stream has its own trace. Follow-up finals may reuse
+                # its turn after the command was already accepted.
+                if record.turn != turn_id:
+                    continue
+                if (record.source == "secperf" and cutoff_ms is not None
+                        and record.at >= _EPOCH + timedelta(milliseconds=cutoff_ms + 1)):
+                    continue
+            elif trace and record.trace and record.trace != trace:
                 continue
             by_source[record.source][record.identity].append(record)
         # A final from the seconds-control log takes precedence over the shared voice stream.

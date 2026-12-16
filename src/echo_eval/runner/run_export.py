@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any, Union
 
 from echo_eval.cases.excel_cases import EvalCase, _expected_chunks_from_cell, _rows_from_csv, parse_cases_file
+from echo_eval.device.secperf import has_device_control_latency
 from echo_eval.time_display import beijing_iso
 
 
@@ -211,6 +212,8 @@ def _step_latency(step: dict, fallback: dict, recording_start: datetime | None, 
 
 
 def _wss_first_output_ms(result: dict) -> float | None:
+    if not has_device_control_latency(result):
+        return None
     cloud = result.get("cloud")
     if _measured_path(result) != "slow" or not isinstance(cloud, dict) or cloud.get("session_status") != "matched":
         return None

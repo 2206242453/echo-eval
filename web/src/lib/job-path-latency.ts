@@ -4,7 +4,7 @@ import type { JobMeta } from "./jobs";
 import { completedMetricKey, readJobMetric, saveJobMetric } from "./job-metric-snapshots";
 import { latencyStatistics } from "./latency-statistics";
 import { measuredPath, type MeasuredPath } from "./secperf-path";
-import { wssFirstOutputMs, type CloudSecperfEvidence } from "./secperf-cloud-types";
+import { controlWssLatency, type CloudSecperfEvidence } from "./secperf-cloud-types";
 
 function metric(values: number[]) {
   const { count, mean, p50, p90 } = latencyStatistics(values);
@@ -157,17 +157,16 @@ async function readSamples(dir: string) {
     if (tail !== undefined) asrTailByPath.push({ actualPath, milliseconds: tail });
     if (summary?.enabled === false) continue;
 
+    const row = { ...step?.latency, ...recorded };
     if (actualPath === "slow") {
-      const cloud = recorded.cloud ?? step?.latency?.cloud;
-      const ms = wssFirstOutputMs(cloud);
+      const { ms } = controlWssLatency(row);
       if (ms !== undefined) {
         wss.values.push(ms);
-      } else if (cloud?.wss_output_status === "status_only") {
+      } else if (row.cloud?.wss_output_status === "status_only") {
         wss.statusOnlyCount++;
       }
     }
     if (versioned) {
-      const row = { ...step?.latency, ...recorded };
       const device = row.device_control_ms;
       const endToEnd = row.end_to_end_control_ms;
       const usableDevice = voice

@@ -218,7 +218,7 @@ def summarize_cloud(
             evidence["actual_path"] = "slow"
             evidence["request_status"] = (
                 "sent_with_image" if matching_upload is not None
-                else "sent_without_image" if file_reference == "-"
+                else "sent_without_image" if file_reference == "-" or request.get("hasFileUUID") == "false"
                 else "sent_image_unverified"
             )
             if attached:
@@ -231,7 +231,7 @@ def summarize_cloud(
             )
             upload = events[upload_index].fields
             status = _UPLOAD_EVENTS[upload["event"]]
-            if status == "uploaded" and not _identifier(upload.get("fileUUID")):
+            if status == "uploaded" and not _identifier(upload.get("fileUUID")) and upload.get("hasFileUUID") != "true":
                 status = "not_observed"
             evidence.update(screenshot_status=status, screenshot_at=_time(events[upload_index].epoch_ms))
             for field, key in (("reason", "screenshot_reason"), ("fileUUID", "screenshot_file_uuid")):

@@ -1,0 +1,113 @@
+"""Join S50 turn, gateway session and control-plan identifiers."""
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+from echo_eval.device.secperf_cloud import SecPerfEvent, plan_log_events
+
+
+LOCAL_PLANS = ("turn_", "plan_is_")
+
+
+@dataclass
+class TurnScope:
+    turn: str
+    events: list[SecPerfEvent]
+    final_cutoff_ms: int
+    voice: bool
+
+
+def turn_scopes(
+    events: list[SecPerfEvent], *, stop_at: int, intent_deadline: int, text_mode: bool,
+) -> list[TurnScope]:
+    """Only an explicitly linked cloud plan may cross the next input boundary."""
+    turns: dict[str, SecPerfEvent] = {}
+    intents: dict[str, SecPerfEvent] = {}
+    voice_turns: set[str] = set()
+    superseded: set[str] = set()
+    for entry in events:
+        f = entry.fields
+        key = f.get("stage"), f.get("event")
+        trace = f.get("trace", "-")
+        if key == ("ASR", "FINAL") and f.get("turn"):
+            voice_turns.add(f["turn"])
+        if trace == "-":
+            continue
+        if key == ("TURN", "START"):
+            turns[trace] = entry
+        elif key == ("TURN", "ASR_FINAL"):
+            voice_turns.add(trace)
+        elif key == ("TURN", "END") and f.get("result") == "SUPERSEDED":
+            superseded.add(trace)
+        elif key == ("INTENT", "START") and entry.epoch_ms < stop_at:
+            intents.setdefault(trace, entry)
+
+    candidates = {}
+    for turn, intent in intents.items():
+        start = turns.get(turn)
+        if start is None and turn not in voice_turns:
+            continue
+        if (start or intent).epoch_ms >= intent_deadline:
+            continue
+        fields = start.fields if start else {}
+        adb = fields.get("asr") == "false" or fields.get("request", "").startswith("adb-asr-")
+        voice = not adb and (fields.get("asr") == "true" or turn in voice_turns)
+        if (text_mode and voice) or (not text_mode and adb):
+            continue
+        candidates[turn] = (intent, voice)
+
+    # A superseded turn can finish its intent scan after its replacement starts.
+    # Keep a lone cancelled turn for diagnosis, but never give it an action.
+    active = [turn for turn in candidates if turn not in superseded]
+    scopes = []
+    for turn in active or candidates:
+        intent, voice = candidates[turn]
+        own = [e for e in events if e.fields.get("trace") == turn]
+        bound = [e for e in events if e.fields.get("stage") == "CLOUD"
+                 and e.fields.get("event") == "SESSION_BOUND" and e.fields.get("turn") == turn]
+        sessions = {e.fields.get("clientSessionId") or e.fields.get("trace") for e in bound}
+        plans = set()
+        cutoff = intent.epoch_ms
+        local_stop = stop_at
+        for entry in own:
+            f = entry.fields
+            key = f.get("stage"), f.get("event")
+            if key == ("TURN", "ASR_FINAL"):
+                cutoff = min(cutoff, entry.epoch_ms)
+            elif key == ("TURN", "END"):
+                local_stop = min(local_stop, entry.epoch_ms + 1)
+            elif key in (("CLOUD_DISPATCH", "END"), ("CLOUD", "RX_NOTIFY"), ("CLOUD", "SESSION_END")):
+                sessions.add(f.get("session"))
+            elif key in (("CLOUD", "PREP_HIDE_START"), ("CLOUD", "PREP_HIDE_END")):
+                if f.get("plan", "").startswith("cloud_"):
+                    plans.add(f["plan"])
+        sessions.difference_update({None, "", "-"})
+        related = [e for e in own if e.fields.get("stage") not in {"CONTROL", "ACTION"}]
+        related.extend(bound)
+        for entry in events:
+            f = entry.fields
+            key = f.get("stage"), f.get("event")
+            if key == ("ASR", "FINAL") and f.get("turn") == turn and entry.epoch_ms <= cutoff:
+                related.append(entry)
+            elif f.get("stage") == "CLOUD" and f.get("clientSessionId") in sessions:
+                related.append(entry)
+            elif key == ("INTENT", "START") and (entry.epoch_ms, entry.line_number) > (intent.epoch_ms, intent.line_number):
+                local_stop = min(local_stop, entry.epoch_ms)
+            elif key == ("CONTROL", "START") and entry.epoch_ms >= intent.epoch_ms:
+                plan = f.get("plan", "")
+                if plan.startswith(LOCAL_PLANS) and entry.epoch_ms < local_stop and (
+                    f.get("thread") == intent.fields.get("thread") and f.get("trace", "-") in ("-", turn)
+                ):
+                    plans.add(plan)
+                elif plan.startswith("cloud_") and (f.get("clientSessionId") in sessions or f.get("trace") == turn):
+                    plans.add(plan)
+        # CONTROL and ACTION commonly carry trace=-. Never attach an arbitrary
+        # cloud_* plan merely because it followed a reply on the same thread.
+        if turn not in superseded and len(sessions) <= 1:
+            for plan in plans:
+                related.extend(e for e in plan_log_events(events, plan)
+                               if not plan.startswith(LOCAL_PLANS) or e.epoch_ms < local_stop)
+        unique = {e.line_number: e for e in related}
+        ordered = sorted(unique.values(), key=lambda e: (e.epoch_ms, e.line_number))
+        scopes.append(TurnScope(turn, ordered, cutoff, voice))
+    return scopes

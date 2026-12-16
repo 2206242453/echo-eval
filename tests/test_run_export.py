@@ -161,7 +161,7 @@ def test_cloud_stage_export_keeps_utterance_alignment_and_separate_outcomes(tmp_
         {"index": 2, "source_row": 2, "latency": {"mode": "secperf", "actual_path": "fast"}},
     ]})
     _write_json(capture, "latency_summary.json", {"utterances": [
-        {"index": 3, "mode": "secperf", "actual_path": "slow", "cloud": {
+        {"index": 3, "mode": "secperf", "actual_path": "slow", "device_control_ms": 1200, "cloud": {
             "session_status": "matched", "wss_output_status": "measured", "wss_first_output_ms": 1068,
             "screenshot_status": "uploaded", "request_status": "sent_with_image",
             "reply_status": "received", "execution_status": "succeeded",
@@ -188,6 +188,46 @@ def test_cloud_stage_export_keeps_utterance_alignment_and_separate_outcomes(tmp_
     column = result[0].index("WSS 写出 → 首条业务输出（ms）")
     assert result[1][column] == "—\n—\n1068.0"
     assert result[2][column] == ""
+
+
+@pytest.mark.parametrize("extension", ["csv", "xlsx"])
+def test_wss_export_requires_same_utterance_device_control(tmp_path, extension):
+    source = tmp_path / f"dataset.{extension}"
+    output = tmp_path / f"result.{extension}"
+    rows = [SOURCE_HEADERS, ("MGTV-SCR-019", "切换频道", 1, "点首页\n点顶部的热播\n点推荐", "切换成功", "慢路径")]
+    if extension == "xlsx":
+        openpyxl = pytest.importorskip("openpyxl")
+        book = openpyxl.Workbook()
+        for row in rows:
+            book.active.append(row)
+        book.save(source)
+        book.close()
+    else:
+        with source.open("w", encoding="utf-8", newline="") as file:
+            csv.writer(file).writerows(rows)
+    capture = tmp_path / "artifacts" / "capture"
+    capture.mkdir(parents=True)
+    _write_json(capture, "latency_summary.json", {"input_mode": "voice", "utterances": [
+        {"index": 1, "actual_path": "slow", "device_control_ms": 0, "device_control_status": "measured",
+         "cloud": {"session_status": "matched", "wss_output_status": "measured", "wss_first_output_ms": 0}},
+        {"index": 2, "actual_path": "slow", "device_control_ms": None, "device_control_status": "no_action",
+         "cloud": {"session_status": "matched", "wss_output_status": "measured", "wss_first_output_ms": 3977}},
+        {"index": 3, "actual_path": "slow", "device_control_ms": 150,
+         "cloud": {"session_status": "matched", "reply_message_type": "UserOutput",
+                   "request_at": "2026-12-01T07:00:02.180Z", "reply_at": "2026-12-01T07:00:02.275Z"}},
+    ]})
+    export_results(source, output, [
+        {"case_id": "MGTV-SCR-019", "status": "passed", "run_dir": str(capture)},
+    ], capture.parent)
+    if extension == "xlsx":
+        book = openpyxl.load_workbook(output)
+        result = list(book.active.values)
+        book.close()
+    else:
+        with output.open(encoding="utf-8-sig", newline="") as file:
+            result = list(csv.reader(file))
+    column = result[0].index("WSS 写出 → 首条业务输出（ms）")
+    assert result[1][column] == "0.0\n—\n95"
 
 
 def test_export_uses_action_end_for_text_latency_without_falling_back_to_action_start(tmp_path):
@@ -301,7 +341,7 @@ def test_export_secperf_transcript_metrics_and_timestamps_per_utterance(tmp_path
     assert first["ASR尾字时延（ms）"] == "-10.001\n60.0"
     assert first["端侧操控时延（ms）"] == "30.0\n—"
     assert first["端到端操控时延（ms）"] == "19.999\n—"
-    assert first["WSS 写出 → 首条业务输出（ms）"] == "—\n95"
+    assert first["WSS 写出 → 首条业务输出（ms）"] in (None, "")
     assert float(second["WSS 写出 → 首条业务输出（ms）"]) == 0
     assert adb["WSS 写出 → 首条业务输出（ms）"] in (None, "")
     assert first["播放结束取时"] == "2026-12-01T15:00:01.100001+08:00\n2026-12-01T15:00:02.100+08:00"

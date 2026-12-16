@@ -42,7 +42,7 @@ from echo_eval.config import (
 from echo_eval.device.adb import AdbClient, AdbError, AdbTimeoutError
 from echo_eval.device.app_cleanup import CaseAppCleanup
 from echo_eval.device.launch_ads import LAUNCH_AD_WINDOW_SEC, launch_app_name, skip_launch_ad
-from echo_eval.device.secperf import summarize_secperf
+from echo_eval.device.secperf import has_device_control_latency, summarize_secperf
 from echo_eval.device.system_controls import read_system_snapshot, set_media_volume, set_system_volume
 from echo_eval.judge.asr import judge_asr_utterance
 from echo_eval.judge.frame_selection import FrameFilterOptions
@@ -291,10 +291,12 @@ def _write_report(path: Path, case: EvalCase, payload: dict[str, Any]) -> None:
             cloud = row.get("cloud")
             if isinstance(cloud, dict):
                 if lat.get("enabled") and row.get("actual_path") == "slow" and cloud.get("wss_output_status"):
-                    lines.append(
-                        f"  - WSS 写出 → 首条业务输出 {cloud.get('wss_first_output_ms', '—')} ms，"
-                        f"状态 {cloud['wss_output_status']}"
-                    )
+                    wss_ms = cloud.get("wss_first_output_ms")
+                    wss_detail = f"—，状态 {cloud['wss_output_status']}"
+                    if cloud["wss_output_status"] == "measured" and wss_ms is not None:
+                        wss_detail = (f"{wss_ms} ms" if has_device_control_latency(row)
+                                      else "—，缺少有效端侧操控时延，未计入统计")
+                    lines.append(f"  - WSS 写出 → 首条业务输出 {wss_detail}")
                 lines.append(
                     f"  - cloud: session=`{cloud.get('client_session_id') or cloud.get('session_status')}` "
                     f"screenshot=`{cloud.get('screenshot_status')}` "

@@ -40,6 +40,11 @@ def write_utterance_logs(
                              ("clientSessionId", (row.get("cloud") or {}).get("client_session_id"))):
             if value:
                 identities[field, value].add(i)
+        # Split-trace firmware leaves CONTROL/ACTION untagged. The plan
+        # correlation already selected the exact lines for this turn.
+        if row.get("turn"):
+            for line in (row.get("cloud") or {}).get("raw_log_lines", ()):
+                identities["line", line].add(i)
     owners = {key: next(iter(indices)) for key, indices in identities.items() if len(indices) == 1}
     folder = directory / "utterance_logs"
     folder.mkdir(exist_ok=True)
@@ -57,7 +62,8 @@ def write_utterance_logs(
                 last = max(first, min(last, bisect_left(times, next_start)))
                 voice_last = min(voice_last, bisect_left(voice_times, next_start))
             matched = [line for _, line, fields in entries[first:last]
-                       if all(owners.get((key, fields.get(key)), i) == i for key in ("trace", "clientSessionId"))]
+                       if owners.get(("line", line), i) == i
+                       and all(owners.get((key, fields.get(key)), i) == i for key in ("trace", "clientSessionId"))]
             # Preserve proven replies or traced actions even after the next utterance began.
             cloud = result.get("cloud") or {}
             session = cloud.get("client_session_id")
@@ -66,7 +72,8 @@ def write_utterance_logs(
                                  or _read_time(result.get("action_started_at")))
             trace_last = max(deadline, last_action_event) if trace and last_action_event else deadline
             matched.extend(line for at, line, fields in entries[last:bisect_right(times, trace_last)] if (
-                (trace and last_action_event and at <= last_action_event and fields.get("trace") == trace)
+                owners.get(("line", line)) == i
+                or (trace and last_action_event and at <= last_action_event and fields.get("trace") == trace)
                 or (session and owners.get(("clientSessionId", session)) == i
                     and at <= deadline and fields.get("clientSessionId") == session
                     and fields.get("stage") == "CLOUD" and fields.get("event") == "RX_RECEIVED")

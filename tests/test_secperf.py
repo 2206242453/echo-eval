@@ -334,6 +334,143 @@ def compact_operation(ms, plan, action):
     return [line + " thread=agent" for line in operation(ms, "-", plan, action)]
 
 
+def turn_intent(ms, turn, action=None):
+    # The ASR stream and conversation request can both span multiple turns.
+    return [
+        event(ms, "asr-shared", "ASR", "FINAL", f"turn={turn} textLen=6 suppressed=false"),
+        event(ms + 143, turn, "TURN", "ASR_FINAL", "request=shared session=c-shared textLen=6"),
+        event(ms + 146, turn, "TURN", "START", "request=shared session=c-shared asr=true textLen=6"),
+        event(ms + 149, turn, "INTENT", "START", "thread=agent textLen=6"),
+        event(ms + 180, turn, "INTENT", "END",
+              f"thread=agent matched={'true' if action else 'false'} actions=[{action or ''}]"),
+    ]
+
+
+def test_turn_log_joins_session_and_hidden_plan_to_untraced_action():
+    # Relative times mirror the 10:35:31.469 S50 turn on December 16.
+    raw = "\n".join([
+        *turn_intent(1000, "u-new"),
+        event(1229, "acm", "CLOUD", "SESSION_BOUND", "turn=u-new request=shared"),
+        *operation(1238, "acm", "plan_123", "gui_screenshot"),
+        event(2157, "-", "CLOUD", "SCREENSHOT_UPLOAD_OK", "clientSessionId=acm hasFileUUID=true"),
+        event(2175, "u-new", "CLOUD_DISPATCH", "END", "session=acm sent=true"),
+        event(2186, "-", "CLOUD", "TX_WRITTEN", "clientSessionId=acm messageType=TaskAssignment hasFileUUID=true"),
+        event(2200, "-", "CLOUD", "RX_RECEIVED", "clientSessionId=acm messageType=TaskStatusReport"),
+        event(2400, "-", "CLOUD", "RX_RECEIVED", "clientSessionId=other messageType=UserOutput streamStatus=Completed"),
+        *compact_operation(2490, "cloud_other", "gui_click_by_point"),
+        event(3640, "-", "CLOUD", "RX_RECEIVED", "clientSessionId=acm messageType=UserOutput streamStatus=Streaming"),
+        event(3650, "-", "CLOUD", "RX_RECEIVED", "clientSessionId=acm messageType=UserOutput streamStatus=Completed"),
+        event(3746, "u-new", "CLOUD", "RX_NOTIFY", "session=acm"),
+        event(3776, "u-new", "CLOUD", "PREP_HIDE_START", "plan=cloud_target"),
+        event(3917, "u-new", "CLOUD", "PREP_HIDE_END", "plan=cloud_target success=true"),
+        *compact_operation(3921, "cloud_target", "sys_volume_up"),
+        event(4019, "u-new", "TURN", "END", "result=CLOUD_SUCCESS"),
+    ])
+    steps = [voice_step(1, "增大音量", 100, 700)]
+    result = summarize_voice_secperf(steps, raw, "", enabled=True, window_sec=8)
+    [row] = result["utterances"]
+    assert row["actual_path"] == "slow" and row["action"] == "sys_volume_up"
+    assert row["device_control_ms"] == 2921 and row["end_to_end_control_ms"] == 3221
+    assert result["asr_tail"]["utterances"][0]["latency_ms"] == 300
+    assert row["device_control_started_at"] == result["asr_tail"]["utterances"][0]["end_at"]
+    assert steps[0]["latency"]["device_control_ms"] == 2921
+    cloud = row["cloud"]
+    assert cloud["wss_first_output_ms"] == 1454 and cloud["execution_status"] == "succeeded"
+    assert cloud["screenshot_status"] == "uploaded" and cloud["request_status"] == "sent_image_unverified"
+    assert cloud["execution_plan"] == "cloud_target"
+    assert "cloud_other" not in "\n".join(cloud["raw_log_lines"])
+
+
+def test_turn_replacement_ignores_superseded_intent_and_late_finals():
+    raw = "\n".join([
+        *turn_intent(300, "u-cancelled"),
+        *turn_intent(308, "u-live", "sys_brightness_down"),
+        event(470, "u-cancelled", "TURN", "END", "result=SUPERSEDED"),
+        *compact_operation(507, "plan_is_1", "sys_brightness_down"),
+        event(531, "u-live", "TURN", "END", "result=LOCAL_SUCCESS"),
+        event(710, "asr-shared", "ASR", "FINAL", "turn=u-live textLen=12"),
+        event(950, "asr-shared", "ASR", "FINAL", "turn=u-live textLen=20"),
+    ])
+    voice = "AISF_VOICE_TIMING: " + json.dumps({
+        "event": "ASR_FINAL", "observed_at_ms": BASE_MS + 306, "request_id": "shared",
+        "turn": "u-live", "text": "亮度降低点。",
+    })
+    steps = [voice_step(1, "调暗屏幕", 100, 280)]
+    result = summarize_voice_secperf(steps, raw, voice, enabled=True, window_sec=8)
+    [row] = result["utterances"]
+    assert row["turn"] == "u-live" and row["actual_path"] == "fast"
+    assert (row["device_control_ms"], row["end_to_end_control_ms"]) == (199, 227)
+    assert result["asr_tail"]["utterances"][0]["asr_text"] == "亮度降低点。"
+    assert "cloud" not in row and "sys_brightness_down" in "\n".join(row["local_logs"]["raw_log_lines"])
+
+
+def test_turn_never_borrows_unlinked_cloud_action_or_another_turn_final():
+    raw = "\n".join([
+        *turn_intent(300, "u-first"),
+        event(490, "acm", "CLOUD", "SESSION_BOUND", "turn=u-first"),
+        event(500, "-", "CLOUD", "TX_WRITTEN", "clientSessionId=acm messageType=TaskAssignment"),
+        event(600, "-", "CLOUD", "RX_RECEIVED", "clientSessionId=acm messageType=UserOutput streamStatus=Completed"),
+        event(605, "u-first", "CLOUD", "PREP_HIDE_START", "plan=cloud_missing"),
+        *compact_operation(610, "cloud_other", "gui_click_by_point"),
+        *turn_intent(1010, "u-second", "sys_volume_up")[1:],
+        *compact_operation(1260, "plan_is_2", "sys_volume_up"),
+    ])
+    steps = [voice_step(1, "点推荐", 100, 280), voice_step(2, "大点声", 800, 980)]
+    first, second = summarize_voice_secperf(steps, raw, "", enabled=True, window_sec=8)["utterances"]
+    assert first["cloud"]["wss_first_output_ms"] == 100  # raw diagnostics only
+    assert first["device_control_ms"] is first["end_to_end_control_ms"] is None
+    assert second["device_control_ms"] is None and second["end_to_end_control_ms"] == 280
+    assert second["device_control_status"] == "no_asr_final"
+
+
+def test_turn_text_uses_intent_start_and_no_asr():
+    raw = "\n".join([
+        event(140, "u-text", "TURN", "START", "asr=false textLen=4"),
+        event(150, "u-text", "INTENT", "START", "thread=agent textLen=4"),
+        event(160, "u-text", "INTENT", "END", "thread=agent matched=true actions=[sys_volume_up]"),
+        *compact_operation(190, "plan_is_1", "sys_volume_up"),
+    ])
+    [row] = summarize_secperf(raw, [text_step(1, "调高音量", 100, 180)], text_mode=True,
+                              enabled=True, window_sec=8, control_metrics=True)["utterances"]
+    assert row["device_control_ms"] == 40 and row["actual_path"] == "fast"
+    assert "end_to_end_control_ms" not in row
+
+
+def test_turn_late_plan_is_logged_only_for_its_owner(tmp_path):
+    action = compact_operation(1020, "cloud_a", "sys_volume_up")
+    raw = "\n".join([
+        *turn_intent(300, "u-a"),
+        event(500, "u-a", "CLOUD_DISPATCH", "END", "session=acm-a sent=true"),
+        event(503, "-", "CLOUD", "TX_WRITTEN", "clientSessionId=acm-a messageType=TaskAssignment"),
+        *turn_intent(680, "u-b"),
+        event(900, "-", "CLOUD", "RX_RECEIVED", "clientSessionId=acm-a messageType=UserOutput"),
+        event(950, "u-a", "CLOUD", "PREP_HIDE_END", "plan=cloud_a success=true"),
+        *action,
+    ])
+    steps = [voice_step(1, "音量大点", 100, 280), voice_step(2, "热播", 600, 610)]
+    summary = summarize_voice_secperf(steps, raw, "", enabled=True, window_sec=2)
+    first, second = summary["utterances"]
+    assert first["device_control_ms"] == 720 and first["cloud"]["wss_first_output_ms"] == 397
+    assert second["device_control_ms"] is None and "cloud" not in second
+    write_utterance_logs(tmp_path, steps, summary, raw, "", text_mode=False, window_sec=2, read_errors=[])
+    logs = tmp_path / "utterance_logs"
+    assert action[1] in (logs / "step-1.log").read_text(encoding="utf-8")
+    assert action[1] not in (logs / "step-2.log").read_text(encoding="utf-8")
+
+
+def test_distinct_active_turns_in_one_playback_window_are_ambiguous():
+    raw = "\n".join([
+        *turn_intent(300, "u-1", "sys_volume_up"),
+        *compact_operation(500, "plan_is_1", "sys_volume_up"),
+        *turn_intent(700, "u-2", "sys_volume_up"),
+        *compact_operation(900, "plan_is_2", "sys_volume_up"),
+    ])
+    [row] = summarize_voice_secperf([voice_step(1, "音量大点", 100, 250)], raw, "",
+                                     enabled=True, window_sec=2)["utterances"]
+    assert row["status"] == "ambiguous_trace"
+    assert row["device_control_ms"] is row["end_to_end_control_ms"] is None
+
+
 def compact_cloud(ms, reply_session="session-1"):
     return [
         event(ms, "-", "CLOUD", "SCREENSHOT_UPLOAD_OK", "clientSessionId=session-1 fileUUID=image-1"),
