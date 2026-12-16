@@ -404,6 +404,39 @@ def test_turn_replacement_ignores_superseded_intent_and_late_finals():
     assert "cloud" not in row and "sys_brightness_down" in "\n".join(row["local_logs"]["raw_log_lines"])
 
 
+@pytest.mark.parametrize("variant", ["matched", "other_turn", "other_thread", "other_action",
+                                     "no_end", "next_intent", "superseded", "failed", "other_api"])
+def test_phonetic_retry_requires_a_confirmed_same_turn_action(variant):
+    # SYS2-008-05: the original intent misses, then PHONETIC runs a nested,
+    # untraced intent and local plan before the original turn returns.
+    turn = "u-retry"
+    action = "sys_unmute"
+    raw = [
+        *turn_intent(1500, turn),
+        event(1710, turn, "PHONETIC", "START", "thread=agent turn=u-retry"),
+        *compact_intent(1715, 5, "[sys_unmute]"),
+    ]
+    if variant == "next_intent":
+        raw.extend(compact_intent(1720, 5, "[sys_unmute]"))
+    raw.extend(compact_operation(1746, "plan_is_retry", "sys_mute" if variant == "other_api" else action))
+    if variant != "no_end":
+        thread = "other" if variant == "other_thread" else "agent"
+        name = "sys_mute" if variant == "other_action" else action
+        success = "false" if variant == "failed" else "true"
+        raw.append(event(1853, "u-other" if variant == "other_turn" else turn, "PHONETIC", "END",
+                         f"thread={thread} hit=true action={name} success={success}"))
+    result = "SUPERSEDED" if variant == "superseded" else "LOCAL_SUCCESS"
+    raw.append(event(1858, turn, "TURN", "END", f"result={result}"))
+    steps = [voice_step(1, "把声音打开", 100, 188)]
+    [row] = summarize_voice_secperf(steps, "\n".join(raw), "", enabled=True, window_sec=8)["utterances"]
+    if variant != "matched":
+        assert row["device_control_ms"] is row["end_to_end_control_ms"] is None
+        return
+    assert row["turn"] == turn and row["actual_path"] == "fast" and row["action"] == action
+    assert (row["device_control_ms"], row["end_to_end_control_ms"]) == (246, 1558)
+    assert "stage=PHONETIC event=END" in "\n".join(row["local_logs"]["raw_log_lines"])
+
+
 def test_turn_never_borrows_unlinked_cloud_action_or_another_turn_final():
     raw = "\n".join([
         *turn_intent(300, "u-first"),

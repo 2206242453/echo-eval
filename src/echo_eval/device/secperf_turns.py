@@ -15,6 +15,47 @@ class TurnScope:
     events: list[SecPerfEvent]
     final_cutoff_ms: int
     voice: bool
+    phonetic_retry: list[SecPerfEvent]
+
+
+def _phonetic_retry(
+    events: list[SecPerfEvent], intent: SecPerfEvent, stop_at: int,
+) -> list[SecPerfEvent]:
+    """Keep a single nested untraced intent only inside a confirmed PHONETIC pair."""
+    turn, thread = intent.fields["trace"], intent.fields.get("thread")
+    retry = []
+    nested: list[SecPerfEvent] = []
+    for entry in events:
+        if entry.epoch_ms >= stop_at:
+            break
+        if (entry.epoch_ms, entry.line_number) <= (intent.epoch_ms, intent.line_number):
+            continue
+        f = entry.fields
+        stage, event = f.get("stage"), f.get("event")
+        if (stage, event) == ("TURN", "START"):
+            break
+        if stage == "PHONETIC":
+            if not thread or f.get("trace") != turn or f.get("turn", turn) != turn or f.get("thread") != thread:
+                break
+            if event == "START" and not retry:
+                retry.append(entry)
+                continue
+            if (event == "END" and f.get("success") == "true" and f.get("hit") != "false"
+                    and f.get("action") and [e.fields["event"] for e in nested] == ["START", "END"]):
+                hit = nested[-1].fields
+                if hit.get("matched") == "true" and hit.get("actions") == f"[{f['action']}]":
+                    return [*retry, entry]
+            break
+        if stage == "INTENT" and event in ("START", "END") and (retry or event == "START"):
+            if not retry or f.get("trace") != "-" or f.get("thread") != thread:
+                break
+            nested.append(entry)
+            retry.append(entry)
+        elif retry and stage in ("CONTROL", "ACTION") and f.get("thread") == thread:
+            if len(nested) != 2 or f.get("trace") not in ("-", turn):
+                break
+            retry.append(entry)
+    return []
 
 
 def turn_scopes(
@@ -84,6 +125,9 @@ def turn_scopes(
         sessions.difference_update({None, "", "-"})
         related = [e for e in own if e.fields.get("stage") not in {"CONTROL", "ACTION"}]
         related.extend(bound)
+        retry = []
+        if turn not in superseded and any(e.fields.get("stage") == "PHONETIC" for e in own):
+            retry = _phonetic_retry(events, intent, local_stop)
         for entry in events:
             f = entry.fields
             key = f.get("stage"), f.get("event")
@@ -109,5 +153,5 @@ def turn_scopes(
                                if not plan.startswith(LOCAL_PLANS) or e.epoch_ms < local_stop)
         unique = {e.line_number: e for e in related}
         ordered = sorted(unique.values(), key=lambda e: (e.epoch_ms, e.line_number))
-        scopes.append(TurnScope(turn, ordered, cutoff, voice))
+        scopes.append(TurnScope(turn, ordered, cutoff, voice, retry))
     return scopes

@@ -240,6 +240,11 @@ def _match_compact_step(
         )
     ]
     if turn_scope:
+        retry = turn_scope.phonetic_retry
+        if retry and resolved.get("matched") == "false" and not matched_actions:
+            local = [a for a in _target_actions(retry) if a.plan.startswith(_LOCAL_PLANS)]
+            if len(local) == 1 and local[0].name == retry[-1].fields["action"]:
+                return result, local, [*events, *retry]
         return result, matched_actions, events
     return result, matched_actions, [intent_entry, *(entry for entry in following if entry.fields.get("thread") == control_thread)]
 
@@ -284,7 +289,7 @@ def summarize_secperf(
             continue
         event = SecPerfEvent(epoch_ms, fields, line_number, line)
         trace = fields.get("trace")
-        if fields.get("stage") in {"ASR", "TURN", "INTENT", "CLOUD", "CLOUD_DISPATCH", "CONTROL", "ACTION"}:
+        if fields.get("stage") in {"ASR", "TURN", "INTENT", "PHONETIC", "CLOUD", "CLOUD_DISPATCH", "CONTROL", "ACTION"}:
             turn_events.append(event)
             if trace and trace != "-" and _is_intent_start(fields):
                 has_turns = True
@@ -462,7 +467,8 @@ def summarize_secperf(
                     action=action.name, plan=action.plan, actual_path=path,
                 )
                 if path == "fast":
-                    raw_events = [event for event in log_scope if event.fields.get("stage") in {"INPUT", "ASR", "TURN", "INTENT"}]
+                    raw_events = [event for event in log_scope
+                                  if event.fields.get("stage") in {"INPUT", "ASR", "TURN", "INTENT", "PHONETIC"}]
                     if action.plan:
                         raw_events.extend(plan_log_events(log_scope, action.plan))
                     raw_events.append(action.start_event)
