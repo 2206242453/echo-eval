@@ -925,6 +925,9 @@ export function listJobSummaries() {
       id: job.id,
       datasetName: job.datasetName,
       evaluationLabel,
+      totalConcurrency: !job.demo && (job.taskType ?? evaluationLabel) === "sec-control"
+        ? 1 + (job.background?.lanes.length ?? 0)
+        : null,
       backend: job.backend,
       status: job.status,
       completed: job.completed,

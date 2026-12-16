@@ -15,6 +15,7 @@ const hook = registerHooks({
 const { backgroundConfig, saveBackgroundSettings, makeBackgroundPlan, validateBackgroundPlan } =
   await import("../src/lib/concurrency-config.ts");
 const { syncStreams, streamView, suspendStreams } = await import("../src/lib/concurrency.ts");
+const { listJobSummaries } = await import("../src/lib/jobs.ts");
 hook.deregister();
 
 function fixture(t) {
@@ -55,11 +56,34 @@ test("one real device by default; cap total by available distinct slots; no cred
   assert.throws(() => makeBackgroundPlan(2));
 });
 
+test("run list counts the S50 plus the saved background lanes independently of current account capacity", t => {
+  const root = fixture(t);
+  const lanes = Array.from({length:5}, (_, i) => ({slot:i+1, text:"background text"}));
+  for (const [id, fields] of Object.entries({
+    job_six: {taskType:"sec-control", background:{lanes}, status:"queued"},
+    job_single: {taskType:"sec-control"},
+    job_legacy: {evaluationLabel:"sec-control"},
+    job_dialogue: {taskType:"dialogue-voice"},
+    job_demo: {demo:true},
+  })) {
+    const dir = path.join(root,"artifacts","web","jobs",id);
+    mkdirSync(dir,{recursive:true});
+    writeFileSync(path.join(dir,"job.json"), JSON.stringify({
+      id, datasetName:id, status:"passed", results:[], remote:{attempt:1}, ...fields,
+    }));
+  }
+  const rows = listJobSummaries();
+  assert.deepEqual(Object.fromEntries(rows.map(row => [row.id, row.totalConcurrency])), {
+    job_six:6, job_single:1, job_legacy:1, job_dialogue:null, job_demo:null,
+  });
+  assert.doesNotMatch(JSON.stringify(rows), /background text/);
+});
+
 test("an Agent claim starts N-1 lanes once, pause and disconnect halt them, attempts stay separate", async t => {
   const root = fixture(t);
-  const module = path.join(root, "src","echo_eval","aisf");
-  mkdirSync(module,{recursive:true});
-  writeFileSync(path.join(module,"worker.py"), [
+  const workerDir = path.join(root, "src","echo_eval","aisf");
+  mkdirSync(workerDir,{recursive:true});
+  writeFileSync(path.join(workerDir,"worker.py"), [
     "import sys,json", "plan=json.loads(sys.stdin.readline())",
     "for i,lane in enumerate(plan['lanes'],1):",
     "    print(json.dumps(dict(lane=i, seq=1, kind='ok' if i==1 else 'fail', message='reply')),flush=True)",

@@ -288,6 +288,14 @@ export function RunsListClient({ initialJobs }: { initialJobs: JobSummary[] }) {
                   </Link>
                   <Badge variant="secondary">{evaluationLabels[j.evaluationLabel]}</Badge>
                   <RunStatusBadge status={j.status} completed={j.completed} pauseState={j.pauseState} recoveryState={j.recoveryState} />
+                  {j.totalConcurrency != null && (
+                    <Badge variant="outline" className="gap-1.5 tabular-nums" title="开测时配置的总并发数，包含 1 台 S50">
+                      总并发 {j.totalConcurrency}
+                      {j.totalConcurrency > 1 && (
+                        <span className="font-normal text-muted-foreground">· 1 台 S50 + {j.totalConcurrency - 1} 路背景流</span>
+                      )}
+                    </Badge>
+                  )}
                 </div>
                 <p className="mt-1 text-xs text-muted-foreground [overflow-wrap:anywhere]">
                   <span className="font-mono">{j.id}</span> · {j.backend}{j.demo ? " · 演示" : ""}{j.mediaPurged ? " · 媒体已清理" : ""}
