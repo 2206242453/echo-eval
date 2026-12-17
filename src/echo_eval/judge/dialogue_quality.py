@@ -120,19 +120,19 @@ def evaluate(kind, model, data, old, audio=None):
     if audio is not None and model.get("_audio_rejected"):
         return dict(status="unsupported_audio", reason="网关明确拒绝该模型的音频输入", model=model["model_id"])
     attempts = 0
-    format_retry = None
+    mos_retry = None
     try:
         while True:
             attempts += 1
             try:
-                result = request_score(model, kind, data, audio, retry_format=bool(format_retry))
+                result = request_score(model, kind, data, audio, retry_format=mos_retry in speech_mos.FORMAT_ERRORS)
                 break
             except speech_mos.MosResponseError as exc:
-                if (audio is None or format_retry or attempts >= 3
-                        or exc.code not in speech_mos.RETRYABLE):
+                if (audio is None or mos_retry or attempts >= 3
+                        or not speech_mos.can_recheck(exc.code, audio)):
                     result = dict(status="error", reason=str(exc), error_code=exc.code)
                     break
-                format_retry = exc.code
+                mos_retry = exc.code
             except JudgeClientError as exc:
                 code = re.search(r"(?:HTTP\s+|Error code:\s*)(\d{3})", str(exc), re.I)
                 transient = (int(code[1]) in {408, 429, 500, 502, 503, 504} if code else
@@ -156,8 +156,8 @@ def evaluate(kind, model, data, old, audio=None):
             result = dict(status="error",reason=reason)
     except (ValueError, TypeError, IndexError, KeyError):
         result = dict(status="error", reason="模型未返回可解析的有效评分或评分依据")
-    if format_retry:
-        result["format_retry"] = format_retry
+    if mos_retry:
+        result["mos_retry"] = mos_retry
     return dict(result, model=model["model_id"], fingerprint=key, attempts=attempts)
 
 

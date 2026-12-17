@@ -17,7 +17,7 @@ HOP_MS = 10
 def read_levels(path):
     """RMS of successive 10 ms PCM windows in 16-bit amplitude units."""
     levels = []
-    with wave.open(str(path), "rb") as stream:
+    with wave.open(path if hasattr(path, "read") else str(path), "rb") as stream:
         rate, frames = stream.getframerate(), stream.getnframes()
         width, channels = stream.getsampwidth(), stream.getnchannels()
         if width not in (1, 2, 3, 4) or rate < 100 or not frames:

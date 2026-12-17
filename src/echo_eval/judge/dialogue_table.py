@@ -57,9 +57,12 @@ def note_for(record):
         notes.append(asr.get("note") or asr["reason"])
     if needs_cer_review(asr):
         notes.append("CER 超过 100%，保留实测值，见 ASR待复核.csv")
-    retry = speech_mos.MESSAGES.get(mos.get("format_retry"))
+    retry = speech_mos.MESSAGES.get(mos.get("mos_retry"))
     if retry:
-        notes.append(f"播报 MOS 首次返回异常（{retry}），已补试" + ("并取得评分" if mos.get("status") == "scored" else ""))
+        outcome = "已补试并取得评分" if mos.get("status") == "scored" else "补试后仍无评分"
+        if mos.get("mos_retry") == "null_score":
+            retry += "，录音检测到持续声音"
+        notes.append(f"播报 MOS 首次返回异常（{retry}），{outcome}")
     if mos.get("status") == "unsupported_audio":
         notes.append("MOS 待补评（模型不支持音频）")
     elif mos.get("status") != "scored":
