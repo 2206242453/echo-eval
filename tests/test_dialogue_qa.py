@@ -142,3 +142,23 @@ def test_first_epoch_only_when_all_outputs_belong_to_one_verified_response():
         timing = dict(question_tail_ms=1200)
         qa.segments(meta,rows,timing)
         assert "tail_to_output_ms" not in timing
+
+
+def test_followup_requires_owned_playback_and_acoustic_silence():
+    from echo_eval.judge.dialogue_timing import _followup_drain
+    meta, final, output, caption = evidence()
+    meta["attribution"].update(status="window", asr_turns=["user"])
+    state = dict(playback_estimated=True, playback="IDLE", reply_quiet_seconds=5, playedFrames="1220",
+                 acceptedMedia="42", observedMedia="42", generation="1", responseHash=device_hash("answer"),
+                 epoch="8", device_ms=7000, cloudBotVoice="false")
+    meta.update(recording_end_reason="follow_up_ready", playback_end_confirmed=False, followup_device_state=state)
+    rows = [final,output,caption]
+    assert _followup_drain(meta, rows, 2000)
+    assert not _followup_drain(meta, rows, 1999)
+    assert not _followup_drain(meta, rows+[dict(event="INTERRUPT_REQUESTED",record_seq=4)], 5100)
+    for change in (dict(epoch="7"), dict(responseHash="other"), dict(device_ms=2000), dict(observedMedia="41"),
+                   dict(playedFrames="0"), dict(playback="PLAYING"), dict(reply_quiet_seconds=4)):
+        assert not _followup_drain(dict(meta,followup_device_state=dict(state,**change)), rows, 3000)
+    assert not drained_caption(meta, rows)
+    assert drained_caption(meta, rows, dict(local_drain_quiet_ms=2000)) == "回答。"
+    assert not drained_caption(meta, rows+[dict(caption, interrupted=True)], dict(local_drain_quiet_ms=2000))

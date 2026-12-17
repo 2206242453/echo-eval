@@ -275,20 +275,30 @@ def late_captions(directory, events):
     return extra
 
 
-def drained_caption(meta, events):
+def drained_caption(meta, events, timing=None):
     """A settled, punctuated v2 revision is inferred evidence, never a protocol final."""
     from echo_eval.judge.dialogue_links import device_hash, scope
     owner = meta.get("attribution") or {}
     links = owner.get("outputs") or []
+    followup = (meta.get("recording_end_reason") == "follow_up_ready"
+                and (timing or {}).get("local_drain_quiet_ms", 0) >= 2000)
+    local = meta.get("playback_end_confirmed") and meta.get("recording_end_reason") == "local_playback_drained"
     if (meta.get("match_status") != "matched" or not meta.get("question_playback_completed")
-            or not meta.get("playback_end_confirmed") or meta.get("recording_end_reason") != "local_playback_drained"
+            or not (local or followup)
             or len(links) != 1 or owner.get("reply_reassigned") or owner.get("reply_source_turns")
             or owner.get("status") == "uncertain" or (meta.get("asr_ownership") or {}).get("inferred")):
         return ""
     link = links[0]
+    epoch = meta.get("local_output_epoch")
+    if followup:
+        state = meta.get("followup_device_state") or {}
+        epoch = link.get("output_epoch")
+        if (not link.get("response_hash") or state.get("responseHash") != link["response_hash"]
+                or state.get("epoch") != str(epoch)):
+            return ""
     outputs = [e for e in events if e.get("event") == "TTS_FIRST_OUTPUT"
                and e.get("record_seq") == link.get("record_seq") and e.get("request_turn") == meta.get("asr_turn")
-               and e.get("session_id") == link.get("session_id") and e.get("output_epoch") == meta.get("local_output_epoch")]
+               and e.get("session_id") == link.get("session_id") and e.get("output_epoch") == epoch]
     if len(outputs) != 1 or link.get("source_turn") != meta.get("turn"):
         return ""
     output = outputs[0]

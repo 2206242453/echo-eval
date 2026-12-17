@@ -2220,7 +2220,7 @@ def capture_multi(args, case, index, directory, seen, monitor, before_wake, on_c
             rounds[-1]["followup_decision_seconds"] = round(time.monotonic() - since, 3)
             rounds[-1]["followup_basis"] = basis
             if last_device_state:
-                rounds[-1]["followup_device_state"] = dict(last_device_state)
+                rounds[-1].setdefault("followup_device_state", dict(last_device_state))
             print(f"第 {row.turn} 轮追问前状态：{status} {basis}", flush=True)
             if status != "可追问":
                 previous_failure = (f"未在本轮等待预算内确认可追问：{basis}"
@@ -2236,6 +2236,10 @@ def capture_multi(args, case, index, directory, seen, monitor, before_wake, on_c
                               monitor_events=lambda: monitor.items[turn_mark:])
         if result["outcome"] == "boundary_unconfirmed" and not j:
             return result
+        # Save the playback evidence at the decision, including the last turn
+        # which has no subsequent handoff and closes the device session.
+        if result.get("recording_end_reason") == "follow_up_ready" and last_device_state:
+            result["followup_device_state"] = dict(last_device_state)
         if state_logs is not None and result.get("question_playback_started"):
             result["followup_log_stats"] = state_logs.stats
         rounds.append(result)

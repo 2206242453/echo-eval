@@ -43,6 +43,10 @@ def note_for(record):
         notes.append("回复依据 " + record["reply_basis"])
     if timing.get("clock_offset_ms"):
         notes.append(f'设备时钟已校准（估算偏移 {timing["clock_offset_ms"]:+d} ms）')
+    if timing.get("question_suffix_ms"):
+        notes.append(f'首音搜索排除问句标注后余音 {timing["question_suffix_ms"]} ms，计时起点不变')
+    if timing.get("local_drain_quiet_ms"):
+        notes.append(f'本轮播放器已排空，录音尾部静音 {timing["local_drain_quiet_ms"]} ms，推定本地播完')
     if timing.get("audio_source"):
         notes.append("首音依据 " + timing["audio_source"])
     if mos.get("end_basis"):

@@ -69,7 +69,8 @@ def decide(meta, asr, timing):
     if meta.get("match_status") != "matched" or not meta.get("tts_first_output"):
         return "待确认", "未关联本轮播报"
     if meta.get("outcome") != "reply_output_logged" or not (
-            meta.get("playback_end_confirmed") or (meta.get("followup_device_state") or {}).get("playback_confirmed")):
+            meta.get("playback_end_confirmed") or (meta.get("followup_device_state") or {}).get("playback_confirmed")
+            or timing.get("local_drain_quiet_ms", 0) >= 2000):
         return "待确认", "播完未确认"
     if timing.get("first_audio_ms") is None or timing["first_audio_ms"] < 0:
         return "待确认", "缺少可听回复证据"

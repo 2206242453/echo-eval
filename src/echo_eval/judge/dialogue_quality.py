@@ -469,6 +469,11 @@ def score_batch(batch, out, config, audio_profile, text_profile, follow=False, r
                     r["played"] = bool(meta.get("question_playback_completed"))
                     r["reply_basis"] = reply_basis
                     r["timing"] = turn_timing(d, meta, events)
+                    if not reply and r["timing"].get("local_drain_quiet_ms"):
+                        reply = drained_caption(meta, extended, r["timing"])
+                        if reply:
+                            r.update(reply=reply, reply_basis="推定·播放器排空、录音尾静音与末次非终稿字幕")
+                            audio_caption = ""
                     if with_qa:
                         dialogue_qa.annotate(r,meta,events)
                     r["interrupted_caption"] = interrupted_caption(meta,all_captions)

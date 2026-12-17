@@ -225,3 +225,20 @@ def test_partial_caption_with_clear_audio_scores_only_mos(tmp_path,monkeypatch):
     (d/"timeline.json").write_text(json.dumps([dict(bot,text="另一条字幕"),o]),encoding="utf8")
     replay=quality.score_batch(tmp_path,out,None,"","",report_only=True)
     assert replay["coverage"]["mos"]["scored"]==0
+
+
+def test_qwen_suffix_does_not_move_the_latency_origin_or_hide_a_possible_overlap():
+    from echo_eval.judge.dialogue_timing import _reply_search_start, _supported_onset
+    result = dict(mark_source="Qwen 强制对齐")
+    ref = [200]*130
+    start = _reply_search_start(result, ref, 500, 1500, .8, 2400)
+    assert start == 1800 and result["question_suffix_ms"] == 300
+    mic = [10]*150+[300]*30+[10]*300
+    peaks = [4380, 4450, 5340]
+    assert _supported_onset(mic, 1500, peaks, 2400) is None
+    assert _supported_onset(mic, 1500, peaks, 2400, search_start=start) - 1500 == 2880
+    mic[190:220] = [300]*30
+    assert _supported_onset(mic, 1500, peaks, 2400, search_start=start) is None
+    for audio, score, hint in ((ref,.6,2400), (ref,.8,None), (ref,.8,400),
+                               (ref+[200]*30,.8,2400), ([0]*130,.8,2400)):
+        assert _reply_search_start(result, audio, 500, 1500, score, hint) == 1500

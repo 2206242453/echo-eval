@@ -165,13 +165,29 @@ def _local_reply_allowed(meta):
             and all(o.get("source_turn") == meta.get("turn") for o in owner.get("outputs", [])))
 
 
-def _first_reply_onset(path, mic, tail, *, candidates=None):
+def _reply_search_start(result, ref, lag, tail, confidence, output_delta_ms):
+    """Ignore a short, audible reference suffix only when playback starts safely later."""
+    end = lag + 10*len(ref)
+    if (result.get("mark_source") != "Qwen 强制对齐" or confidence < .65
+            or not 0 < end-tail <= 350 or not numeric(output_delta_ms)
+            or output_delta_ms < end-tail+250):
+        return tail
+    suffix = ref[max(0, (tail-lag)//10):]
+    gate = max(18., quantile(ref, .95)*.025)
+    if sum(v >= gate for v in suffix) < 3:
+        return tail
+    result["question_suffix_ms"] = end-tail
+    return end
+
+
+def _first_reply_onset(path, mic, tail, *, candidates=None, search_start=None):
     """Search from the recorded tail, never from a projected device timestamp."""
-    onset = clear_speech_start(path, mic, tail, candidates=candidates)
-    if onset is None or not 180 <= onset - tail <= 20000:
+    start = tail if search_start is None else search_start
+    onset = clear_speech_start(path, mic, start, candidates=candidates)
+    if onset is None or onset <= start or not 180 <= onset - tail <= 20000:
         return None
     gate = max(18., quantile(mic, .15)*4)
-    gap = mic[tail//10:onset//10]
+    gap = mic[(tail if search_start is None else search_start)//10:onset//10]
     # Reject overlap and earlier sustained sounds instead of picking a later phrase.
     if max(gap[-12:]) >= gate or any(
             sum(x >= gate for x in gap[i:i+10]) >= 6 for i in range(len(gap))):
@@ -179,7 +195,7 @@ def _first_reply_onset(path, mic, tail, *, candidates=None):
     return onset
 
 
-def _supported_onset(mic, tail, candidates, output_delta_ms):
+def _supported_onset(mic, tail, candidates, output_delta_ms, *, search_start=None):
     """Corroborate a gradual speech attack without substituting a log time."""
     if len(candidates) != 3 or not numeric(output_delta_ms):
         return None
@@ -195,7 +211,7 @@ def _supported_onset(mic, tail, candidates, output_delta_ms):
     # or earlier environmental sound must not be promoted to first response.
     if not 180 <= delta <= 20000 or not -250 <= delta-output_delta_ms <= 1500:
         return None
-    gap = mic[tail//10:onset//10]
+    gap = mic[(tail if search_start is None else search_start)//10:onset//10]
     gate = max(18., quantile(mic, .15)*4)
     if (sum(x >= gate for x in gap[-12:]) > 2
             or any(sum(x >= gate for x in gap[i:i+10]) >= 6 for i in range(len(gap)))):
@@ -294,7 +310,8 @@ def measure_owned_audio(directory, meta):
     if not _local_reply_allowed(meta):
         return result
     try:
-        onset = _first_reply_onset(media/"microphone.wav", mic, tail)
+        start = _reply_search_start(result, ref, lag, tail, confidence, result.get("first_output_from_tail_ms"))
+        onset = _first_reply_onset(media/"microphone.wav", mic, tail, search_start=start)
         if onset is not None:
             result.update(first_audio_ms=onset-tail, reply_onset_ms=onset)
     except (EOFError, ValueError, OSError, wave.Error):
@@ -370,6 +387,34 @@ def _linked_timing(directory, meta, events):
     return result
 
 
+def _followup_drain(meta, events, quiet_ms):
+    """Corroborate the local end of playback independently of permission to ask again."""
+    from echo_eval.judge.dialogue_links import verified_response
+    state = meta.get("followup_device_state") or {}
+    if (meta.get("recording_end_reason") != "follow_up_ready" or quiet_ms < 2000
+            or not state.get("playback_estimated") or state.get("playback") != "IDLE"
+            or not numeric(state.get("reply_quiet_seconds")) or state["reply_quiet_seconds"] < 5
+            or state.get("cloudBotVoice") != "false"):
+        return False
+    def count(key):
+        value = state.get(key)
+        return int(value) if isinstance(value, str) and value.isdecimal() else 0
+    if count("playedFrames") <= 0 or not count("observedMedia") >= count("acceptedMedia") > 0:
+        return False
+    window = events[meta.get("question_event_index") or 0:]
+    rows = verified_response(meta, window)
+    if not rows:
+        return False
+    link = meta["attribution"]["outputs"][-1]
+    if (state.get("epoch") != str(link["output_epoch"]) or state.get("responseHash") != link["response_hash"]
+            or state.get("generation") != str(rows[-1]["generation"])
+            or not numeric(state.get("device_ms")) or state["device_ms"] < link["output_ms"]):
+        return False
+    return not any(e.get("event") in ("INTERRUPT_REQUESTED", "INTERRUPT_STOPPED", "ASR_FINAL")
+                   and (type(e.get("record_seq")) is not int or e["record_seq"] > rows[0]["record_seq"])
+                   for e in window)
+
+
 def independent_audio(directory, meta, events, result):
     """Use logs to reject conflicting ownership, not to place the acoustic onset."""
     from echo_eval.judge.dialogue_independent import window
@@ -398,7 +443,6 @@ def independent_audio(directory, meta, events, result):
     tail = reference_tail(mic,ref,first,last,lag,projected,result)
     result.update(question_tail_ms=tail, alignment=confidence)
     candidates = []
-    onset = _first_reply_onset(media/"microphone.wav", mic, tail, candidates=candidates)
     def token(e):
         return e.get("session_id"), e.get("record_seq"), e.get("output_epoch")
     owned = {token(o) for o in review.get("outputs", [])}
@@ -406,9 +450,11 @@ def independent_audio(directory, meta, events, result):
               and outputs and token(outputs[0]) in owned and confidence >= .65
               and all(s and seq is not None for s,seq,_ in owned))
     source = "推定·录音独立定位"
+    hint = (meta.get("voice_metrics") or {}).get("first_output_from_tail_ms") if linked else None
+    start = _reply_search_start(result, ref, lag, tail, confidence, hint)
+    onset = _first_reply_onset(media/"microphone.wav", mic, tail, candidates=candidates, search_start=start)
     if onset is None and linked:
-        hint = (meta.get("voice_metrics") or {}).get("first_output_from_tail_ms")
-        onset = _supported_onset(mic, tail, candidates, hint)
+        onset = _supported_onset(mic, tail, candidates, hint, search_start=start)
         if onset is not None:
             source = "推定·本轮首播佐证录音起音"
             result["onset_candidates_ms"] = candidates
@@ -433,6 +479,9 @@ def independent_audio(directory, meta, events, result):
                     and all(numeric(x) for x in bounds+stamps) and 0 <= bounds[1]-bounds[0] <= 1000
                     and end >= max(stamps)-bounds[1]-100):
                 result["linked_clip_end_ms"] = end
+                quiet_ms = (len(mic)-active[-1]-1)*10
+                if _followup_drain(meta, events, quiet_ms):
+                    result["local_drain_quiet_ms"] = quiet_ms
 
 
 def device_intervals(meta, events):
