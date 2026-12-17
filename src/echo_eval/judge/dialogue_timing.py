@@ -167,12 +167,19 @@ def _local_reply_allowed(meta):
 
 def _reply_search_start(result, ref, lag, tail, confidence, output_delta_ms):
     """Ignore a short, audible reference suffix only when playback starts safely later."""
-    end = lag + 10*len(ref)
-    if (result.get("mark_source") != "Qwen 强制对齐" or confidence < .65
-            or not 0 < end-tail <= 350 or not numeric(output_delta_ms)
+    if result.get("mark_source") != "Qwen 强制对齐" or confidence < .65:
+        return tail
+    # Bound the exclusion by the last sustained source sound, not file
+    # duration. Appending silence must neither hide speech nor change eligibility.
+    try:
+        _, last = speech_bounds(ref)
+    except ValueError:
+        return tail
+    end = lag + 10*last
+    if (not 0 < end-tail <= 350 or not numeric(output_delta_ms)
             or output_delta_ms < end-tail+250):
         return tail
-    suffix = ref[max(0, (tail-lag)//10):]
+    suffix = ref[max(0, (tail-lag)//10):last]
     gate = max(18., quantile(ref, .95)*.025)
     if sum(v >= gate for v in suffix) < 3:
         return tail

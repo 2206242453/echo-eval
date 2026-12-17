@@ -233,6 +233,8 @@ def test_qwen_suffix_does_not_move_the_latency_origin_or_hide_a_possible_overlap
     ref = [200]*130
     start = _reply_search_start(result, ref, 500, 1500, .8, 2400)
     assert start == 1800 and result["question_suffix_ms"] == 300
+    assert _reply_search_start(result, ref+[0]*20, 500, 1500, .8, 2400) == start
+    assert _reply_search_start(result, ref+[0]*16+[600], 500, 1500, .8, 2400) == start
     mic = [10]*150+[300]*30+[10]*300
     peaks = [4380, 4450, 5340]
     assert _supported_onset(mic, 1500, peaks, 2400) is None
