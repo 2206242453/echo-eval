@@ -59,7 +59,7 @@ test("private live preview gates speech on frames, serializes utterances and rel
   assert.notEqual(live.token, key.token);
   const agentOptions = (token) => ({ headers: {
     "x-echo-agent": "a", "x-echo-live-id": live.id, "x-echo-live-token": token,
-    "x-echo-live-refresh": "1",
+    "x-echo-live-refresh": "1", "x-echo-live-pcm": "1",
   } });
   await assert.rejects(open(site, agentOptions(key.token)), /403/);
   const interrupted = await open(site, agentOptions(live.token));
@@ -73,8 +73,12 @@ test("private live preview gates speech on frames, serializes utterances and rel
   agent.send({type: "status", phase: "starting", message: "正在取流"});
   const connected = await browser.read();
   assert.equal(connected.canRefresh, true);
+  assert.equal(connected.canMic, true);
   assert.equal(connected.acknowledgeFrame, true);
   assert.equal((await browser.read()).message, "正在取流");
+  const mic = { type: "mic-start", utteranceId: "pcm" };
+  browser.send(mic);
+  assert.equal((await browser.read()).phase, "error"); // before video
   browser.send({type: "refresh", text: "ignore", wake: true});
   browser.send({type: "refresh"});
   assert.deepEqual(await agent.read(), {type: "refresh"});
@@ -107,6 +111,67 @@ test("private live preview gates speech on frames, serializes utterances and rel
   await writeFile(path.join(folder, "recording.wav"), wav);
   browser.send({ ...next, utteranceId: "third" });
   assert.equal((await agent.read()).wakeWav, wav.toString("base64"));
+  browser.send(mic);
+  assert.equal((await browser.read()).phase, "error"); // TTS still owns speaker
+  agent.send({type:"status", phase:"done", message:"", utteranceId:"third"});
+  assert.equal((await browser.read()).phase, "done");
+  browser.send(mic);
+  assert.deepEqual(await agent.read(), mic);
+  browser.ws.send(Buffer.alloc(640, 2)); // too early, not forwarded
+  browser.send({...speak, utteranceId:"busy"});
+  assert.equal((await browser.read()).phase, "error");
+  const status = {type:"status", phase:"mic-ready", message:"", utteranceId:mic.utteranceId};
+  agent.send(status);
+  assert.deepEqual(await browser.read(), status);
+  const sample = Buffer.alloc(640, 5);
+  browser.ws.send(sample);
+  agent.ws.send(frame);
+  assert.deepEqual(await agent.read(), sample);
+  assert.deepEqual(await browser.read(), frame);
+  browser.ws.send(sample.subarray(0, 48));
+  browser.send({...mic, type:"mic-stop"});
+  assert.deepEqual(await agent.read(), sample.subarray(0, 48));
+  assert.deepEqual(await agent.read(), {...mic, type:"mic-stop"});
+  browser.ws.send(sample); // after stop, not forwarded
+  agent.send({...status, phase:"done"});
+  assert.equal((await browser.read()).phase, "done");
+
+  const helperUrl = address + "/ws/live-mic";
+  browser.send({type:"mic-pair"});
+  const {code} = await browser.read();
+  assert.match(code, /^[A-F0-9]{12}$/);
+  await assert.rejects(open(helperUrl, {origin:"http://wrong.invalid"}), /403/);
+  const invalid = await open(helperUrl, {origin:"null"});
+  invalid.send({type:"pair", code:"invalid"});
+  assert.equal((await invalid.read()).phase,"error");
+  const helper = await open(helperUrl, {origin:"null"});
+  helper.send({type:"pair", code});
+  assert.deepEqual(await helper.read(), {type:"paired", agentId:"a"});
+  assert.equal((await browser.read()).paired, true);
+  await assert.rejects(open(helperUrl, {origin:"null"}), /403/); // consumed
+  const remote = {...mic, utteranceId:"remote"};
+  helper.send(remote);
+  assert.deepEqual(await agent.read(), remote);
+  assert.equal((await browser.read()).utteranceId,remote.utteranceId);
+  agent.send({...status, utteranceId:remote.utteranceId});
+  assert.equal((await browser.read()).phase, "mic-ready");
+  assert.equal((await helper.read()).phase, "mic-ready");
+  browser.ws.send(Buffer.alloc(640, 9)); // wrong source
+  agent.ws.send(frame);
+  assert.deepEqual(await browser.read(), frame);
+  helper.ws.send(sample);
+  assert.deepEqual(await agent.read(), sample);
+  helper.ws.send(Buffer.alloc(7)); // malformed data cancels only this utterance
+  assert.deepEqual(await agent.read(), {...remote, type:"mic-cancel"});
+  agent.send({...status, phase:"done", utteranceId:remote.utteranceId});
+  assert.equal((await helper.read()).phase, "error");
+  assert.equal((await browser.read()).phase, "error");
+  helper.send({...remote, utteranceId:"aborted"});
+  assert.equal((await agent.read()).utteranceId, "aborted");
+  assert.equal((await browser.read()).utteranceId, "aborted");
+  helper.ws.close();
+  assert.deepEqual(await agent.read(), {type:"mic-cancel", utteranceId:"aborted"});
+  assert.equal((await browser.read()).paired, false);
   gateway.offline("a", "stale");
   assert.equal(call("busy"), true);
   browser.ws.close();

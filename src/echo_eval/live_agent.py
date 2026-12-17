@@ -17,6 +17,7 @@ from websockets.exceptions import ConnectionClosed, InvalidStatus, WebSocketExce
 from websockets.sync.client import ClientConnection, connect
 
 from echo_eval.config import AppConfig, load_config
+from echo_eval.live_audio import PcmError, PcmStream, pcm_supported
 from echo_eval.live_capture import LiveCaptureError, snapshot_jpeg, stream_frames
 from echo_eval.stimulus.audio import AudioPlayError, play_audio_file
 from echo_eval.stimulus.tts import DEFAULT_EDGE_VOICE, TtsError, synthesize
@@ -114,6 +115,8 @@ class _Session:
         self.condition = threading.Condition()
         self.frame: bytes | None = None
         self.speaker: threading.Thread | None = None
+        self.pcm: PcmStream | None = None
+        self.playing: tuple[PcmStream, str] | None = None
         self.refresh: threading.Thread | None = None
         self.next_refresh = 0.0
         self.seen: set[str] = set()
@@ -141,8 +144,13 @@ class _Session:
         try:
             while not self.stop.is_set():
                 with self.condition:
-                    self.condition.wait_for(lambda: self.frame is not None or self.stop.is_set(), timeout=0.2)
+                    self.condition.wait_for(
+                        lambda: self.frame is not None or self.playing is not None or self.stop.is_set(), timeout=0.2,
+                    )
                     frame, self.frame = self.frame, None
+                    playing, self.playing = self.playing, None
+                if playing and playing[0] is self.pcm:
+                    self.status("playing", playing[1], playing[0].uid)
                 if frame is None or self.stop.is_set():
                     continue
                 self.socket.send(frame)
@@ -197,21 +205,40 @@ class _Session:
         self.refresh = threading.Thread(target=self._snapshot, name="echo-live-refresh", daemon=True)
         self.refresh.start()
 
-    def _run_speech(self, request: dict) -> None:
+    def _run_speech(self, request: dict, pcm: PcmStream | None) -> None:
         uid = request["utteranceId"]
+        phase = "done"
+
+        def status(stage: str, message: str) -> None:
+            if pcm and stage == "playing":
+                # Never block the audio pump behind an in-flight JPEG send.
+                with self.condition:
+                    self.playing = (pcm, message)
+                    self.condition.notify()
+                return
+            self.status(stage, message, uid)
+
         try:
-            _speak(self.cfg, request, self.stop, lambda phase, msg: self.status(phase, msg, uid))
+            if pcm:
+                message = pcm.play(self.stop, status)
+            else:
+                _speak(self.cfg, request, self.stop, status)
+                message = "指令语音已播放完毕。"
         except Exception as exc:
+            phase = "error"
             self.log(f"实时体验播报失败（{type(exc).__name__}）。")
-            if isinstance(exc, AudioPlayError):
+            if pcm:
+                message = str(exc) if isinstance(exc, PcmError) else "现场实时语音播放失败，请检查笔记本的默认播放设备。"
+            elif isinstance(exc, AudioPlayError):
                 message = "现场播放失败，请检查笔记本扬声器和 ffplay。"
             elif isinstance(exc, TtsError):
                 message = "现场合成失败，请检查网络和音色，或在 Windows 上选择系统语音。"
             else:
                 message = "播报失败，请检查语料、音色及唤醒录音。"
-            self.status("error", message, uid)
-        else:
-            self.status("done", "指令语音已播放完毕。", uid)
+        # Release the speaker before notifying the client that it can send again.
+        self.pcm = None
+        self.speaker = None
+        status(phase, message)
 
     def _accept(self, request: dict) -> None:
         uid = request.get("utteranceId")
@@ -220,10 +247,13 @@ class _Session:
         self.seen.add(uid)
         if not self.ready.is_set():
             self.status("error", "画面尚未就绪，请稍后发送。", uid)
-        elif self.speaker and self.speaker.is_alive():
+        elif self.speaker:
             self.status("error", "上一条指令仍在播报，请稍后发送。", uid)
+        elif request.get("type") == "mic-start" and not pcm_supported():
+            self.status("error", "实时语音外放需要支持 Windows 音频输出的现场 Agent。", uid)
         else:
-            self.speaker = threading.Thread(target=self._run_speech, args=(request,), daemon=True)
+            self.pcm = PcmStream(uid) if request.get("type") == "mic-start" else None
+            self.speaker = threading.Thread(target=self._run_speech, args=(request, self.pcm), daemon=True)
             self.speaker.start()
 
     def run(self) -> None:
@@ -238,13 +268,21 @@ class _Session:
                     raw = self.socket.recv(timeout=0.2)
                 except TimeoutError:
                     continue
-                if self.stop.is_set() or not isinstance(raw, str):
+                if self.stop.is_set():
                     break
+                if isinstance(raw, bytes):
+                    if (pcm := self.pcm) is not None:
+                        pcm.feed(raw)
+                    del raw, pcm
+                    continue
                 request = json.loads(raw)
                 if not isinstance(request, dict) or request.get("type") == "stop":
                     break
-                if request.get("type") == "speak":
+                if request.get("type") in ("speak", "mic-start"):
                     self._accept(request)
+                elif request.get("type") in ("mic-stop", "mic-cancel"):
+                    if (pcm := self.pcm) and pcm.uid == request.get("utteranceId"):
+                        pcm.finish(cancel=request["type"] == "mic-cancel")
                 elif request.get("type") == "refresh":
                     self._request_refresh()
                 del raw, request
@@ -252,8 +290,10 @@ class _Session:
             self.stop.set()
             with self.condition:
                 self.condition.notify()
-            if self.speaker:
-                self.speaker.join(timeout=0.8)
+            if (pcm := self.pcm) is not None:
+                pcm.finish(cancel=True)
+            if (speaker := self.speaker) is not None:
+                speaker.join(timeout=0.8)
             if self.refresh:
                 self.refresh.join(timeout=0.8)
             capture.join(timeout=2)
@@ -282,6 +322,8 @@ def run_live_session(origin: str, agent_id: str, session: dict, config: Path,
             "x-echo-agent": agent_id, "x-echo-live-id": session["id"], "x-echo-live-token": session["token"],
             "x-echo-live-refresh": "1",
         }
+        if pcm_supported():
+            headers["x-echo-live-pcm"] = "1"
         deadline = time.monotonic() + _HANDSHAKE_BUDGET
         accepted = False
         for attempt in range(1, _HANDSHAKE_ATTEMPTS + 1):

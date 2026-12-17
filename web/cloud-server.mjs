@@ -26,7 +26,7 @@ const app = next({ dev: false, hostname, port });
 await app.prepare();
 const handle = app.getRequestHandler();
 const server = createServer((request, response) => {
-  if (["/ws/agent", "/ws/live-view", "/ws/live-agent"].includes(request.url)) {
+  if (["/ws/agent", "/ws/live-view", "/ws/live-agent", "/ws/live-mic"].includes(request.url)) {
     response.writeHead(426, { Upgrade: "websocket" }).end("WebSocket upgrade required");
     return;
   }

@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import {
   ArrowUpLeft, AudioLines, CircleAlert, Clock3, Expand, ListOrdered, LoaderCircle,
-  MonitorPlay, Radio, RefreshCw, Send, Shrink, Square, Tablet, Trash2, Volume2,
+  Mic, MonitorPlay, Radio, RefreshCw, Send, Shrink, Square, Tablet, Trash2, Volume2,
 } from "lucide-react";
 import { CloudDeviceSelect, selectedCloudDevice, useCloudDevices } from "@/components/cloud-device-select";
 import { PageHeading } from "@/components/page-heading";
@@ -16,6 +16,7 @@ import { formatBeijingTime } from "@/lib/beijing-time";
 import type { CloudAgentDevice } from "@/lib/cloud-agent-config";
 import { cn } from "@/lib/utils";
 import { LiveView } from "./live-view";
+import { LiveMicPanel } from "./live-mic-panel";
 
 type Voice = { id: string; label: string };
 type Entry = {
@@ -25,6 +26,7 @@ type Entry = {
   kind: "error" | "done" | "sent" | "info";
 };
 const defaultVoice = { id: "zh-CN-XiaoxiaoNeural", label: "晓晓（女·温暖）" };
+const micOff = { phase: "idle" as TalkPhase, seconds: 0, level: 0 };
 
 function elapsedTime(seconds: number) {
   return [Math.floor(seconds / 3600), Math.floor(seconds / 60) % 60, seconds % 60]
@@ -68,6 +70,11 @@ export function LiveExperience() {
   const [current, setCurrent] = useState<CloudAgentDevice | null>(null);
   const [ready, setReady] = useState(false);
   const [canRefresh, setCanRefresh] = useState(false);
+  const [canMic, setCanMic] = useState(false);
+  const [micMode, setMicMode] = useState(false);
+  const [input, setInput] = useState(micOff);
+  const [pairing, setPairing] = useState({ paired: false, code: "" });
+  const talk = useRef<EchoLiveTalk | null>(null);
   const [connectionStep, setConnectionStep] = useState("");
   const [idleSeconds, setIdleSeconds] = useState(0);
   const [metrics, setMetrics] = useState({ elapsed: 0, fps: 0 });
@@ -90,24 +97,32 @@ export function LiveExperience() {
   const selected = current ?? selectedCloudDevice(supported, pickedId);
   const help = current ? "" : availability(devices, selected, loadError);
   const connecting = current && !ready;
-  const canSend = ready && !stage && !!text.trim() && text.length <= 200;
+  const busy = !!stage || input.phase !== "idle";
+  const canSend = ready && !micMode && !busy && !!text.trim() && text.length <= 200;
   const indicator = ready ? "已连接" : connecting ? "连接中" : "未连接";
 
   useEffect(() => {
     function closeView() { view.current?.stop(); }
+    function onVisibility() {
+      if (document.hidden) talk.current?.cancel();
+    }
     function syncFullscreen() { setExpanded(document.fullscreenElement === monitor.current); }
     function escape(event: KeyboardEvent) {
       if (event.key === "Escape" && !document.fullscreenElement) setExpanded(false);
     }
     window.addEventListener("pagehide", closeView);
+    document.addEventListener("visibilitychange", onVisibility);
     document.addEventListener("fullscreenchange", syncFullscreen);
     document.addEventListener("keydown", escape);
     return () => {
       window.removeEventListener("pagehide", closeView);
+      document.removeEventListener("visibilitychange", onVisibility);
       document.removeEventListener("fullscreenchange", syncFullscreen);
       document.removeEventListener("keydown", escape);
       const active = view.current;
       view.current = null;
+      talk.current?.dispose();
+      talk.current = null;
       active?.stop();
     };
   }, []);
@@ -138,13 +153,24 @@ export function LiveExperience() {
         setReady(true);
         log("已收到首帧，可以发送语音。", "done");
       },
+      pairing(paired, code, speaking) {
+        setPairing({ paired, code });
+        if (speaking) {
+          setProblem("");
+          setStage("连接扬声器");
+        } else if (paired) log("本地麦克风工具已配对。", "done");
+      },
       status(event) {
         const { phase, message } = event;
         if (typeof event.canRefresh === "boolean") setCanRefresh(event.canRefresh);
+        if (typeof event.canMic === "boolean") setCanMic(event.canMic);
+        talk.current?.status(event);
         if ((phase === "starting" || phase === "info") && !event.utteranceId) setConnectionStep(message);
         if (phase === "done" || phase === "error") {
           setStage("");
-          setProblem(phase === "error" ? message || "本次语音未能播放，请重新发送。" : "");
+          if (phase === "error") setProblem(message || "本次语音未能播放，请重新发送。");
+        } else if (phase === "mic-ready") {
+          setStage("可以说话");
         } else if (phase === "synthesizing") setStage("合成语音");
         else if (phase === "waking") setStage("播放唤醒词");
         else if (phase === "waiting") setStage("等待聆听");
@@ -165,6 +191,11 @@ export function LiveExperience() {
         setCurrent(null);
         setReady(false);
         setCanRefresh(false);
+        setCanMic(false);
+        setPairing({ paired: false, code: "" });
+        talk.current?.dispose();
+        talk.current = null;
+        setInput(micOff);
         setConnectionStep("");
         setIdleSeconds(0);
         setMetrics({ elapsed: 0, fps: 0 });
@@ -190,12 +221,32 @@ export function LiveExperience() {
     editor.current?.focus({ preventScroll: true });
   }
 
+  function startMic() {
+    const session = view.current;
+    if (!session || busy || !ready || !canMic) return;
+    setProblem("");
+    talk.current?.dispose();
+    talk.current = new window.EchoLiveTalk({
+      send: value => session.sendMic(value),
+      onState: (phase, seconds, level) => setInput({ phase, seconds, level }),
+      onError: message => setProblem(message),
+    });
+    void talk.current.start();
+  }
+
+  function switchMode(mic: boolean) {
+    if (busy || mic === micMode) return;
+    if (!mic) view.current?.pairMic(false);
+    setMicMode(mic);
+    setProblem("");
+  }
+
   return (
     <div className="space-y-5">
       <PageHeading
         icon={MonitorPlay}
         title="实时体验"
-        description="查看 S50 画面，发送语料后由现场笔记本即时合成并外放。"
+        description="查看 S50 画面，通过现场笔记本外放合成语音或麦克风原声。"
         actions={
           <div className="flex w-full min-w-0 flex-wrap items-end gap-3 sm:flex-nowrap">
             <div className="min-w-0 flex-1 basis-52 sm:w-[min(38vw,22rem)] sm:flex-none">
@@ -285,56 +336,74 @@ export function LiveExperience() {
         <Card className="flex flex-col gap-5 p-4 xl:p-5">
           <div className="flex items-center justify-between gap-2">
             <h2 className="flex items-center gap-2 font-semibold"><AudioLines className="size-[18px] text-primary" aria-hidden />语音指令</h2>
-            <Badge variant={stage ? "running" : ready ? "pass" : "secondary"}>
-              <span role="status">{stage || (ready ? "可发送" : "等待连接")}</span>
+            <Badge variant={busy ? "running" : ready ? "pass" : "secondary"}>
+              <span role="status">{stage || (busy ? "准备中" : ready ? micMode ? "已连接" : "可发送" : "等待连接")}</span>
             </Badge>
           </div>
-          <div className="space-y-2">
-            <Label htmlFor="live-voice">播报音色</Label>
-            <select
-              id="live-voice" value={voice} disabled={!!stage} onChange={(e) => setVoice(e.target.value)}
-              className="h-10 w-full min-w-0 rounded-md border border-input bg-card px-3 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring/30 disabled:opacity-60"
-            >
-              <optgroup label="Edge TTS">
-                {voices.map((v) => <option key={v.id} value={v.id}>{v.label}</option>)}
-              </optgroup>
-              <option value="sapi">Windows 系统音色（SAPI）</option>
-            </select>
+          <div role="group" aria-label="语音输入模式" className="grid grid-cols-2 gap-1 rounded-lg bg-muted p-1">
+            {[false, true].map(mic => (
+              <button key={String(mic)} type="button" aria-pressed={micMode === mic} disabled={busy}
+                onClick={() => switchMode(mic)}
+                className={cn("flex items-center justify-center gap-1.5 rounded-md px-1 py-2 text-sm font-medium disabled:cursor-default",
+                  mic === micMode ? "bg-card text-primary shadow-sm" : "text-muted-foreground enabled:hover:text-foreground")}>
+                {mic ? <Mic aria-hidden className="size-4" /> : <Volume2 aria-hidden className="size-4" />}
+                {mic ? "实时语音" : "文本合成"}
+              </button>
+            ))}
           </div>
-          <label className="flex cursor-pointer items-start justify-between gap-3 rounded-lg border bg-muted/30 px-3.5 py-3 text-sm">
-            <span className="space-y-1">
-              <span className="block font-medium">自动唤醒</span>
-              <span className="block text-xs leading-relaxed text-muted-foreground">{wake ? "唤醒词播完 2 秒后播放指令" : "仅播放本次指令"}</span>
-            </span>
-            <input
-              type="checkbox" role="switch" aria-label="自动唤醒" checked={wake} disabled={!!stage}
-              onChange={(e) => setWake(e.target.checked)}
-              className="mt-0.5 h-5 w-9 shrink-0 cursor-pointer appearance-none rounded-full bg-slate-400 p-0.5 transition-colors before:block before:size-4 before:rounded-full before:bg-white before:shadow-sm before:transition-transform before:content-[''] checked:bg-primary checked:before:translate-x-4 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:cursor-default disabled:opacity-60"
-            />
-          </label>
-          <div className="flex flex-1 flex-col gap-2">
-            <div className="flex items-baseline justify-between">
-              <Label htmlFor="live-text">文本语料</Label>
-              <span className="text-xs tabular-nums text-muted-foreground">{text.length} / 200</span>
-            </div>
-            <textarea
-              ref={editor} id="live-text" rows={4} maxLength={200} value={text}
-              placeholder="例如，帮我打开爱奇艺" aria-describedby="live-input-help"
-              className="min-h-24 w-full flex-1 resize-none rounded-lg border border-input bg-card p-3 text-sm leading-relaxed outline-none transition-shadow placeholder:text-muted-foreground/70 focus-visible:border-primary/60 focus-visible:ring-2 focus-visible:ring-ring/20"
-              onChange={(e) => setText(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing && e.nativeEvent.keyCode !== 229) {
-                  e.preventDefault();
-                  if (!e.repeat) speak();
-                }
-              }}
-            />
-            <p className="text-xs text-muted-foreground" id="live-input-help">Enter 发送，Shift + Enter 换行</p>
-          </div>
-          <Button type="button" size="lg" className="w-full" disabled={!canSend} onClick={speak}>
-            {stage ? <LoaderCircle aria-hidden className="size-4 motion-safe:animate-spin" /> : <Send aria-hidden className="size-4" />}
-            {stage || "发送语音"}
-          </Button>
+          {micMode ? (
+            <LiveMicPanel {...input} {...pairing} ready={ready} busy={busy} canMic={canMic}
+              start={startMic} stop={() => void talk.current?.stop()} pair={active => view.current?.pairMic(active)} />
+          ) : (
+            <>
+              <div className="space-y-2">
+                <Label htmlFor="live-voice">播报音色</Label>
+                <select
+                  id="live-voice" value={voice} disabled={!!stage} onChange={(e) => setVoice(e.target.value)}
+                  className="h-10 w-full min-w-0 rounded-md border border-input bg-card px-3 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring/30 disabled:opacity-60"
+                >
+                  <optgroup label="Edge TTS">
+                    {voices.map((v) => <option key={v.id} value={v.id}>{v.label}</option>)}
+                  </optgroup>
+                  <option value="sapi">Windows 系统音色（SAPI）</option>
+                </select>
+              </div>
+              <label className="flex cursor-pointer items-start justify-between gap-3 rounded-lg border bg-muted/30 px-3.5 py-3 text-sm">
+                <span className="space-y-1">
+                  <span className="block font-medium">自动唤醒</span>
+                  <span className="block text-xs leading-relaxed text-muted-foreground">{wake ? "唤醒词播完 2 秒后播放指令" : "仅播放本次指令"}</span>
+                </span>
+                <input
+                  type="checkbox" role="switch" aria-label="自动唤醒" checked={wake} disabled={!!stage}
+                  onChange={(e) => setWake(e.target.checked)}
+                  className="mt-0.5 h-5 w-9 shrink-0 cursor-pointer appearance-none rounded-full bg-slate-400 p-0.5 transition-colors before:block before:size-4 before:rounded-full before:bg-white before:shadow-sm before:transition-transform before:content-[''] checked:bg-primary checked:before:translate-x-4 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:cursor-default disabled:opacity-60"
+                />
+              </label>
+              <div className="flex flex-1 flex-col gap-2">
+                <div className="flex items-baseline justify-between">
+                  <Label htmlFor="live-text">文本语料</Label>
+                  <span className="text-xs tabular-nums text-muted-foreground">{text.length} / 200</span>
+                </div>
+                <textarea
+                  ref={editor} id="live-text" rows={4} maxLength={200} value={text}
+                  placeholder="例如，帮我打开爱奇艺" aria-describedby="live-input-help"
+                  className="min-h-24 w-full flex-1 resize-none rounded-lg border border-input bg-card p-3 text-sm leading-relaxed outline-none transition-shadow placeholder:text-muted-foreground/70 focus-visible:border-primary/60 focus-visible:ring-2 focus-visible:ring-ring/20"
+                  onChange={(e) => setText(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing && e.nativeEvent.keyCode !== 229) {
+                      e.preventDefault();
+                      if (!e.repeat) speak();
+                    }
+                  }}
+                />
+                <p className="text-xs text-muted-foreground" id="live-input-help">Enter 发送，Shift + Enter 换行</p>
+              </div>
+              <Button type="button" size="lg" className="w-full" disabled={!canSend} onClick={speak}>
+                {stage ? <LoaderCircle aria-hidden className="size-4 motion-safe:animate-spin" /> : <Send aria-hidden className="size-4" />}
+                {stage || "发送语音"}
+              </Button>
+            </>
+          )}
         </Card>
       </div>
 
@@ -360,7 +429,11 @@ export function LiveExperience() {
                   {entry.kind === "sent" && (
                     <button
                       className="flex shrink-0 items-center gap-1 rounded-sm text-xs leading-5 text-primary hover:underline focus-visible:ring-2 focus-visible:ring-ring"
-                      type="button" onClick={() => { setText(entry.message); editor.current?.focus(); }}
+                      type="button" disabled={micMode && busy} onClick={() => {
+                        switchMode(false);
+                        setText(entry.message);
+                        requestAnimationFrame(() => editor.current?.focus());
+                      }}
                     >
                       <ArrowUpLeft className="size-3.5" aria-hidden />填入
                     </button>

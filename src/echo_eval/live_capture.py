@@ -19,14 +19,18 @@ from echo_eval.capture.scrcpy_record import ScrcpyError, resolve_scrcpy_bin
 from echo_eval.config import AppConfig
 from echo_eval.device.adb import AdbClient, AdbError, _adb_env
 
-_LONG_EDGE = 960
+# The S50 (hi3781v730) produces valid but black H.264 at 960x600.
+# Capture at the verified 1024x640 and scale only the outgoing JPEG to 960.
+_SCRCPY_MAX_SIZE = 1024
+_PREVIEW_LONG_EDGE = 960
 _FPS = 5
 _MAX_JPEG = 512 * 1024
 _FIRST_FRAME_TIMEOUT = 8.0
 _SCREENRECORD_FIRST_FRAME_TIMEOUT = 3.0
 _SNAPSHOT_TIMEOUT = 5.0
 _SNAPSHOT_INTERVAL = 1.0
-_SCALE = f"scale={_LONG_EDGE}:{_LONG_EDGE}:force_original_aspect_ratio=decrease:force_divisible_by=2:flags=bilinear"
+_SCALE = (f"scale={_PREVIEW_LONG_EDGE}:{_PREVIEW_LONG_EDGE}:"
+          "force_original_aspect_ratio=decrease:force_divisible_by=2:flags=bilinear")
 _RECORD_SECONDS = 170
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
@@ -155,7 +159,7 @@ def _scrcpy(adb: list[str], path: str, stop: threading.Event) -> Iterator[tuple[
             "com.genymobile.scrcpy.Server", version, f"scid={scid}", "tunnel_forward=true",
             "audio=false", "control=false", "power_on=false", "cleanup=false",
             *stream_options, "send_dummy_byte=true", "send_frame_meta=true", "video_codec=h264",
-            f"max_size={_LONG_EDGE}", f"max_fps={_FPS}", "video_bit_rate=2000000",
+            f"max_size={_SCRCPY_MAX_SIZE}", f"max_fps={_FPS}", "video_bit_rate=2000000",
         ]
         try:
             proc = subprocess.Popen(
@@ -427,7 +431,7 @@ def stream_frames(
     if stop.is_set():
         return
     base, ffmpeg = _tools(cfg)
-    on_status("正在连接 S50 的 scrcpy 视频流")
+    on_status(f"正在连接 S50 的 scrcpy 视频流（采集长边 {_SCRCPY_MAX_SIZE}，预览长边 {_PREVIEW_LONG_EDGE}）")
     try:
         with _scrcpy(base, cfg.capture.scrcpy_path, stop) as (proc, channel):
             _decode(ffmpeg, proc, channel, stop, on_frame)

@@ -1,0 +1,218 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; connect-src {{ENDPOINT}}; script-src 'unsafe-inline' data:; worker-src blob:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+  <title>实时麦克风 · Echo Eval</title>
+  <style>
+    * { box-sizing: border-box }
+    [hidden] { display: none !important }
+    body {
+      margin: 0; min-height: 100vh; padding: clamp(16px, 10vh, 110px) 16px 32px;
+      background: #f1f4f9; color: #172139; font: 14px/1.6 "Segoe UI","Microsoft YaHei",sans-serif;
+    }
+    main { max-width: 480px; margin: auto }
+    header, .row { display: flex; align-items: center; justify-content: space-between; gap: 10px }
+    header { margin-bottom: 18px }
+    h1 { margin: 0; font-size: 24px; line-height: 1.3 }
+    .mark { width: 46px; height: 46px; padding: 10px; border-radius: 12px; background: #e1e9fd; color: #2851c8 }
+    small, p { color: #566681; font-size: 13px; overflow-wrap: anywhere }
+    p { margin: 6px 0 0 }
+    #badge { background: #e1e9fd; border-radius: 20px; padding: 3px 10px; font-size: 12px; color: #2349ad; white-space: nowrap }
+    #badge.online { background: #dcf7ee; color: #12644e }
+    #badge.speaking { background: #fee5e9; color: #a41f38 }
+    section { background: white; border: 1px solid #d8e0ee; padding: clamp(16px, 5vw, 24px); border-radius: 14px; box-shadow: 0 2px 5px #18335b08 }
+    label, strong { font-weight: 600 }
+    input, button { width: 100%; min-height: 46px; font: inherit; padding: 10px; border-radius: 8px }
+    input { margin-top: 16px; color: inherit; border: 1px solid #cbd6e7; text-align: center; text-transform: uppercase; font: 18px/1.4 Consolas, monospace; letter-spacing: .06em }
+    button { font-weight: 600; color: white; border: 0; cursor: pointer; background: #2a50c6 }
+    button:hover { background: #2043ad }
+    button:disabled { opacity: .55; cursor: default }
+    :focus-visible { outline: 3px solid #91acff; outline-offset: 2px }
+    #pair { margin-top: 12px }
+    #disconnect { width: auto; border: 0; background: none; color: #2a50c6; padding: 2px; min-height: 30px; flex-shrink: 0 }
+    #agent { overflow-wrap: anywhere }
+    #talk.stop { background: #b3233c }
+    #cancel { width: auto; white-space: nowrap; background: #edf1f8; color: #364261; padding-inline: 18px }
+    .levels { margin: 22px 0 8px; font-size: 13px; color: #566681; font-variant-numeric: tabular-nums }
+    .track { height: 10px; border-radius: 6px; overflow: hidden; background: #e9eef6; margin-bottom: 20px }
+    #level { height: 100%; background: #315edb; width: 0 }
+    #status:not(:empty) { margin-top: 14px; text-align: center }
+    #status.error { color: #a41f38 }
+    footer { margin: 14px 3px 0 }
+    #warning { color: #92460c }
+  </style>
+</head>
+<body>
+<main>
+  <header>
+    <div class="row">
+      <svg class="mark" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+        <rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10v1a7 7 0 0 0 14 0v-1m-7 8v4"/>
+      </svg>
+      <div><small>Echo Eval</small><h1>实时麦克风</h1></div>
+    </div>
+    <span id="badge">待配对</span>
+  </header>
+  <section>
+    <form id="pairing" autocomplete="off">
+      <label for="code">一次性配对码</label>
+      <p>在「实时体验」中连接设备并获取配对码，2 分钟内完成配对。使用时请保持该页面打开。</p>
+      <input id="code" placeholder="XXXX-XXXX-XXXX" spellcheck="false" maxlength="32" required>
+      <button id="pair" disabled>连接设备</button>
+    </form>
+    <div id="controls" hidden>
+      <div class="row">
+        <strong>现场设备 · <span id="agent"></span></strong>
+        <button id="disconnect">断开配对</button>
+      </div>
+      <p>开始后，现场笔记本会实时播放你的声音。切回「实时体验」看画面时仍会收音，每次最长 2 分钟。</p>
+      <div class="row levels"><span>麦克风音量</span><span>剩余 <span id="remaining">02:00</span></span></div>
+      <div class="track"><div id="level"></div></div>
+      <div class="row">
+        <button id="talk">开始说话</button>
+        <button id="cancel" hidden>取消</button>
+      </div>
+    </div>
+    <p id="status" role="status"></p>
+  </section>
+  <footer>
+    <p>云端地址　<span id="origin"></span></p>
+    <p id="warning" hidden>当前语音和配对码均以明文传输。请核对云端地址，仅在可信网络下使用。</p>
+  </footer>
+</main>
+{{SCRIPTS}}
+<script>
+(() => {
+  "use strict";
+  const byId = (id) => document.getElementById(id);
+  const endpoint = new URL("{{ENDPOINT}}");
+  byId("origin").textContent = endpoint.origin;
+  byId("warning").hidden = endpoint.protocol === "wss:";
+  const code = byId("code");
+  const pair = byId("pair");
+  const badge = byId("badge");
+  const show = (message, error = false) => {
+    byId("status").classList.toggle("error", error);
+    byId("status").textContent = message;
+  };
+  if (location.protocol !== "file:" || window.top !== window.self) {
+    show("请保存此文件，并使用电脑上的 Chrome 或 Edge 单独打开。", true);
+    return;
+  }
+  if (!navigator.mediaDevices?.getUserMedia) {
+    show("当前浏览器无法使用麦克风，请使用 Chrome 或 Edge 打开此文件。", true);
+    return;
+  }
+  const talkButton = byId("talk");
+  const cancel = byId("cancel");
+  let socket, pairingTimer, talk, phase;
+  function update(next, seconds, level) {
+    const live = next === "live";
+    const left = Math.max(0, 120 - Math.floor(seconds));
+    byId("remaining").textContent = [Math.floor(left / 60), left % 60].map(n => String(n).padStart(2, "0")).join(":");
+    byId("level").style.width = (100 * Math.sqrt(level)) + "%";
+    if (next === phase) return;
+    phase = next;
+    badge.textContent = live ? "收音中" : "已连接";
+    badge.className = live ? "speaking" : "online";
+    talkButton.textContent = {
+      idle: "开始说话", permission: "等待麦克风授权…", connecting: "等待现场就绪…", live: "停止说话", stopping: "正在结束…"
+    }[phase];
+    talkButton.disabled = phase !== "idle" && !live;
+    talkButton.classList.toggle("stop", live);
+    cancel.hidden = phase === "idle" || phase === "stopping";
+    if (live) show("请说出唤醒词和指令。");
+    if (phase === "stopping") show("正在等待现场播放结束…");
+  }
+  talkButton.onclick = () => {
+    if (phase === "idle") {
+      show("");
+      talk?.start();
+    } else if (phase === "live") {
+      talk?.stop();
+    }
+  };
+  cancel.onclick = () => {
+    talk?.cancel();
+    show("已取消。");
+  };
+  pair.disabled = false;
+  function disconnect(message, error = true) {
+    const old = socket;
+    clearTimeout(pairingTimer);
+    talk?.dispose();
+    talk = phase = null;
+    socket = null;
+    old?.close();
+    badge.textContent = "待配对";
+    badge.className = "";
+    byId("controls").hidden = true;
+    byId("pairing").hidden = false;
+    byId("agent").textContent = code.value = "";
+    pair.disabled = code.disabled = false;
+    show(message, error);
+  }
+  byId("pairing").onsubmit = (event) => {
+    event.preventDefault();
+    if (socket) return;
+    const value = code.value.replace(/[\s-]/g, "").toUpperCase();
+    if (!/^[0-9A-F]{12}$/.test(value)) {
+      show("请输入 12 位配对码，仅含数字和字母 A 至 F。", true);
+      code.focus();
+      return;
+    }
+    pair.disabled = code.disabled = true;
+    badge.textContent = "配对中";
+    show("正在连接云端…");
+    try { socket = new WebSocket(endpoint.href); }
+    catch { disconnect("浏览器无法连接此云端地址，请检查网络或使用 HTTPS。"); return; }
+    const ws = socket;
+    pairingTimer = setTimeout(() => disconnect("连接超时，请重新获取配对码。"), 10000);
+    ws.onopen = () => {
+      if (socket === ws) ws.send(JSON.stringify({ type: "pair", code: value }));
+    };
+    ws.onclose = () => {
+      if (socket === ws) disconnect(talk ? "配对已断开，请重新获取配对码。" : "连接失败，请确认配对码已生成且未过期，并检查云端地址和网络。");
+    };
+    ws.onmessage = ({ data }) => {
+      if (socket !== ws) return;
+      let msg;
+      try { msg = JSON.parse(data); }
+      catch { disconnect("无法识别云端响应，请重新配对。"); return; }
+      if (!talk && msg?.type === "paired" && msg.agentId) {
+        clearTimeout(pairingTimer);
+        talk = new window.EchoLiveTalk({
+          send(value) {
+            const audio = value instanceof ArrayBuffer;
+            if (socket !== ws || ws.readyState !== WebSocket.OPEN || (audio && ws.bufferedAmount >= 12 * 640)) return false;
+            ws.send(audio ? value : JSON.stringify(value));
+            return true;
+          },
+          onState: update,
+          onError: (message) => show(message, true)
+        });
+        code.value = "";
+        byId("pairing").hidden = true;
+        byId("agent").textContent = msg.agentId;
+        byId("controls").hidden = false;
+        update("idle", 0, 0);
+        show("");
+      } else if (talk && msg?.type === "status" && msg.utteranceId) {
+        const active = phase !== "idle";
+        talk.status(msg);
+        if (active && msg.phase === "done" && phase === "idle" && !byId("status").classList.contains("error")) {
+          show(msg.message || "现场播放完成。");
+        }
+      } else if (msg?.type === "status" && msg.phase === "error" && !msg.utteranceId) {
+        disconnect(msg.message || "配对失败，请重新获取配对码。");
+      }
+    };
+  };
+  byId("disconnect").onclick = () => disconnect("已断开配对。", false);
+  window.addEventListener("pagehide", () => disconnect("请重新获取配对码。", false));
+})();
+</script>
+</body>
+</html>

@@ -64,8 +64,10 @@ def test_scrcpy_uses_matching_binary_private_forward_and_own_cleanup(tmp_path, m
     cmd = popen.call_args.args[0]
     assert cmd[:3] == base
     assert cmd[cmd.index("com.genymobile.scrcpy.Server") + 1] == version
-    assert {"audio=false", "control=false", "power_on=false", "max_fps=5", "max_size=960",
+    assert {"audio=false", "control=false", "power_on=false", "max_fps=5", "max_size=1024",
             "scid=00001248", "video_codec=h264", f"CLASSPATH={remote}"} <= set(cmd)
+    decoder = live._decoder_cmd("ffmpeg")
+    assert decoder[decoder.index("-vf") + 1].startswith("scale=960:960:")
     if version == "2.0":
         assert {"send_codec_meta=false", "send_device_meta=false"} <= set(cmd)
         assert "raw_stream=true" not in cmd

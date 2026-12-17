@@ -22,7 +22,7 @@ function fixture(t, grant = Promise.resolve(key)) {
     static OPEN = 1;
     readyState = FakeSocket.OPEN;
     constructor(url) { sockets.push(this); this.url = String(url); }
-    send(value) { sent.push(JSON.parse(value)); }
+    send(value) { sent.push(value instanceof ArrayBuffer ? value : JSON.parse(value)); }
     close() { this.readyState = 3; }
   }
   replace("WebSocket", FakeSocket);
@@ -94,6 +94,41 @@ test("only a decoded frame enables speech, and only the matching reply allows th
   assert.equal(f.socket.readyState, 3);
   assert.equal(f.requests.length, 2);
   assert.deepEqual(f.requests[1], { method: "DELETE", url: "/api/live", body: key });
+});
+
+test("live microphone waits for speaker, excludes TTS, guards backpressure and allows the next turn", async (t) => {
+  const f = fixture(t);
+  await f.view.start("s50-1");
+  f.socket.onopen();
+  const start = {type:"mic-start", utteranceId:"m1"};
+  f.frame();
+  await flush();
+  assert.equal(f.view.sendMic(start), false); // legacy Agent
+  f.socket.onmessage({data:JSON.stringify({
+    type:"status", phase:"starting", message:"ok", canMic:true, acknowledgeFrame:true,
+  })});
+  assert.equal(f.view.sendMic(start), true);
+  const pcm = new ArrayBuffer(640);
+  assert.equal(f.view.sendMic(pcm), false);
+  f.status("mic-ready", "old");
+  assert.equal(f.view.sendMic(pcm), false);
+  f.status("mic-ready", "m1");
+  assert.equal(f.view.speak("返回", "sapi", false), false);
+  assert.equal(f.view.sendMic(pcm), true);
+  assert.equal(f.sent.at(-1), pcm);
+  f.socket.bufferedAmount = 12 * 640;
+  assert.equal(f.view.sendMic(pcm), false);
+  assert.equal(f.view.sendMic({type:"mic-cancel",utteranceId:"m1"}), true);
+  assert.equal(f.view.sendMic(pcm), false);
+  f.status("done","m1");
+  assert.equal(f.view.pairMic(true), true);
+  assert.deepEqual(f.sent.at(-1), {type:"mic-pair"});
+  f.socket.onmessage({data:JSON.stringify({type:"mic-pair",paired:true,utteranceId:"paired-id"})});
+  f.status("mic-ready","paired-id");
+  assert.equal(f.view.speak("返回", "sapi", false), false);
+  f.status("done","paired-id");
+  assert.equal(f.view.pairMic(false), true);
+  assert.equal(f.view.speak("返回", "sapi", false), true);
 });
 
 test("slow rendering skips intermediate frames and disconnect discards any unfinished decode", async (t) => {

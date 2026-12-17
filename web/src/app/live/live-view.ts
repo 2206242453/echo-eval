@@ -1,16 +1,19 @@
 type ViewKey = { id: string; token: string };
+type PairEvent = { type: "mic-pair"; paired: boolean; code?: string; utteranceId?: string };
 type ViewEvent = {
   type: "status";
-  phase: "starting" | "ready" | "synthesizing" | "waking" | "waiting" | "playing" | "done" | "error" | "info";
+  phase: "starting" | "ready" | "synthesizing" | "waking" | "waiting" | "playing" | "done" | "error" | "info" | "mic-ready";
   message: string;
   utteranceId?: string;
   canRefresh?: boolean;
+  canMic?: boolean;
   acknowledgeFrame?: boolean;
 };
 
 type Handlers = {
   started: () => void;
   status: (event: ViewEvent) => void;
+  pairing?: (paired: boolean, code: string, speaking: boolean) => void;
   metrics: (elapsed: number, fps: number) => void;
   closed: (reason?: string) => void;
 };
@@ -58,6 +61,8 @@ export class LiveView {
   private startTimeout?: number;
   private statsTimer?: number;
   private canRefresh = false;
+  private canMic = false;
+  private mic?: "opening" | "streaming" | "stopping";
   private acknowledgeFrame = false;
   private nextRefreshAt = 0;
   private pendingId?: string;
@@ -127,15 +132,24 @@ export class LiveView {
   }
 
   private receiveStatus(raw: string) {
-    let event: ViewEvent;
+    let event: ViewEvent | PairEvent;
     try {
       event = JSON.parse(raw);
     } catch {
       return;
     }
+    if (event?.type === "mic-pair" && this.canMic) {
+      if (event.utteranceId && event.paired && !this.pendingId) {
+        this.pendingId = event.utteranceId;
+        this.mic = "opening";
+      }
+      this.handlers.pairing?.(event.paired, event.code || "", !!event.utteranceId);
+      return;
+    }
     if (event?.type !== "status" || typeof event.message !== "string") return;
     if (event.phase === "starting" && event.acknowledgeFrame === true) {
       this.canRefresh = event.canRefresh === true;
+      this.canMic = event.canMic === true;
       this.acknowledgeFrame = true;
       if (!this.playing) {
         window.clearTimeout(this.startTimeout);
@@ -150,9 +164,14 @@ export class LiveView {
       this.stop(event.message || "实时体验连接失败。");
       return;
     }
+    if (event.phase === "mic-ready") {
+      if (!event.utteranceId || this.mic !== "opening") return;
+      this.mic = "streaming";
+    }
     if (event.phase === "done" || event.phase === "error") {
       if (!event.utteranceId) return;
       this.pendingId = undefined;
+      this.mic = undefined;
     }
     this.handlers.status(event);
   }
@@ -227,6 +246,46 @@ export class LiveView {
       return true;
     } catch {
       this.stop("语料发送失败，请重新连接。");
+      return false;
+    }
+  }
+
+  pairMic(active: boolean) {
+    const socket = this.socket;
+    if (!this.canMic || !this.playing || this.closed || socket?.readyState !== WebSocket.OPEN) return false;
+    if (active && this.pendingId) return false;
+    try {
+      socket.send(JSON.stringify({ type: active ? "mic-pair" : "mic-unpair" }));
+      return true;
+    } catch {
+      this.stop("麦克风配对失败，请重新开始体验。");
+      return false;
+    }
+  }
+
+  sendMic(value: TalkCommand | ArrayBuffer) {
+    const socket = this.socket;
+    if (!this.canMic || !this.playing || this.closed || socket?.readyState !== WebSocket.OPEN) return false;
+    try {
+      if (value instanceof ArrayBuffer) {
+        // Don't queue old speech when the uplink falls behind by 240 ms.
+        if (this.mic !== "streaming" || socket.bufferedAmount >= 12 * 640 ||
+            !value.byteLength || value.byteLength > 640 || value.byteLength % 2) return false;
+        socket.send(value);
+        return true;
+      }
+      if (value.type === "mic-start") {
+        if (this.pendingId) return false;
+        this.pendingId = value.utteranceId;
+        this.mic = "opening";
+      } else {
+        if (!this.mic || this.mic === "stopping" || value.utteranceId !== this.pendingId) return false;
+        this.mic = "stopping";
+      }
+      socket.send(JSON.stringify(value));
+      return true;
+    } catch {
+      this.stop("语音通道已断开，请重新开始体验。");
       return false;
     }
   }
