@@ -103,3 +103,26 @@ test("keep original key lines verbatim, scope late captions and leave scoring ev
   assert.equal(timeline.length,1);
   assert.equal(result.rows[1].text,"收到");
 });
+
+const {dialogueTimeline,timingNote} = await import("../src/lib/dialogue-log-timeline.ts");
+
+test("recording boundaries bracket APP events by Beijing time, leaving capture order intact", () => {
+  const at = (seq,code,ms) => event(seq,code,{clock_offset_ms:ms-1123});
+  const result=keyLog([at(1,"WAKE_REQUESTED",900),at(2,"TTS_FIRST_OUTPUT",2676),
+    at(3,"ASR_FINAL",2000),at(4,"ASR_FINAL",7000),at(5,"TTS_FIRST_OUTPUT",9388)],
+    {...meta,voice_metrics:{question_onset_ms:100,question_tail_ms:6000}},1,new Map());
+  const {timed,untimed}=dialogueTimeline(result);
+  assert.deepEqual(timed.map(e=>e.marker ?? e.row.seq),[1,"用户开始提问",3,2,"用户说完",4,5]);
+  assert.deepEqual(result.rows.map(r=>r.seq),[1,2,3,4,5]);
+  assert.deepEqual(untimed,[]);
+  assert.deepEqual(result.rows.map(r=>timingNote(r,result.start)),[
+    "","距用户说完还有 4.324 秒","距用户说完还有 5.000 秒","用户说完时生成终稿","用户说完 2.388 秒后开始播放"]);
+});
+
+test("untimed events cannot imply early playback or create a recording boundary", () => {
+  const result=keyLog([event(1,"ASR_FINAL",{time:""}),event(2,"TTS_FIRST_OUTPUT"),event(3,"TTS_TEXT",{time:""})],{},1,new Map());
+  const {timed,untimed}=dialogueTimeline(result);
+  assert.deepEqual(timed.map(e=>e.row.seq),[2]);
+  assert.deepEqual(untimed.map(r=>r.seq),[1,3]);
+  assert.equal(timingNote(timed[0].row,result.start),"");
+});
