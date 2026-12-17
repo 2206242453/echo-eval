@@ -799,6 +799,16 @@ class WakeBoundaryError(RuntimeError):
     """The device was no longer ready immediately before the stimulus."""
 
 
+def dialogue_component(adb):
+    """Select only the shipped runner registered for the assistant on this device."""
+    egypt = ASSISTANT_PACKAGE + ".test/com.huawei.aisf.voiceassistant.instrumentation.EgyptUiInstrumentation"
+    result = adb.shell(f"pm list instrumentation {ASSISTANT_PACKAGE}", check=False, timeout=5)
+    expected = f"instrumentation:{egypt} (target={ASSISTANT_PACKAGE})"
+    if not result.returncode and expected in (result.stdout or "").splitlines():
+        return egypt
+    return COMPONENT
+
+
 def close_session(adb, pid, events, wake):
     """Freeze evaluation before calling this. Only target the admitted assistant process."""
     if wake.get("event") == "WAKE_DETECTED" and not (wake.get("request_hash") or wake_identity(wake)):
@@ -809,7 +819,7 @@ def close_session(adb, pid, events, wake):
     if any(e["event"] == "round_finished" and e.get("device_pid") == pid for e in events):
         return dict(ok=True, status="会话已自然结束")
     try:
-        receipt = adb.shell(f"am instrument -w --no-restart -e adbVoice close -e expectedPid {int(pid)} {COMPONENT}",
+        receipt = adb.shell(f"am instrument -w --no-restart -e adbVoice close -e expectedPid {int(pid)} {dialogue_component(adb)}",
                             check=False, timeout=15)
         output = (receipt.stdout or "") + "\n" + (receipt.stderr or "")
         fields = receipt_fields(output)
@@ -884,10 +894,11 @@ def adb_dialogue_wake(stream, start, seen, pid, result, action, *, fallback=Fals
     attempt = dict(ok=False)
     result["adb_wake_fallback" if fallback else "adb_wake"] = attempt
     deadline = time.monotonic() + 15
-    command = (f'p=$(pidof {ASSISTANT_PACKAGE}); [ "$p" = "{int(pid)}" ] && '
-               f'am instrument -w --no-restart -e adbVoice wake -e expectedPid "$p" {COMPONENT}')
     try:
-        receipt = stream.adb.shell(command, check=False, timeout=15)
+        component = dialogue_component(stream.adb)
+        command = (f'p=$(pidof {ASSISTANT_PACKAGE}); [ "$p" = "{int(pid)}" ] && '
+                   f'am instrument -w --no-restart -e adbVoice wake -e expectedPid "$p" {component}')
+        receipt = stream.adb.shell(command, check=False, timeout=max(1, deadline - time.monotonic()))
     except (OSError, AdbError, subprocess.TimeoutExpired) as exc:
         attempt["error"] = str(exc)
         return None
