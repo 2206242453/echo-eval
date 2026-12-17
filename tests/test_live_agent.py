@@ -5,6 +5,7 @@ import sys
 import threading
 import wave
 from contextlib import nullcontext
+from queue import Queue
 from types import SimpleNamespace
 
 import pytest
@@ -184,11 +185,163 @@ def test_live_ws_streams_during_synthesis_and_never_replays(config, monkeypatch,
     assert requests[0].headers["x-echo-agent"] == "s50-1"
     assert requests[0].headers["x-echo-live-id"] == session["id"]
     assert requests[0].headers["x-echo-live-token"] == session["token"]
+    assert requests[0].headers["x-echo-live-refresh"] == "1"
     assert frames == [b"\xff\xd8first\xff\xd9", b"\xff\xd8second\xff\xd9"]
     assert generated == ["增大音量"]
     assert played == (["command.wav"] if end == "finish" else [])
     assert (("done", "one") in statuses) == (end == "finish")
     assert ("error", "busy") in statuses
+
+
+def test_handshake_retries_only_before_ready(config, monkeypatch):
+    key = {"id": "live-1", "token": "never_log_this"}
+    stop = threading.Event()
+    logs, attempts, started = [], [], []
+
+    def connect(*args, **kwargs):
+        attempts.append(kwargs["open_timeout"])
+        if len(attempts) == 1:
+            raise ConnectionRefusedError(key["token"])
+
+        def hello(timeout):
+            if len(attempts) == 2:
+                raise TimeoutError(key["token"])
+            return '{"type":"ready"}'
+
+        return nullcontext(SimpleNamespace(recv=hello))
+
+    def run(self):
+        started.append(True)
+        raise TimeoutError(key["token"])
+
+    monkeypatch.setattr(live_agent, "connect", connect)
+    monkeypatch.setattr(live_agent._Session, "run", run)
+    monkeypatch.setattr(live_agent, "_HANDSHAKE_ATTEMPTS", 5)
+    monkeypatch.setattr(stop, "wait", lambda delay: False)
+    live_agent.run_live_session("ws://localhost", "s50", key, config, stop, logs.append)
+    assert stop.is_set() and len(attempts) == 3 and started == [True]
+    assert sum("准备重试" in line for line in logs) == 2
+    assert key["token"] not in "".join(logs)
+
+
+@pytest.mark.parametrize("cancel", [True, False])
+def test_handshake_budget_and_stop(config, monkeypatch, cancel):
+    now, attempts = [0.0], []
+    stop = threading.Event()
+
+    def connect(*args, **kwargs):
+        attempts.append(kwargs["open_timeout"])
+        now[0] += kwargs["open_timeout"]
+        raise TimeoutError()
+
+    def wait(delay):
+        now[0] += delay
+        if cancel:
+            stop.set()
+        return stop.is_set()
+
+    monkeypatch.setattr(live_agent, "time", SimpleNamespace(monotonic=lambda: now[0]))
+    monkeypatch.setattr(live_agent, "connect", connect)
+    monkeypatch.setattr(stop, "wait", wait)
+    live_agent.run_live_session("ws://localhost", "s50", {"id": "test", "token": "a"}, config, stop, print)
+    assert stop.is_set() and len(attempts) == (1 if cancel else 3)
+    assert now[0] < 15
+
+
+def test_refresh_does_not_block_speech_video_or_stop(config, monkeypatch):
+    stop, refreshing, stopped, spoken = (threading.Event() for _ in range(4))
+    requests, frames = Queue(), Queue()
+    messages, logs, snaps = [], [], []
+
+    def snapshot(cfg, cancelled):
+        snaps.append(1)
+        refreshing.set()
+        if cancelled.wait(3):
+            stopped.set()
+        return b"late-refresh"
+
+    def capture(cfg, cancelled, on_frame, on_status):
+        on_status("正在获取视频")
+        if refreshing.wait(3):
+            on_frame(b"private-screen")
+        cancelled.wait(4)
+
+    def send(raw):
+        if isinstance(raw, bytes):
+            frames.put(raw)
+        else:
+            event = json.loads(raw)
+            messages.append(event)
+            if event["phase"] == "done":
+                spoken.set()
+
+    channel = SimpleNamespace(send=send, recv=lambda timeout: requests.get(timeout=4))
+    session = live_agent._Session(channel, load_config(config), stop, logs.append)
+    monkeypatch.setattr(live_agent, "snapshot_jpeg", snapshot)
+    monkeypatch.setattr(live_agent, "stream_frames", capture)
+    monkeypatch.setattr(live_agent, "_speak", lambda *args: None)
+    monkeypatch.setattr(live_agent, "_REFRESH_INTERVAL", 0)
+    worker = threading.Thread(target=session.run, daemon=True)
+    worker.start()
+    try:
+        requests.put('{"type":"refresh"}')
+        assert frames.get(timeout=2) == b"private-screen"
+        assert session.ready.wait(1)
+        requests.put('{"type":"refresh"}')
+        requests.put('{"type":"speak","utteranceId":"one","text":"保密"}')
+        assert spoken.wait(1) and not stop.is_set()
+    finally:
+        requests.put('{"type":"stop"}')
+        worker.join(timeout=2)
+    assert stopped.is_set() and not worker.is_alive() and not session.refresh.is_alive()
+    assert snaps == [1] and frames.empty()
+    assert any("正在获取视频" in s for s in logs)
+    assert any("首帧" in s and "14 字节" in s for s in logs)
+    assert all("private-screen" not in s and "保密" not in s for s in logs)
+    assert all(evt["phase"] != "error" for evt in messages)
+
+
+def test_refresh_failed_and_repeated_requests_are_nonfatal(config, monkeypatch):
+    messages, logs, snaps = [], [], []
+    now = [1.0]
+
+    def snapshot(cfg, stop):
+        snaps.append(1)
+        if len(snaps) == 1:
+            raise live_agent.LiveCaptureError("ADB 等待超时")
+        return b"refreshed"
+
+    monkeypatch.setattr(live_agent, "time", SimpleNamespace(monotonic=lambda: now[0]))
+    monkeypatch.setattr(live_agent, "snapshot_jpeg", snapshot)
+    socket = SimpleNamespace(send=lambda raw: messages.append(json.loads(raw)))
+    session = live_agent._Session(socket, load_config(config), threading.Event(), logs.append)
+    session._request_refresh()
+    session.refresh.join(timeout=1)
+    assert not session.stop.is_set() and session.frame is None
+    assert "ADB 等待超时" in messages[-1]["message"]
+    session._request_refresh()
+    assert len(snaps) == 1
+    now[0] += 2
+    session._request_refresh()
+    session.refresh.join(timeout=1)
+    assert snaps == [1, 1] and session.frame == b"refreshed"
+    assert all(evt["phase"] == "info" for evt in messages)
+    assert any("手动刷新完成" in line for line in logs)
+
+
+def test_safe_capture_failure_logged_and_reported(config, monkeypatch):
+    messages, logs = [], []
+
+    def capture(*args):
+        raise live_agent.LiveCaptureError("未找到 FFmpeg")
+
+    monkeypatch.setattr(live_agent, "stream_frames", capture)
+    socket = SimpleNamespace(send=lambda raw: messages.append(json.loads(raw)))
+    session = live_agent._Session(socket, load_config(config), threading.Event(), logs.append)
+    session._capture()
+    assert session.stop.is_set()
+    assert "未找到 FFmpeg" in logs[-1]
+    assert messages[-1]["phase"] == "error" and messages[-1]["message"] == "未找到 FFmpeg"
 
 
 def test_main_prioritizes_live_session_and_keeps_heartbeat(monkeypatch, tmp_path):

@@ -14,6 +14,14 @@ function parse(frame) {
   try { return JSON.parse(frame.toString()); } catch { return null; }
 }
 
+function trace(session, stage) {
+  // No tokens, screen contents or utterances in the cloud log.
+  console.info("[live]", {
+    agentId: session.agentId, stage, elapsedMs: Date.now() - session.started,
+    frames: session.frames, rendered: Boolean(session.rendered),
+  });
+}
+
 async function wakeRecording(dir) {
   // Only normalized recordings managed by the server can be sent to an Agent.
   const choices = (await readdir(dir, { withFileTypes: true }).catch(() => []))
@@ -64,8 +72,9 @@ export function createLiveGateway({ connected, scheduleState }) {
   const viewers = new WebSocketServer({ noServer: true, perMessageDeflate: false, maxPayload: 4096 });
   const agents = new WebSocketServer({ noServer: true, perMessageDeflate: false, maxPayload: 1024 * 1024 });
 
-  function end(session, reason) {
+  function end(session, reason, stage = "closed") {
     if (!sessions.delete(session.id)) return;
+    trace(session, stage);
     devices.delete(session.agentId);
     clearTimeout(session.timeout);
     session.latest = undefined;
@@ -76,9 +85,9 @@ export function createLiveGateway({ connected, scheduleState }) {
     scheduleState();
   }
 
-  function deadline(session, ms, reason) {
+  function deadline(session, ms, reason, stage = "timeout") {
     clearTimeout(session.timeout);
-    session.timeout = setTimeout(() => end(session, reason), ms).unref();
+    session.timeout = setTimeout(() => end(session, reason, stage), ms).unref();
   }
 
   function offline(agentId, connectionId) {
@@ -109,11 +118,12 @@ export function createLiveGateway({ connected, scheduleState }) {
         if (!connected(req.agentId, req.connectionId)) return respond({ error: "Agent 连接已变更，请刷新设备列表" });
         const session = {
           id: randomUUID(), agentId: req.agentId, connectionId: req.connectionId, wakeDir: req.wakeDir,
-          viewerToken: token(), agentToken: token(), seen: new Set(),
+          viewerToken: token(), agentToken: token(), seen: new Set(), started: Date.now(), frames: 0,
         };
         sessions.set(session.id, session);
         devices.set(req.agentId, session);
-        deadline(session, 15_000, "等待网页连接超时");
+        trace(session, "reserved");
+        deadline(session, 15_000, "等待网页连接超时", "viewer-timeout");
         return respond({ id: session.id, token: session.viewerToken });
       }
     }
@@ -158,27 +168,64 @@ export function createLiveGateway({ connected, scheduleState }) {
         clearTimeout(timer);
         session = candidate;
         session.viewer = ws;
-        deadline(session, 42_000, "未收到 S50 画面，请检查现场的 ADB、scrcpy 和 FFmpeg");
-        send(ws, { type: "status", phase: "starting", message: "已连接云端，等待现场画面" });
+        trace(session, "viewer-connected");
+        deadline(session, 20_000, "现场 Agent 未接通视频通道，请检查 Agent 运行日志和 /ws/live-agent 的连接。", "agent-timeout");
+        send(ws, { type: "status", phase: "starting", message: "网页已连接，正在等待现场 Agent 接入视频通道。" });
         scheduleState();
       } else if (data?.type === "stop") end(session);
-      else if (data?.type === "speak") {
+      else if (data?.type === "rendered") {
+        if (session.firstFrame && !session.rendered) {
+          session.rendered = true;
+          trace(session, "first-frame-displayed");
+        }
+      } else if (data?.type === "refresh") {
+        if (!session.canRefresh || !open(session.agent)) {
+          send(ws, { type: "status", phase: "info", message: "当前 Agent 不支持单帧刷新，请更新并重启 Agent。" });
+        } else if (!session.refreshedAt || Date.now() - session.refreshedAt >= 1000) {
+          session.refreshedAt = Date.now();
+          send(session.agent, { type: "refresh" });
+          trace(session, "refresh-requested");
+        }
+      } else if (data?.type === "speak") {
         void speak(session, data).catch(() => end(session, "下发语音失败，请重新连接"));
       } else ws.close(1008, "Invalid command");
     });
   }
 
-  function acceptAgent(ws, session) {
+  function acceptAgent(ws, session, canRefresh) {
     session.agent = ws;
-    ws.on("close", () => end(session, "现场视频连接已断开，请重新连接"));
+    let confirmed = false;
+    ws.on("close", () => {
+      if (session.agent !== ws || !sessions.has(session.id)) return;
+      // Before the first Agent message a lost handshake can still be retried.
+      // Leave the original join deadline intact and never restart a running session.
+      if (!confirmed) {
+        session.agent = undefined;
+        trace(session, "handshake-interrupted");
+        return;
+      }
+      end(session, "现场视频连接已断开，请重新连接", "agent-disconnected");
+    });
     ws.on("message", (frame, binary) => {
-      if (!sessions.has(session.id)) return;
+      if (!sessions.has(session.id) || session.agent !== ws) return;
+      if (!confirmed) {
+        confirmed = true;
+        session.canRefresh = canRefresh;
+        trace(session, "agent-connected");
+        deadline(session, 42_000, "视频通道已连接，但现场未返回 S50 首帧。请检查 ADB、录屏权限和 FFmpeg。", "capture-timeout");
+        send(session.viewer, {
+          type: "status", phase: "starting", canRefresh, acknowledgeFrame: true,
+          message: "现场视频通道已连接，等待 S50 返回画面。",
+        });
+      }
       if (binary) {
         if (frame.length < 4 || frame.readUInt16BE(0) !== 0xffd8 ||
             frame.readUInt16BE(frame.length - 2) !== 0xffd9) return end(session, "现场视频帧格式错误");
+        session.frames++;
         if (!session.firstFrame) {
           session.firstFrame = true;
           clearTimeout(session.timeout);
+          trace(session, "first-frame-received");
         }
         forwardFrame(session, frame);
         return;
@@ -187,7 +234,7 @@ export function createLiveGateway({ connected, scheduleState }) {
       if (event?.type !== "status" || !phases.has(event.phase) || typeof event.message !== "string") return;
       const { phase, utteranceId } = event;
       if (utteranceId && session.current !== utteranceId) return;
-      if (phase === "error" && !utteranceId) return end(session, event.message.slice(0, 300) || "现场采集失败");
+      if (phase === "error" && !utteranceId) return end(session, event.message.slice(0, 300) || "现场采集失败", "capture-error");
       if (phase === "done" || phase === "error") {
         if (!utteranceId) return;
         clearTimeout(session.timeout);
@@ -230,7 +277,7 @@ export function createLiveGateway({ connected, scheduleState }) {
         ws.on("pong", () => { ws.lastPong = Date.now(); });
         ws.on("error", () => ws.terminate());
         if (viewer) acceptViewer(ws);
-        else acceptAgent(ws, session);
+        else acceptAgent(ws, session, headers["x-echo-live-refresh"] === "1");
       });
       return true;
     },

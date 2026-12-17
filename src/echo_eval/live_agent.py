@@ -8,15 +8,16 @@ import re
 import sys
 import tempfile
 import threading
+import time
 import wave
 from pathlib import Path
 from typing import Callable
 
-from websockets.exceptions import ConnectionClosed
+from websockets.exceptions import ConnectionClosed, InvalidStatus, WebSocketException
 from websockets.sync.client import ClientConnection, connect
 
 from echo_eval.config import AppConfig, load_config
-from echo_eval.live_capture import LiveCaptureError, stream_frames
+from echo_eval.live_capture import LiveCaptureError, snapshot_jpeg, stream_frames
 from echo_eval.stimulus.audio import AudioPlayError, play_audio_file
 from echo_eval.stimulus.tts import DEFAULT_EDGE_VOICE, TtsError, synthesize
 
@@ -24,6 +25,9 @@ from echo_eval.stimulus.tts import DEFAULT_EDGE_VOICE, TtsError, synthesize
 _ID = re.compile(r"[A-Za-z0-9_-]{1,256}")
 _VOICE = re.compile(r"zh-CN-[A-Za-z]{1,50}Neural")
 _MAX_WAKE_BYTES = 2 * 1024 * 1024
+_REFRESH_INTERVAL = 1.0
+_HANDSHAKE_ATTEMPTS = 3
+_HANDSHAKE_BUDGET = 12.0
 
 
 def valid_session(value: object) -> bool:
@@ -110,6 +114,8 @@ class _Session:
         self.condition = threading.Condition()
         self.frame: bytes | None = None
         self.speaker: threading.Thread | None = None
+        self.refresh: threading.Thread | None = None
+        self.next_refresh = 0.0
         self.seen: set[str] = set()
 
     def status(self, phase: str, message: str, uid: str = "") -> None:
@@ -126,6 +132,8 @@ class _Session:
     def _on_frame(self, frame: bytes) -> None:
         # Never queue up old views when the site uplink is slower than capture.
         with self.condition:
+            if self.stop.is_set():
+                return
             self.frame = frame
             self.condition.notify()
 
@@ -140,20 +148,54 @@ class _Session:
                 self.socket.send(frame)
                 if not self.ready.is_set():
                     self.ready.set()
+                    self.log(f"已向云端发送 S50 首帧（{len(frame)} 字节）。")
                     self.status("ready", "已收到 S50 画面，可以发送语音。")
-        except (ConnectionClosed, OSError):
+        except (ConnectionClosed, OSError) as exc:
+            if not self.stop.is_set():
+                self.log(f"发送 S50 画面失败（{type(exc).__name__}）。")
             self.stop.set()
+
+    def _info(self, message: str) -> None:
+        if not self.stop.is_set():
+            self.log(f"实时画面：{message}")
+            self.status("info", message)
 
     def _capture(self) -> None:
         try:
-            stream_frames(self.cfg, self.stop, self._on_frame, lambda msg: self.status("info", msg))
-            self.status("error", "S50 画面已中断，请重新连接。")
+            stream_frames(self.cfg, self.stop, self._on_frame, self._info)
+            if not self.stop.is_set():
+                raise LiveCaptureError("S50 画面已中断，请重新连接。")
         except Exception as exc:
-            self.log(f"实时画面获取失败（{type(exc).__name__}）。")
-            self.status("error", str(exc) if isinstance(exc, LiveCaptureError)
-                        else "无法获取 S50 画面，请检查现场 ADB 连接和录屏工具。")
+            if not self.stop.is_set():
+                message = str(exc) if isinstance(exc, LiveCaptureError) else "无法获取 S50 画面，请检查现场 ADB 连接和录屏工具。"
+                self.log(f"实时画面获取失败（{type(exc).__name__}）：{message}")
+                self.status("error", message)
         finally:
             self.stop.set()
+
+    def _snapshot(self) -> None:
+        # Use the same latest-frame buffer as the video sender, even before the
+        # first video frame. Failure of this optional capture is non-fatal.
+        try:
+            self._info("正在手动刷新 S50 画面。")
+            if self.stop.is_set():
+                return
+            frame = snapshot_jpeg(self.cfg, self.stop)
+            self._on_frame(frame)
+            self._info(f"手动刷新完成，已获取 S50 画面（{len(frame)} 字节）。")
+        except Exception as exc:
+            message = str(exc) if isinstance(exc, LiveCaptureError) else f"截图失败（{type(exc).__name__}）"
+            self._info(f"手动刷新失败，{message}。视频流继续运行。")
+
+    def _request_refresh(self) -> None:
+        # Called only from the reader. Coalesce repeated clicks without
+        # blocking reception of a stop or an utterance.
+        now = time.monotonic()
+        if self.stop.is_set() or now < self.next_refresh or (self.refresh and self.refresh.is_alive()):
+            return
+        self.next_refresh = now + _REFRESH_INTERVAL
+        self.refresh = threading.Thread(target=self._snapshot, name="echo-live-refresh", daemon=True)
+        self.refresh.start()
 
     def _run_speech(self, request: dict) -> None:
         uid = request["utteranceId"]
@@ -203,6 +245,8 @@ class _Session:
                     break
                 if request.get("type") == "speak":
                     self._accept(request)
+                elif request.get("type") == "refresh":
+                    self._request_refresh()
                 del raw, request
         finally:
             self.stop.set()
@@ -210,30 +254,72 @@ class _Session:
                 self.condition.notify()
             if self.speaker:
                 self.speaker.join(timeout=0.8)
+            if self.refresh:
+                self.refresh.join(timeout=0.8)
             capture.join(timeout=2)
             sender.join(timeout=0.2)
 
 
+def _connection_error(exc: Exception) -> str:
+    # HTTP responses, socket close reasons and exception text can contain
+    # arbitrary remote data. Only log the type and numeric status.
+    if isinstance(exc, InvalidStatus):
+        return f"HTTP {exc.response.status_code}"
+    if isinstance(exc, ConnectionClosed):
+        return f"WebSocket 关闭码 {exc.rcvd.code if exc.rcvd else 1006}"
+    if isinstance(exc, TimeoutError):
+        return "连接超时"
+    return type(exc).__name__
+
+
 def run_live_session(origin: str, agent_id: str, session: dict, config: Path,
                      stop: threading.Event, log: Callable[[str], None]) -> None:
-    """Open one media channel, scoped to this session only. Never replay on reconnect."""
+    """Retry only the opening handshake. Never reconnect an accepted session."""
     try:
         if stop.is_set() or not valid_session(session):
             return
         headers = {
             "x-echo-agent": agent_id, "x-echo-live-id": session["id"], "x-echo-live-token": session["token"],
+            "x-echo-live-refresh": "1",
         }
-        with connect(origin + "/ws/live-agent", additional_headers=headers, proxy=None, compression=None,
-                     max_size=4 * 1024 * 1024, open_timeout=5, close_timeout=1,
-                     ping_interval=10, ping_timeout=10) as socket:
-            hello = json.loads(socket.recv(timeout=5))
-            if stop.is_set() or not isinstance(hello, dict) or hello.get("type") != "ready":
+        deadline = time.monotonic() + _HANDSHAKE_BUDGET
+        accepted = False
+        for attempt in range(1, _HANDSHAKE_ATTEMPTS + 1):
+            remaining = deadline - time.monotonic()
+            if stop.is_set() or remaining <= 0:
                 return
-            log("已连接实时体验视频通道。")
-            _Session(socket, load_config(config), stop, log).run()
-    except ConnectionClosed:
-        pass
-    except Exception as exc:
-        log(f"实时体验连接失败（{type(exc).__name__}）。")
+            stage = "连接实时体验视频通道"
+            log(f"正在{stage}（{attempt}/{_HANDSHAKE_ATTEMPTS}）。")
+            try:
+                with connect(origin + "/ws/live-agent", additional_headers=headers, proxy=None, compression=None,
+                             max_size=4 * 1024 * 1024, open_timeout=min(3.5, remaining), close_timeout=0.5,
+                             ping_interval=10, ping_timeout=10) as socket:
+                    if stop.is_set():
+                        return
+                    stage = "等待云端视频通道就绪"
+                    hello = json.loads(socket.recv(timeout=max(0, min(2.5, deadline - time.monotonic()))))
+                    if stop.is_set():
+                        return
+                    if not isinstance(hello, dict) or hello.get("type") != "ready":
+                        log("实时体验视频通道未返回就绪消息，请确认云端和 Agent 的版本。")
+                        return
+                    accepted = True
+                    log("已连接实时体验视频通道。")
+                    stage = "读取现场设备配置"
+                    cfg = load_config(config)
+                    stage = "运行实时体验视频通道"
+                    _Session(socket, cfg, stop, log).run()
+                    return
+            except Exception as exc:
+                if stop.is_set():
+                    return
+                delay = 0.4 * attempt
+                retry = (not accepted and attempt < _HANDSHAKE_ATTEMPTS and time.monotonic() + delay < deadline
+                         and isinstance(exc, (OSError, WebSocketException)))
+                if isinstance(exc, InvalidStatus) and exc.response.status_code in (401, 403, 404):
+                    retry = False
+                log(f"{stage}失败（{_connection_error(exc)}）。" + ("准备重试。" if retry else "请重新开始体验。"))
+                if not retry or stop.wait(delay):
+                    return
     finally:
         stop.set()

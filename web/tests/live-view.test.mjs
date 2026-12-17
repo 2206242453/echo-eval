@@ -6,6 +6,7 @@ import { LiveView } from "../src/app/live/live-view.ts";
 const key = { id: "session", token: "view-token" };
 
 function fixture(t, grant = Promise.resolve(key)) {
+  t.after(() => view.stop());
   const requests = [], sent = [], drawn = [], events = [], closed = [], sockets = [];
   let started = 0;
 
@@ -133,4 +134,49 @@ test("leaving during the initial POST releases a late session without opening a 
   assert.deepEqual(f.requests.map((r) => r.method), ["POST", "DELETE"]);
   assert.deepEqual(f.requests[1].body, key);
   assert.deepEqual(f.closed, [undefined]);
+});
+
+test("refresh requests are opt-in and never replay speech or enable it before rendering", async (t) => {
+  const f = fixture(t);
+  await f.view.start("s50-2");
+  f.socket.onopen();
+  assert.equal(f.view.refresh(), false);
+  f.socket.onmessage({data: JSON.stringify({
+    type: "status", phase: "starting", message: "连接成功", canRefresh: true, acknowledgeFrame: true,
+  })});
+  assert.equal(f.view.refresh(), true);
+  assert.equal(f.view.refresh(), false);
+  assert.equal(f.view.speak("返回", "sapi", false), false);
+  f.frame();
+  await flush();
+  assert.equal(f.started, 1);
+  assert.deepEqual(f.sent.slice(1), [{type: "refresh"}, {type: "rendered"}]);
+  assert.equal(f.view.speak("返回", "sapi", false), true);
+  f.frame();
+  await flush();
+  assert.equal(f.sent.length, 4);
+});
+
+test("the browser image decoder displays JPEG when bitmap decoding is unavailable", async (t) => {
+  const f = fixture(t);
+  const original = Object.getOwnPropertyDescriptor(globalThis, "Image");
+  t.after(() => {
+    if (original) Object.defineProperty(globalThis, "Image", original);
+    else delete globalThis.Image;
+  });
+  Object.defineProperty(globalThis, "createImageBitmap", {value: undefined, configurable: true});
+  globalThis.Image = class {
+    width = 960;
+    height = 540;
+    set src(url) {
+      assert.match(url, /^blob:/);
+      this.onload();
+    }
+  };
+  await f.view.start("s50-2");
+  f.socket.onopen();
+  f.frame();
+  await flush();
+  assert.equal(f.canvas.width, 960);
+  assert.equal(f.started, 1);
 });

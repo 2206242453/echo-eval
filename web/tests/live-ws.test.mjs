@@ -59,16 +59,32 @@ test("private live preview gates speech on frames, serializes utterances and rel
   assert.notEqual(live.token, key.token);
   const agentOptions = (token) => ({ headers: {
     "x-echo-agent": "a", "x-echo-live-id": live.id, "x-echo-live-token": token,
+    "x-echo-live-refresh": "1",
   } });
   await assert.rejects(open(site, agentOptions(key.token)), /403/);
+  const interrupted = await open(site, agentOptions(live.token));
+  assert.equal((await interrupted.read()).type, "ready");
+  const interruptedClosed = once(interrupted.ws, "close");
+  interrupted.ws.close();
+  await interruptedClosed;
+  assert.equal(call("busy"), true);
   const agent = await open(site, agentOptions(live.token));
   assert.equal((await agent.read()).type, "ready");
+  agent.send({type: "status", phase: "starting", message: "正在取流"});
+  const connected = await browser.read();
+  assert.equal(connected.canRefresh, true);
+  assert.equal(connected.acknowledgeFrame, true);
+  assert.equal((await browser.read()).message, "正在取流");
+  browser.send({type: "refresh", text: "ignore", wake: true});
+  browser.send({type: "refresh"});
+  assert.deepEqual(await agent.read(), {type: "refresh"});
   const speak = { type: "speak", text: "增大音量", voice: "zh-CN-XiaoxiaoNeural", wake: false, utteranceId: "first" };
   browser.send(speak);
   assert.equal((await browser.read()).phase, "error");
   const frame = Buffer.from([255,216,3,4,255,217]);
   agent.ws.send(frame);
   assert.deepEqual(await browser.read(), frame);
+  browser.send({type: "rendered"});
   browser.send({ ...speak, text: " " });
   assert.equal((await browser.read()).phase, "error");
   browser.send({ ...speak, wakeWav: "not-from-cloud", extra: "discard" });

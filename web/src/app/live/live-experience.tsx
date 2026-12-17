@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import {
   ArrowUpLeft, AudioLines, CircleAlert, Clock3, Expand, ListOrdered, LoaderCircle,
-  MonitorPlay, Radio, Send, Shrink, Square, Tablet, Trash2, Volume2,
+  MonitorPlay, Radio, RefreshCw, Send, Shrink, Square, Tablet, Trash2, Volume2,
 } from "lucide-react";
 import { CloudDeviceSelect, selectedCloudDevice, useCloudDevices } from "@/components/cloud-device-select";
 import { PageHeading } from "@/components/page-heading";
@@ -67,6 +67,9 @@ export function LiveExperience() {
   const [pickedId, setPickedId] = useState("");
   const [current, setCurrent] = useState<CloudAgentDevice | null>(null);
   const [ready, setReady] = useState(false);
+  const [canRefresh, setCanRefresh] = useState(false);
+  const [connectionStep, setConnectionStep] = useState("");
+  const [idleSeconds, setIdleSeconds] = useState(0);
   const [metrics, setMetrics] = useState({ elapsed: 0, fps: 0 });
   const [stage, setStage] = useState("");
   const [problem, setProblem] = useState("");
@@ -137,6 +140,8 @@ export function LiveExperience() {
       },
       status(event) {
         const { phase, message } = event;
+        if (typeof event.canRefresh === "boolean") setCanRefresh(event.canRefresh);
+        if ((phase === "starting" || phase === "info") && !event.utteranceId) setConnectionStep(message);
         if (phase === "done" || phase === "error") {
           setStage("");
           setProblem(phase === "error" ? message || "本次语音未能播放，请重新发送。" : "");
@@ -146,7 +151,10 @@ export function LiveExperience() {
         else if (phase === "playing") setStage("现场播报");
         if (message) log(message, phase === "done" || phase === "error" ? phase : "info");
       },
-      metrics(elapsed, fps) { setMetrics({ elapsed, fps }); },
+      metrics(elapsed, fps) {
+        setMetrics({ elapsed, fps });
+        setIdleSeconds((n) => fps ? 0 : n + 1);
+      },
       closed(reason) {
         if (view.current !== session) return;
         view.current = null;
@@ -156,6 +164,9 @@ export function LiveExperience() {
         setExpanded(false);
         setCurrent(null);
         setReady(false);
+        setCanRefresh(false);
+        setConnectionStep("");
+        setIdleSeconds(0);
         setMetrics({ elapsed: 0, fps: 0 });
         setStage("");
         setProblem(reason || "");
@@ -227,9 +238,16 @@ export function LiveExperience() {
               <span aria-hidden className={cn("size-1.5 rounded-full", ready ? "bg-emerald-400" : connecting ? "animate-pulse-dot bg-amber-400" : "bg-slate-400")} />
               {indicator}
             </span>
-            <span className="ml-auto text-xs tabular-nums text-slate-300" title="浏览器每秒显示的新画面数">
-              {ready ? metrics.fps : "—"} FPS
+            <span className="ml-auto text-xs tabular-nums text-slate-300" title="静止画面可能不产生新帧">
+              {ready && idleSeconds >= 5 ? idleSeconds + " 秒无新帧" : (ready ? metrics.fps : "—") + " FPS"}
             </span>
+            {canRefresh && (
+              <button type="button" aria-label="刷新画面" title="通过 ADB 重新获取当前画面，不会重播语音"
+                onClick={() => view.current?.refresh()}
+                className="flex h-8 shrink-0 items-center gap-1 rounded-md px-1.5 text-xs text-blue-100 hover:bg-white/10">
+                <RefreshCw aria-hidden className="size-4" /><span className="hidden sm:inline">刷新画面</span>
+              </button>
+            )}
             <button
               className="grid size-8 place-items-center rounded-md text-slate-200 hover:bg-white/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-300 disabled:pointer-events-none disabled:opacity-40"
               type="button" onClick={() => void toggleFullscreen()} disabled={!ready}
@@ -250,7 +268,7 @@ export function LiveExperience() {
                 </span>
                 <p className="font-semibold">{connecting ? "正在获取 S50 画面" : "等待连接 S50"}</p>
                 <p role="status" className="max-w-sm text-sm leading-relaxed text-slate-300">
-                  {connecting ? "收到首帧后即可发送语音。" : help || "点击「开始体验」查看现场画面。"}
+                  {connecting ? connectionStep || "等待云端分配设备。" : help || "点击「开始体验」查看现场画面。"}
                 </p>
                 {help && devices && !loadError && !supported.length && (
                   <Link href="/agents" className="text-sm text-blue-200 underline underline-offset-4 hover:text-white">前往设备管理</Link>

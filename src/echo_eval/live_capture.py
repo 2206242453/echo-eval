@@ -1,4 +1,4 @@
-"""Read-only S50 H.264 preview, decoded on the agent without recording to disk."""
+"""S50 video preview and one-shot fallback frames, never recorded to disk."""
 from __future__ import annotations
 
 import os
@@ -23,6 +23,10 @@ _LONG_EDGE = 960
 _FPS = 5
 _MAX_JPEG = 512 * 1024
 _FIRST_FRAME_TIMEOUT = 8.0
+_SCREENRECORD_FIRST_FRAME_TIMEOUT = 3.0
+_SNAPSHOT_TIMEOUT = 5.0
+_SNAPSHOT_INTERVAL = 1.0
+_SCALE = f"scale={_LONG_EDGE}:{_LONG_EDGE}:force_original_aspect_ratio=decrease:force_divisible_by=2:flags=bilinear"
 _RECORD_SECONDS = 170
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
@@ -142,12 +146,15 @@ def _scrcpy(adb: list[str], path: str, stop: threading.Event) -> Iterator[tuple[
         stack.callback(_cleanup, [*adb, "forward", "--remove", f"tcp:{port}"])
         if stop.is_set():
             raise _SourceError("已停止预览")
-        # Disable device and codec announcements, keep handshake and packet lengths.
+        # scrcpy 2.0 predates the raw_stream option. Suppress its announcements
+        # explicitly, or the first device name is parsed as a packet length.
+        stream_options = (["send_device_meta=false", "send_codec_meta=false"]
+                          if version.split(".")[:2] == ["2", "0"] else ["raw_stream=true"])
         cmd = [
             *adb, "shell", "-T", f"CLASSPATH={remote}", "app_process", "/",
             "com.genymobile.scrcpy.Server", version, f"scid={scid}", "tunnel_forward=true",
             "audio=false", "control=false", "power_on=false", "cleanup=false",
-            "raw_stream=true", "send_dummy_byte=true", "send_frame_meta=true", "video_codec=h264",
+            *stream_options, "send_dummy_byte=true", "send_frame_meta=true", "video_codec=h264",
             f"max_size={_LONG_EDGE}", f"max_fps={_FPS}", "video_bit_rate=2000000",
         ]
         try:
@@ -168,8 +175,7 @@ def _decoder_cmd(ffmpeg: str) -> list[str]:
     return [
         ffmpeg, "-hide_banner", "-loglevel", "error", "-nostdin", "-probesize", "32",
         "-flags", "low_delay", "-threads", "1", "-f", "h264", "-i", "pipe:0",
-        "-map", "0:v:0", "-an", "-vf",
-        f"scale={_LONG_EDGE}:{_LONG_EDGE}:force_original_aspect_ratio=decrease:force_divisible_by=2:flags=bilinear",
+        "-map", "0:v:0", "-an", "-vf", _SCALE,
         "-fps_mode", "passthrough", "-c:v", "mjpeg", "-q:v", "7", "-threads", "1",
         "-flush_packets", "1", "-f", "mpjpeg", "pipe:1",
     ]
@@ -263,7 +269,12 @@ def _decode(
     try:
         for worker in workers:
             worker.start()
-        deadline = time.monotonic() + _FIRST_FRAME_TIMEOUT
+        # screenrecord has no packet lengths. FFmpeg may hold a single
+        # picture indefinitely on an idle screen, waiting for the next NAL.
+        first_timeout = _FIRST_FRAME_TIMEOUT
+        if channel is None:
+            first_timeout = min(first_timeout, _SCREENRECORD_FIRST_FRAME_TIMEOUT)
+        deadline = time.monotonic() + first_timeout
         next_frame = 0.0
         while not stop.wait(0.03):
             now = time.monotonic()
@@ -272,8 +283,10 @@ def _decode(
                 next_frame = now + 1 / _FPS
             if errors:
                 raise errors[0]
-            if source.poll() is not None or decoder.poll() is not None:
-                raise _SourceError("S50 视频进程已退出，请检查 ADB 和 FFmpeg")
+            if source.poll() is not None:
+                raise _SourceError(f"录屏进程已退出（{source.returncode}），请检查 ADB 与录屏权限")
+            if decoder.poll() is not None:
+                raise _SourceError(f"视频解码进程已退出（{decoder.returncode}），请检查 FFmpeg 的 H.264 支持")
             if not next_frame and now > deadline:
                 raise _SourceError("等待 S50 首帧超时，请检查设备连接及录屏权限")
     finally:
@@ -318,13 +331,7 @@ def _screenrecord(
             proc.stdout.close()
 
 
-def stream_frames(
-    cfg: AppConfig, stop: threading.Event,
-    on_frame: Callable[[bytes], None], on_status: Callable[[str], None],
-) -> None:
-    """Run until stopped. Deliver only the newest JPEG, serially on this thread."""
-    if stop.is_set():
-        return
+def _tools(cfg: AppConfig) -> tuple[list[str], str]:
     try:
         adb = AdbClient(cfg.adb.resolved_serial, cfg.adb.adb_path)
         ffmpeg = resolve_ffmpeg(cfg.capture.ffmpeg_path)
@@ -332,12 +339,106 @@ def stream_frames(
         raise LiveCaptureError("请检查现场 Agent 的 S50 地址和 ADB 路径") from exc
     except FrameExtractError as exc:
         raise LiveCaptureError("现场 Agent 未找到 FFmpeg，请安装或配置路径") from exc
-    base = [adb.adb_bin, "-s", adb.serial]
+    return [adb.adb_bin, "-s", adb.serial], ffmpeg
+
+
+def snapshot_jpeg(cfg: AppConfig, stop: threading.Event) -> bytes:
+    """Get one scaled frame via ADB. Cancellation never stops the parent session."""
+    if stop.is_set():
+        raise LiveCaptureError("已停止预览")
+    adb, ffmpeg = _tools(cfg)
+    # Stream PNG directly to FFmpeg instead of buffering the full screenshot
+    # in Python. Decode one bounded image, never a movie or sequence.
+    cmd = [
+        ffmpeg, "-hide_banner", "-loglevel", "error", "-nostdin", "-threads", "1",
+        "-max_pixels", "16777216", "-f", "image2pipe", "-c:v", "png", "-i", "pipe:0",
+        "-frames:v", "1", "-vf", _SCALE, "-c:v", "mjpeg", "-q:v", "7", "-threads", "1",
+        "-f", "image2pipe", "pipe:1",
+    ]
+    deadline = time.monotonic() + _SNAPSHOT_TIMEOUT
+    with ExitStack() as stack:
+        try:
+            source = stack.enter_context(subprocess.Popen(
+                [*adb, "exec-out", "screencap", "-p"], stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=_adb_env(), creationflags=_NO_WINDOW,
+            ))
+        except OSError as exc:
+            raise LiveCaptureError("无法启动 ADB 截图，请检查现场 Agent 的 ADB 路径") from exc
+        stack.callback(_terminate, source)
+        if stop.is_set():
+            raise LiveCaptureError("已停止预览")
+        try:
+            decoder = stack.enter_context(subprocess.Popen(
+                cmd, stdin=source.stdout, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                creationflags=_NO_WINDOW,
+            ))
+        except OSError as exc:
+            raise LiveCaptureError("无法启动截图转换，请检查现场 Agent 的 FFmpeg 路径") from exc
+        stack.callback(_terminate, decoder)
+        source.stdout.close()
+        while not stop.is_set():
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise LiveCaptureError("读取 S50 截图超时，请检查 ADB 连接和设备响应")
+            try:
+                frame, _ = decoder.communicate(timeout=min(0.1, remaining))
+            except subprocess.TimeoutExpired:
+                continue
+            except OSError as exc:
+                raise LiveCaptureError("读取截图失败，请检查现场 FFmpeg 和 ADB") from exc
+            if source.poll() not in (None, 0):
+                raise LiveCaptureError(f"ADB 截图失败（{source.returncode}），请确认 S50 已连接并允许截图")
+            if decoder.returncode or not frame:
+                raise LiveCaptureError("未能转换 S50 截图，请检查设备截图权限及 FFmpeg 的 PNG 和 MJPEG 支持")
+            if not frame.startswith(b"\xff\xd8") or not frame.endswith(b"\xff\xd9") or len(frame) > _MAX_JPEG:
+                raise LiveCaptureError("S50 截图格式异常或超过大小限制")
+            return frame
+        raise LiveCaptureError("已停止预览")
+
+
+def _snapshot_preview(
+    cfg: AppConfig, stop: threading.Event,
+    on_frame: Callable[[bytes], None], on_status: Callable[[str], None],
+) -> None:
+    failures = 0
+    while not stop.is_set():
+        try:
+            frame = snapshot_jpeg(cfg, stop)
+        except LiveCaptureError as exc:
+            if stop.is_set():
+                return
+            failures += 1
+            if failures >= 2:
+                raise LiveCaptureError(f"视频流和截图预览均不可用。{exc}") from exc
+            on_status(f"{exc}，稍后重试截图")
+        else:
+            if stop.is_set():
+                return
+            failures = 0
+            on_frame(frame)
+        stop.wait(_SNAPSHOT_INTERVAL)
+
+
+def stream_frames(
+    cfg: AppConfig, stop: threading.Event,
+    on_frame: Callable[[bytes], None], on_status: Callable[[str], None],
+) -> None:
+    """Run until stopped. Deliver only the newest JPEG, serially on this thread."""
+    if stop.is_set():
+        return
+    base, ffmpeg = _tools(cfg)
     on_status("正在连接 S50 的 scrcpy 视频流")
     try:
         with _scrcpy(base, cfg.capture.scrcpy_path, stop) as (proc, channel):
             _decode(ffmpeg, proc, channel, stop, on_frame)
-    except _SourceError as exc:
-        if not stop.is_set():
-            on_status(f"{exc}，正在改用 Android screenrecord 视频流")
+    except LiveCaptureError as exc:
+        if stop.is_set():
+            return
+        on_status(f"scrcpy 取流失败。{exc}，正在改用 Android screenrecord 视频流")
+        try:
             _screenrecord(base, ffmpeg, stop, on_frame)
+        except LiveCaptureError as fallback_error:
+            if stop.is_set():
+                return
+            on_status(f"screenrecord 取流失败。{fallback_error}，已切换为 ADB 截图预览（每秒最多 1 帧）")
+            _snapshot_preview(cfg, stop, on_frame, on_status)

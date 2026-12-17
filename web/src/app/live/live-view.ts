@@ -4,6 +4,8 @@ type ViewEvent = {
   phase: "starting" | "ready" | "synthesizing" | "waking" | "waiting" | "playing" | "done" | "error" | "info";
   message: string;
   utteranceId?: string;
+  canRefresh?: boolean;
+  acknowledgeFrame?: boolean;
 };
 
 type Handlers = {
@@ -29,6 +31,25 @@ function newUtteranceId() {
   return Array.from(bytes, (n) => n.toString(16).padStart(2, "0")).join("");
 }
 
+async function decodeFrame(frame: Blob): Promise<ImageBitmap | HTMLImageElement> {
+  // Some browser builds support JPEG in <img> but not createImageBitmap on WS blobs.
+  if (typeof createImageBitmap === "function") {
+    try { return await createImageBitmap(frame); } catch { /* try the image decoder */ }
+  }
+  const url = URL.createObjectURL(frame.slice(0, frame.size, "image/jpeg"));
+  try {
+    const image = new Image();
+    await new Promise<void>((resolve, reject) => {
+      image.onload = () => resolve();
+      image.onerror = () => reject(new Error("JPEG decode failed"));
+      image.src = url;
+    });
+    return image;
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+
 /** Each object owns exactly one view. Reconnecting never retransmits a command. */
 export class LiveView {
   private socket?: WebSocket;
@@ -36,6 +57,9 @@ export class LiveView {
   private closed = false;
   private startTimeout?: number;
   private statsTimer?: number;
+  private canRefresh = false;
+  private acknowledgeFrame = false;
+  private nextRefreshAt = 0;
   private pendingId?: string;
   private frames = 0;
   private playing = false;
@@ -52,7 +76,7 @@ export class LiveView {
 
   async start(agentId: string) {
     this.startTimeout = window.setTimeout(() => {
-      this.stop("等待首帧超时，请检查现场设备的录屏环境后重试。");
+      this.stop("尚未建立实时体验连接，请检查网站及视频通道。");
     }, 45_000);
     try {
       const response = await fetch("/api/live", {
@@ -62,7 +86,7 @@ export class LiveView {
       });
       const data = await response.json().catch(() => null);
       if (!response.ok || !data?.id || !data?.token) {
-        this.stop(data?.error || "无法开始体验，请检查设备状态。");
+        this.stop(data?.error || (response.status === 401 ? "登录已失效，请重新登录。" : "无法开始体验，请检查设备状态（HTTP " + response.status + "）。"));
         return;
       }
       const key = { id: data.id, token: data.token };
@@ -95,8 +119,8 @@ export class LiveView {
           this.receiveStatus(data);
         }
       };
-      socket.onerror = () => this.stop("画面连接异常，请检查网络后重新开始体验。");
-      socket.onclose = () => this.stop("现场连接已断开，请确认设备在线后重新开始体验。");
+      socket.onerror = () => this.stop("网页视频通道异常，请检查 /ws/live-view 是否可连接。");
+      socket.onclose = (event) => this.stop("视频通道已断开" + (event?.code ? "（" + event.code + "）" : "") + "，请重新开始体验。");
     } catch {
       this.stop("无法连接实时体验服务，请检查网络后重试。");
     }
@@ -110,6 +134,16 @@ export class LiveView {
       return;
     }
     if (event?.type !== "status" || typeof event.message !== "string") return;
+    if (event.phase === "starting" && event.acknowledgeFrame === true) {
+      this.canRefresh = event.canRefresh === true;
+      this.acknowledgeFrame = true;
+      if (!this.playing) {
+        window.clearTimeout(this.startTimeout);
+        this.startTimeout = window.setTimeout(() => {
+          this.stop("已连接现场 Agent，浏览器未能显示首帧，请检查现场取流和网络。");
+        }, 45_000);
+      }
+    }
     // Only the first decoded frame makes the browser ready, not the Agent's status.
     if (event.phase === "ready" || (event.utteranceId && event.utteranceId !== this.pendingId)) return;
     if (event.phase === "error" && !event.utteranceId) {
@@ -131,7 +165,7 @@ export class LiveView {
       while (this.nextFrame && !this.closed) {
         const frame = this.nextFrame;
         this.nextFrame = undefined;
-        const image = await createImageBitmap(frame);
+        const image = await decodeFrame(frame);
         try {
           if (this.closed) return;
           if (this.canvas.width !== image.width || this.canvas.height !== image.height) {
@@ -140,7 +174,7 @@ export class LiveView {
           }
           context.drawImage(image, 0, 0);
         } finally {
-          image.close();
+          if ("close" in image) image.close();
         }
         if (!this.playing) this.startClock();
         this.frames++;
@@ -154,6 +188,9 @@ export class LiveView {
 
   private startClock() {
     this.playing = true;
+    if (this.acknowledgeFrame && this.socket?.readyState === WebSocket.OPEN) {
+      this.socket.send(JSON.stringify({ type: "rendered" }));
+    }
     window.clearTimeout(this.startTimeout);
     const started = performance.now();
     let previous = started;
@@ -165,6 +202,19 @@ export class LiveView {
       this.handlers.metrics(Math.floor((now - started) / 1000), fps);
     }, 1000);
     this.handlers.started();
+  }
+
+  refresh() {
+    if (this.closed || !this.canRefresh || this.socket?.readyState !== WebSocket.OPEN ||
+        performance.now() < this.nextRefreshAt) return false;
+    try {
+      this.socket.send(JSON.stringify({ type: "refresh" }));
+      this.nextRefreshAt = performance.now() + 1100;
+      return true;
+    } catch {
+      this.stop("无法请求刷新画面，请重新开始体验。");
+      return false;
+    }
   }
 
   speak(text: string, voice: string, wake: boolean) {

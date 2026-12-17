@@ -19,6 +19,13 @@ Echo Eval 在 Windows 笔记本上运行，通过无线 ADB 连接 S50，批量�
 
 现场优先从 scrcpy 读取 H.264 视频流，无法使用时尝试 Android `screenrecord`。FFmpeg 在笔记本把画面转换为长边 960 像素、每秒最多 5 帧的 JPEG，再经独立 WebSocket 传给网页。静止画面可能显示 0 FPS，动态画面会继续刷新。只回传画面，浏览器听不到 S50 的声音。反向代理需要允许 `/ws/agent`、`/ws/live-agent` 和 `/ws/live-view` 升级为 WebSocket。HTTP 和 WS 环境下画面与语料为明文，请限制到可信网络。做弱网评测时请先结束实时体验，避免视频流占用带宽。
 
+#### 实时体验没有画面时
+
+1. 同一台 S50 只能有一个体验窗口。若设备标记为「实时体验中」，先在原标签页结束体验，再重新连接。
+2. 网页提示等待 Agent 时，查看笔记本运行日志中是否有「已连接实时体验视频通道」。若未出现，请核对 Agent 版本和反向代理的 `/ws/live-agent` 转发。
+3. 视频通道连通后可点击「刷新画面」，通过 ADB 单独获取当前屏幕，不会重播语音。scrcpy 和 screenrecord 均无法出图时，会自动改用每秒最多一帧的 ADB 截图预览。连续两次截图失败会提示具体原因。静止页面可能长时间没有新帧。
+4. 如仍无画面，用 `journalctl -u echo-eval-cloud.service --since "10 minutes ago" --no-pager | grep -A 6 -F '[live]'` 对照设备 ID 和阶段。正常顺序为 `viewer-connected` → `agent-connected` → `first-frame-received` → `first-frame-displayed`。最后一项表示网页已将首帧绘制到画布，不能证明屏幕内容正常。若全黑，先确认 S50 已亮屏，并切到桌面排除受保护的播放区域。
+
 ### 批量测试
 
 云端秒控支持 [秒控并发管理](docs/CLOUD_CONCURRENCY.md)。开测总并发数默认为 1，设置为 N 后，一台 S50 执行原评测，云端运行 N−1 个 AISF 背景线程。
