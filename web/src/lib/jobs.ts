@@ -3,6 +3,7 @@ import fs from "fs";
 import path from "path";
 import { randomUUID } from "node:crypto";
 import { notifyAgentGateway } from "./agent-bridge";
+import { pendingAgentEnvCheck } from "./agent-env-check";
 import { scheduleAsrReviews, type AsrReview } from "./asr-semantic";
 import { readDialogueMetrics } from "./dialogue-metrics";
 import type { VoiceScoringSignal } from "./voice-scoring";
@@ -151,11 +152,13 @@ export type JobMeta = {
 
 const live = new Map<string, ChildProcess>();
 const runConfirmationTimeoutMs = 15_000;
-// The cloud scheduler allows one active remote job. A new process or socket
-// must receive a fresh confirmation before the job appears connected again.
+// Each Agent confirms its own claim. Reconnecting must still require a fresh
+// confirmation on the new socket, even while other Agents are reporting.
+type RunConfirmation = { claimId: string; connectionId: string; at: number };
 const runConfirmationStore = globalThis as typeof globalThis & {
-  echoEvalRunConfirmation?: { claimId: string; connectionId: string; at: number };
+  echoEvalRunConfirmations?: Map<string, RunConfirmation>;
 };
+const runConfirmations = runConfirmationStore.echoEvalRunConfirmations ??= new Map<string, RunConfirmation>();
 
 function pythonBin(): string {
   return process.env.ECHO_EVAL_PYTHON || (process.platform === "win32" ? "python" : "python3");
@@ -324,6 +327,11 @@ function schedulePendingReviews(job: JobMeta) {
 
 export function writeJob(job: JobMeta, confirmed = false): void {
   persistJob(job);
+  const remote = job.remote;
+  if (job.status !== "running" && remote?.agentId && remote.claimId &&
+      runConfirmations.get(remote.agentId)?.claimId === remote.claimId) {
+    runConfirmations.delete(remote.agentId);
+  }
   schedulePendingReviews(job);
   syncStreams(job, confirmed);
   if (cloudMode()) notifyAgentGateway("job");
@@ -728,7 +736,7 @@ export function confirmResumableRun(
   if (job?.status !== "running" || !remote?.resumableRun || remote.agentId !== agentId ||
       remote.claimId !== claimId || remote.attempt !== attempt) return null;
 
-  runConfirmationStore.echoEvalRunConfirmation = { claimId, connectionId, at: Date.now() };
+  runConfirmations.set(agentId, { claimId, connectionId, at: Date.now() });
   syncStreams(job, true);
   return { command: remote.command ?? null };
 }
@@ -737,7 +745,7 @@ function getRunRecoveryState(job: JobMeta): JobRecoveryState | undefined {
   const remote = job.remote;
   if (job.status !== "running" || !remote?.resumableRun || !remote.claimId || !remote.agentId) return;
   if (remote.command === "stop") return "stop_pending";
-  const confirmation = runConfirmationStore.echoEvalRunConfirmation;
+  const confirmation = runConfirmations.get(remote.agentId);
   if (confirmation?.claimId !== remote.claimId || Date.now() - confirmation.at >= runConfirmationTimeoutMs ||
       getAgentState(remote.agentId)?.connectionId !== confirmation.connectionId) return "waiting_agent";
 }
@@ -881,11 +889,48 @@ export function listJobsForMetrics(...metrics: JobMetric[]): JobMeta[] {
     .map((job) => metrics.every((metric) => readJobMetric(job, metric) !== undefined) ? job : hydrateJob(job, false));
 }
 
+export function jobTargetsAgent(job: JobMeta, agentId: string): boolean {
+  return (job.remote?.agentId ?? job.remote?.targetAgentId) === agentId;
+}
+
+function* activeRunJobs(agentId?: string, allowUnassigned = false): Generator<JobMeta> {
+  for (const job of storedRunJobs()) {
+    if (job.status !== "queued" && job.status !== "running") continue;
+    // Untargeted legacy jobs can be claimed by a free Agent, but don't reserve all devices.
+    const unassigned = job.status === "queued" && job.remote && !job.remote.targetAgentId && !job.remote.agentId;
+    if (agentId && !jobTargetsAgent(job, agentId) && !(allowUnassigned && unassigned)) continue;
+    reconcileStaleRunningJob(job);
+    if (job.status === "running" || job.status === "queued") yield job;
+  }
+}
+
+export function listActiveRemoteJobs(agentId: string): JobMeta[] {
+  return [...activeRunJobs(agentId, true)].sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
+}
+
 export function agentHasActiveJob(agentId: string, includeQueued = false): boolean {
-  return listJobs({ includeMetrics: false, includeAgentTasks: true }).some(({ status, remote }) =>
-    (status === "running" && (remote?.agentId === agentId || remote?.targetAgentId === agentId)) ||
-    (includeQueued && status === "queued" && remote?.targetAgentId === agentId)
-  );
+  for (const job of activeRunJobs(agentId)) {
+    if (includeQueued || job.status === "running") return true;
+  }
+  return false;
+}
+
+function otherDeviceActivity(agentId: string): string | undefined {
+  if (liveBusy(agentId)) return "该设备正在实时体验，请结束体验或选择其他设备。";
+  const connection = getAgentState(agentId)?.connectionId;
+  if (connection && pendingAgentEnvCheck(agentId, connection)) return "该设备正在检查环境，请稍后再试或选择其他设备。";
+}
+
+export class DeviceBusyError extends Error {}
+
+// Keep the check and the first queued write synchronous in the single cloud
+// process. This also covers two tabs submitting before the first Agent claim.
+function assertDeviceAvailable(agentId: string): void {
+  if (agentHasActiveJob(agentId, true)) {
+    throw new DeviceBusyError(`设备 ${agentId} 已有排队或运行中的任务，请等待任务结束或选择其他设备。`);
+  }
+  const reason = otherDeviceActivity(agentId);
+  if (reason) throw new DeviceBusyError(reason);
 }
 
 function calculateJobVerdicts(job: JobMeta) {
@@ -964,24 +1009,35 @@ export function listJobSummaries() {
 
 export type JobSummary = ReturnType<typeof listJobSummaries>[number];
 
-function findActiveRunJob(includeAgentTasks: boolean): JobMeta | null {
-  for (const job of storedRunJobs()) {
-    if (!includeAgentTasks && job.taskType === "agent-task") continue;
-    reconcileStaleRunningJob(job);
-    if (job.status === "queued" || job.status === "running") return job;
+function findActiveRunJob(agentId?: string): JobMeta | null {
+  let queued: JobMeta | null = null;
+  for (const job of activeRunJobs(agentId)) {
+    if (!agentId && job.taskType === "agent-task") continue;
+    if (job.status === "running") return job;
+    queued ??= job;
   }
-  return null;
+  return queued;
 }
 
 export function hasActiveRunJob(): boolean {
-  return findActiveRunJob(true) !== null;
+  return !activeRunJobs().next().done;
 }
 
-export function readActiveRunJob(id?: string): JobMeta | null {
-  const job = id ? readStoredRunJob(id) : findActiveRunJob(false);
-  if (!job || job.taskType === "agent-task" || (job.status !== "queued" && job.status !== "running")) return null;
-  const current = hydrateJob(job, true);
-  return current.status === "queued" || current.status === "running" ? current : null;
+export function readActiveRunJob(id?: string, agentId?: string): {job: JobMeta | null; busy?: boolean; reason?: string} {
+  let job = id ? readStoredRunJob(id) : findActiveRunJob(agentId);
+  if (agentId && id && (!job || !jobTargetsAgent(job, agentId) || !["running", "queued"].includes(job.status))) {
+    job = findActiveRunJob(agentId);
+  }
+  if (job && job.status !== "queued" && job.status !== "running") job = null;
+  if (job?.taskType === "agent-task") {
+    return agentId ? { job: null, busy: true, reason: "该设备正在执行探索式评测，请等待任务结束或选择其他设备。" } : { job: null };
+  }
+  if (job) {
+    const current = hydrateJob(job, true);
+    if (current.status === "queued" || current.status === "running") return { job: current };
+  }
+  const reason = agentId && otherDeviceActivity(agentId);
+  return reason ? { job: null, busy: true, reason } : { job: null };
 }
 
 function newJobId(): string {
@@ -992,6 +1048,7 @@ function newJobId(): string {
 
 export function queueCloudAgentTask(task: string, agentId?: string, selection?: AgentTaskSelection, options: AgentTaskOptions = { goal: "", useTextInterface: true }): JobMeta {
   const targetAgentId = selectReadyCloudAgent(agentId, { agentTask: true, agentTaskCoverage: Boolean(selection), agentTaskOptions: Boolean(options.goal || !options.useTextInterface) });
+  assertDeviceAvailable(targetAgentId);
   const job: JobMeta = {
     id: newJobId(), taskType: "agent-task", agentTask: { task, selection, options, events: [] },
     datasetId: "", datasetName: "任务式评测", caseId: null, backend: "vl",
@@ -1161,18 +1218,15 @@ export function createAndStartJob(opts: {
   if (opts.forceDemo || process.env.ECHO_EVAL_DEMO === "1") {
     return ensureDemoJob();
   }
-  if (!cloudMode() && hasActiveAgentTask()) {
-    throw new Error("任务式评测正在使用 S50，请先停止后再开测");
-  }
-
-  // Lazy import to avoid circular init with calibrate-jobs.
-  // eslint-disable-next-line @typescript-eslint/no-require-imports -- break jobs↔calibrate-jobs cycle
-  const { hasActiveCalibrateJob } = require("./calibrate-jobs") as typeof import("./calibrate-jobs");
-  if (hasActiveCalibrateJob()) {
-    throw new Error("有预置校准任务正在运行，请先停止后再开测（设备互斥）");
-  }
-  if (!cloudMode() && hasActiveRunJob()) {
-    throw new Error("已有测试任务在运行");
+  if (!cloudMode()) {
+    if (hasActiveAgentTask()) throw new Error("任务式评测正在使用 S50，请先停止后再开测");
+    // Calibration is only available on the local runner.
+    // eslint-disable-next-line @typescript-eslint/no-require-imports -- break jobs↔calibrate-jobs cycle
+    const { hasActiveCalibrateJob } = require("./calibrate-jobs") as typeof import("./calibrate-jobs");
+    if (hasActiveCalibrateJob()) {
+      throw new Error("有预置校准任务正在运行，请先停止后再开测（设备互斥）");
+    }
+    if (hasActiveRunJob()) throw new Error("已有测试任务在运行");
   }
 
   const { meta: ds, absolutePath: datasetPath } = resolveDownload(opts.datasetId);
@@ -1193,6 +1247,7 @@ export function createAndStartJob(opts: {
     : undefined;
 
   if (ds.kind === "dialogue-voice" && !targetAgentId) throw Error("主对话云端任务需要 Windows Agent");
+  if (targetAgentId) assertDeviceAvailable(targetAgentId);
   const id = newJobId();
   const dir = jobDir(id);
   ensureDir(dir);
@@ -1354,7 +1409,6 @@ function rerunTargetAgent(job: JobMeta): string {
   const agentId = target ?? (previous && getCloudAgent(previous)?.enabled ? previous : undefined);
   const wakeCheckControl = needsWakeCheckControl(job);
   if (!agentId) return selectReadyCloudAgent(undefined, { wakeCheckControl });
-  if (liveBusy(agentId)) throw new Error("现场设备正在实时体验，请结束体验后再重跑");
   const state = wakeCheckControl ? getAgentState(agentId) : null;
   if (state && state.wakeCheckControl !== true) {
     throw new Error("原任务的现场 Agent 不支持所选唤醒确认方式，请更新 Agent");
@@ -1370,16 +1424,12 @@ export function rerunJobOverwrite(
   jobId: string,
   { mode, caseId }: { mode: JobRerunMode; caseId?: string }
 ): JobMeta {
-  if (!cloudMode() && hasActiveAgentTask()) {
-    throw new Error("任务式评测正在使用 S50，请先停止后再重跑");
-  }
-  if (!cloudMode() && hasActiveRunJob()) {
-    throw new Error("已有测试任务在运行，请先停止");
-  }
-  // eslint-disable-next-line @typescript-eslint/no-require-imports -- break jobs↔calibrate-jobs cycle
-  const { hasActiveCalibrateJob } = require("./calibrate-jobs") as typeof import("./calibrate-jobs");
-  if (hasActiveCalibrateJob()) {
-    throw new Error("有预置校准任务正在运行，请先停止");
+  if (!cloudMode()) {
+    if (hasActiveAgentTask()) throw new Error("任务式评测正在使用 S50，请先停止后再重跑");
+    if (hasActiveRunJob()) throw new Error("已有测试任务在运行，请先停止");
+    // eslint-disable-next-line @typescript-eslint/no-require-imports -- break jobs↔calibrate-jobs cycle
+    const { hasActiveCalibrateJob } = require("./calibrate-jobs") as typeof import("./calibrate-jobs");
+    if (hasActiveCalibrateJob()) throw new Error("有预置校准任务正在运行，请先停止");
   }
 
   const job = readJob(jobId);
@@ -1390,6 +1440,7 @@ export function rerunJobOverwrite(
     throw new Error("任务仍在运行");
   }
   const targetAgentId = job.remote || cloudMode() ? rerunTargetAgent(job) : undefined;
+  if (targetAgentId) assertDeviceAvailable(targetAgentId);
   if (job.background) validateBackgroundPlan(job.background);
 
   const results = [...(job.results || [])];

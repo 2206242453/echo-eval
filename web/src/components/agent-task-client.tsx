@@ -15,6 +15,13 @@ const selectClassName = "block h-10 w-full rounded-md border border-input bg-bac
 
 type RecentTask = Pick<AgentTaskSummary, "id" | "task" | "startedAt" | "goal">;
 
+function taskUrl(agentId: string, id?: string) {
+  const params = new URLSearchParams();
+  if (agentId) params.set("agentId", agentId);
+  if (id) params.set("id", id);
+  return params.size ? `/api/agent-tasks?${params}` : "/api/agent-tasks";
+}
+
 async function requestJob(url: string, options?: RequestInit): Promise<AgentTaskView | null> {
   const response = await fetch(url, { ...options, cache: "no-store" });
   const body = await response.json().catch(() => null) as { job?: AgentTaskView | null; error?: string } | null;
@@ -77,18 +84,22 @@ export function AgentTaskClient({ apps, cloud, initialHistory }: { apps: string[
   const [connectionError, setConnectionError] = useState("");
   const [pickedId, setPickedId] = useState("");
   const { devices, loadError } = useCloudDevices(cloud);
-  const supportedDevices = (devices ?? []).filter(({ enabled, online, deviceOk, agentTask, agentTaskCoverage, agentTaskOptions }) =>
-    enabled && online && deviceOk && (agentTaskCoverage || (isActive(job) && agentTask && job?.selection === undefined)) &&
-    (isActive(job) || (!goal.trim() && useTextInterface) || agentTaskOptions),
+  const supportedDevices = (devices ?? []).filter(({ enabled, online, deviceOk, agentTask }) =>
+    enabled && online && deviceOk && agentTask,
   );
   const active = isActive(job);
-  const canStart = !loading && !operation && !active && (scope !== "app" || apps.includes(app));
   const activeId = active ? job?.id : undefined;
-  const runningAgentId = active ? job?.agentId : undefined;
-  const selectedDevice = selectedCloudDevice(supportedDevices, runningAgentId ?? pickedId);
+  const selectedDevice = selectedCloudDevice(supportedDevices, pickedId);
+  const agentId = pickedId || selectedDevice?.agentId || "";
+  const needsUpdate = selectedDevice && (!selectedDevice.agentTaskCoverage ||
+    ((goal.trim() || !useTextInterface) && !selectedDevice.agentTaskOptions));
+  const canStart = !loading && !operation && !active && (scope !== "app" || apps.includes(app)) &&
+    (!cloud || (selectedDevice && !needsUpdate));
   const deviceHelp = loadError ? "暂时无法读取现场设备，正在重连。"
     : !devices ? "正在读取现场设备…"
     : !supportedDevices.length ? "暂无可用设备。请更新并启动支持范围评测的现场 Agent，再连接 S50。"
+    : needsUpdate && !active ? "请更新现场 Agent 以支持所选评测范围和输入方式。"
+    : !selectedDevice ? "请选择现场设备查看或启动任务。"
     : undefined;
 
   useEffect(() => {
@@ -96,32 +107,33 @@ export function AgentTaskClient({ apps, cloud, initialHistory }: { apps: string[
     const { id, task, startedAt, goal } = job;
     setHistory((previous) => previous[0]?.id === id ? previous : [
       { id, task, startedAt, goal }, ...previous.filter((entry) => entry.id !== id),
-    ].slice(0, AGENT_RECENT_HISTORY_LIMIT));
+    ].sort((a, b) => Date.parse(b.startedAt) - Date.parse(a.startedAt)).slice(0, AGENT_RECENT_HISTORY_LIMIT));
   }, [job]);
 
   useEffect(() => {
+    if (cloud && !agentId) return;
+    // Keep the first automatic selection stable when other devices connect.
+    if (cloud) setPickedId(agentId);
     const controller = new AbortController();
-    requestJob("/api/agent-tasks", { signal: controller.signal }).then((current) => {
+    requestJob(taskUrl(agentId), { signal: controller.signal }).then((current) => {
       if (controller.signal.aborted) return;
       setJob(current);
       setUseTextInterface(current?.useTextInterface ?? true);
       setGoal(current?.goal ?? "");
-      if (current?.selection) {
-        setScope(current.selection.scope);
-        if (current.selection.scope === "app") setApp(apps.includes(current.selection.app) ? current.selection.app : "");
-      }
+      setScope(current?.selection?.scope ?? "home");
+      setApp(current?.selection?.scope === "app" && apps.includes(current.selection.app) ? current.selection.app : "");
     }).catch((err: Error) => {
       if (!controller.signal.aborted) setConnectionError(err.message);
     }).finally(() => {
       if (!controller.signal.aborted) setLoading(false);
     });
     return () => controller.abort();
-  }, [apps]);
+  }, [apps, cloud, agentId]);
 
   useEffect(() => {
     if (!activeId || operation) return;
     const controller = new AbortController();
-    const url = `/api/agent-tasks?id=${encodeURIComponent(activeId)}`;
+    const url = taskUrl(agentId, activeId);
     let timer: ReturnType<typeof setTimeout> | undefined;
 
     async function poll() {
@@ -142,11 +154,11 @@ export function AgentTaskClient({ apps, cloud, initialHistory }: { apps: string[
       controller.abort();
       clearTimeout(timer);
     };
-  }, [activeId, operation]);
+  }, [activeId, agentId, operation]);
 
   async function start(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!canStart || (cloud && !selectedDevice)) return;
+    if (!canStart) return;
     setOperation("start");
     setActionError("");
     try {
@@ -170,7 +182,7 @@ export function AgentTaskClient({ apps, cloud, initialHistory }: { apps: string[
     setOperation("stop");
     setActionError("");
     try {
-      setJob(await requestJob(`/api/agent-tasks?id=${encodeURIComponent(activeId)}`, { method: "DELETE" }));
+      setJob(await requestJob(taskUrl(agentId, activeId), { method: "DELETE" }));
     } catch (err) {
       setActionError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -189,8 +201,14 @@ export function AgentTaskClient({ apps, cloud, initialHistory }: { apps: string[
         <CardContent className="px-4 pb-4 sm:px-5 sm:pb-5">
           <form className="space-y-3 md:space-y-4" onSubmit={start}>
             {cloud && <CloudDeviceSelect id="agent-task-device" label="现场设备" devices={supportedDevices}
-              value={selectedDevice?.agentId ?? ""} disabled={active || operation !== null || !supportedDevices.length}
-              help={deviceHelp} onChange={setPickedId} />}
+              value={selectedDevice?.agentId ?? ""} disabled={operation !== null || !supportedDevices.length}
+              help={deviceHelp} onChange={(id) => {
+                setLoading(true);
+                setJob(null);
+                setActionError("");
+                setConnectionError("");
+                setPickedId(id);
+              }} />}
             <fieldset disabled={loading || active || operation !== null} className="grid grid-cols-2 gap-3 md:grid-cols-1">
               <div className={scope === "app" ? "min-w-0 space-y-1.5" : "col-span-full space-y-1.5"}>
                 <Label htmlFor="agent-task-scope">评测对象</Label>
@@ -222,7 +240,7 @@ export function AgentTaskClient({ apps, cloud, initialHistory }: { apps: string[
               </label>
             </fieldset>
             <div className="flex flex-wrap gap-2">
-              <Button type="submit" disabled={!canStart || (cloud && !selectedDevice)}>
+              <Button type="submit" disabled={!canStart}>
                 <Play className="size-4" aria-hidden="true" />{operation === "start" ? "正在启动…" : "开始执行"}
               </Button>
               {active && <Button type="button" variant="outline" disabled={operation !== null || job?.stopRequested} onClick={() => void stop()}>
@@ -236,7 +254,7 @@ export function AgentTaskClient({ apps, cloud, initialHistory }: { apps: string[
       <RecentAgentHistory tasks={history} />
       </div>
 
-      <AgentTaskExecution job={job} loading={loading} connectionError={connectionError} />
+      <AgentTaskExecution job={job} loading={loading && (!cloud || !!agentId)} connectionError={connectionError} />
     </div>
   );
 }

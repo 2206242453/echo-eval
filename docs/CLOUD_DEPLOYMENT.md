@@ -1,6 +1,6 @@
 # Echo Eval 上云部署指南
 
-当前代码支持单台 Linux 云主机和多台 Windows 现场笔记本。浏览器通过 HTTPS 访问云端，笔记本 Agent 通过同端口的 WSS 接入。任务通知、暂停和停止、测试进度、模型评判请求和证据文件均在 WebSocket 上传输。在「开始测试」选择在线且已连接 S50 的设备，任务交给该设备的 Agent。云端同一时间执行一个测试任务。Agent 在现场通过局域网 ADB 控制 S50，负责语音外放、录屏、抽帧和读取 SecPerf。
+当前代码支持单台 Linux 云主机和多台 Windows 现场笔记本。浏览器通过 HTTPS 访问云端，笔记本 Agent 通过同端口的 WSS 接入。任务通知、暂停和停止、测试进度、模型评判请求和证据文件均在 WebSocket 上传输。在「开始测试」选择在线且已连接 S50 的设备，任务交给该设备的 Agent。不同设备可以并行测试。Agent 在现场通过局域网 ADB 控制 S50，负责语音外放、录屏、抽帧和读取 SecPerf。
 
 更新「探索式评测」时，先更新并重启云端，再更新现场 Agent。新版 Agent 会回传操作队列、模型阶段和人工复核所需的逐步结果。使用打包版的现场笔记本需替换新版 EchoEvalAgent.exe。
 
@@ -11,7 +11,7 @@
 | 构建 | Next.js 已锁定到 `15.5.29`，涵盖 App Router 中间件鉴权修复。 | 启动日志确认版本已更新。门户访问可限制在团队公网地址范围内。 |
 | 上传 | Agent 通过 WebSocket 分块传输证据。控制台上传由中间件限制为 25 MiB。 | 单个 Agent 证据文件上限为 256 MiB，模型请求上限为 24 MiB。 |
 | 首轮联调前 | 云端保存的部分运行默认值只更新网页。实测修改步骤等待和唤醒开关，两项都未进入未手动改过参数的任务。Agent 会使用现场 YAML 补齐缺项。 | 试运行以现场 YAML 为准，开测时显式调整本次参数。长期修复是在创建任务时把云端有效运行参数整体快照下发，ADB 地址、工具路径和音频设备继续由现场配置。 |
-| 运行限制 | 云端通过长连接推送任务和控制状态。同一时间只有一个活动任务，异常退出后任务会保留原设备的领用。 | 恢复已领用任务时使用原笔记本。异常退出按第 6 节恢复。 |
+| 运行限制 | 每个 Agent 同时执行一个任务。排队、暂停、等待重连和等待停止确认时仍占用该设备。 | 为每台笔记本设置唯一的 Agent ID，分别连接不同的 S50。重跑时使用原设备。异常退出按第 6 节恢复。 |
 
 依据：[Next.js 官方安全公告](https://github.com/vercel/next.js/security/advisories/GHSA-267c-6grr-h53f)、[v15.5.29 发布说明](https://github.com/vercel/next.js/releases/tag/v15.5.29)、[Next.js 15 请求体限制](https://nextjs.org/docs/15/pages/api-reference/config/next-config-js/middlewareClientMaxBodySize)。
 
@@ -193,7 +193,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\build-agent-exe.ps
 
 | 现象 | 检查 |
 | --- | --- |
-| 云端有任务，一直显示排队 | 检查 Agent 配置的云端地址、ECS 入方向规则、Agent ID 与令牌，以及 S50 的 ADB 连接。另一个活动任务也会让新任务继续排队。 |
+| 云端有任务，一直显示排队 | 检查指定设备的 Agent 配置、ECS 入方向规则、Agent ID 与令牌，以及 S50 的 ADB 连接。切换设备只会切换页面展示的任务，已排队的任务仍由原设备领取。 |
 | `401` 或浏览器提交返回 `403` | Agent 的 Bearer 和网页 Basic 凭据是两套。确认代理保留认证头，`ECHO_EVAL_PUBLIC_ORIGIN` 与浏览器地址一致。 |
 | 大录屏上传 `409` 或 `413` | 对照 Next 日志是否有 `Request body exceeded`，确认实际运行版本、代理请求体限制和应用文件上限。大于 256 MiB 的单件证据保留在现场，详情会标记。 |
 | 模型 `400`、`413`、`502` 或 `504` | 查请求体限制、Base URL、模型是否支持图片、密钥、云主机出网和代理超时。模型代理应用侧约 125 秒截止，并限制单次请求为 24 MiB。 |

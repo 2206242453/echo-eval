@@ -3,7 +3,7 @@ import path from "node:path";
 import { isFinalAgentVerification, type AgentCandidate, type AgentCoverage, type AgentEvent, type AgentStepVerdict, type AgentTaskHistoryPage, type AgentTaskOptions, type AgentTaskSelection, type AgentTaskStatus, type AgentTaskSummary, type AgentTaskView } from "./agent-task-types";
 import type { CloudSecperfEvidence, SecPerfRawLogs } from "./secperf-cloud-types";
 import { cloudMode } from "./cloud-mode";
-import { cancelJob, jobDir, listJobs, queueCloudAgentTask, readJob, writeJob, type JobMeta } from "./jobs";
+import { cancelJob, jobDir, jobTargetsAgent, listJobs, queueCloudAgentTask, readJob, writeJob, type JobMeta } from "./jobs";
 
 const taskIdPattern = /^job_[0-9A-Za-z_-]{1,96}$/;
 const maxSteps = 12;
@@ -266,7 +266,7 @@ function toSummary(job: JobMeta): AgentTaskSummary | null {
     id: job.id, task: job.agentTask.task, selection: job.agentTask.selection, status,
     goal: job.agentTask.options?.goal ?? "", useTextInterface: job.agentTask.options?.useTextInterface ?? true, startedAt: job.startedAt ?? job.createdAt,
     finishedAt: job.finishedAt,
-    agentId: job.remote?.targetAgentId ?? job.remote?.agentId,
+    agentId: job.remote?.agentId ?? job.remote?.targetAgentId,
     reason: job.note || job.error || (result?.outcome === status ? result?.reason : undefined),
   };
 }
@@ -280,10 +280,14 @@ function toView(job: JobMeta): AgentTaskView | null {
   };
 }
 
-function findAgentTask(id: string): JobMeta | null {
+function matchesAgentTask(job: JobMeta, agentId?: string): boolean {
+  return job.taskType === "agent-task" && (agentId === undefined || jobTargetsAgent(job, agentId));
+}
+
+function findAgentTask(id: string, agentId?: string): JobMeta | null {
   if (!taskIdPattern.test(id)) return null;
   const job = readJob(id, { includeAgentTasks: true });
-  return job?.taskType === "agent-task" ? job : null;
+  return job && matchesAgentTask(job, agentId) ? job : null;
 }
 
 export function setCloudAgentStepVerdict(
@@ -308,17 +312,14 @@ export function setCloudAgentStepVerdict(
 export function startCloudAgentTask(task: string, agentId?: string, selection?: AgentTaskSelection, options: AgentTaskOptions = { goal: "", useTextInterface: true }): AgentTaskView {
   if (!cloudMode()) throw new Error("任务式评测需要云端运行模式");
   if (!eventText(task, 1000)) throw new Error("请输入 1 到 1000 个字符的任务");
-  const active = listJobs({ includeMetrics: false, includeAgentTasks: true }).find(
-    (job) => job.taskType === "agent-task" && (job.status === "queued" || job.status === "running"),
-  );
-  if (active) throw new Error("已有任务式评测在运行，请先等待或停止该任务。");
+  // The queue enforces the same per-device reservation for all cloud task types.
   return toView(queueCloudAgentTask(task, agentId, selection, options))!;
 }
 
-export function readCloudAgentTask(id?: string): AgentTaskView | null {
+export function readCloudAgentTask(id?: string, agentId?: string): AgentTaskView | null {
   const job = id === undefined
-    ? listJobs({ includeMetrics: false, includeAgentTasks: true }).find((entry) => entry.taskType === "agent-task")
-    : findAgentTask(id);
+    ? listJobs({ includeMetrics: false, includeAgentTasks: true }).find((entry) => matchesAgentTask(entry, agentId))
+    : findAgentTask(id, agentId);
   return job ? toView(job) : null;
 }
 
@@ -336,8 +337,8 @@ export function listCloudAgentTaskHistory(requestedPage: number, pageSize = 20):
   return { items: history.slice(offset, offset + size), page, pageSize: size, total, totalPages };
 }
 
-export function stopCloudAgentTask(id: string): AgentTaskView | null {
-  if (!findAgentTask(id)) return null;
+export function stopCloudAgentTask(id: string, agentId?: string): AgentTaskView | null {
+  if (!findAgentTask(id, agentId)) return null;
   const job = cancelJob(id, { includeAgentTasks: true });
   return job ? toView(job) : null;
 }

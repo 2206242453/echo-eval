@@ -11,8 +11,13 @@ export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 export function GET(request: Request) {
-  const id = new URL(request.url).searchParams.get("id");
-  const job = cloudMode() ? readCloudAgentTask(id ?? undefined) : readAgentTask(id ?? undefined);
+  const params = new URL(request.url).searchParams;
+  const id = params.get("id");
+  const agentId = params.get("agentId") ?? undefined;
+  if (agentId !== undefined && !validAgentId(agentId)) {
+    return NextResponse.json({ error: "无效的现场设备" }, { status: 400 });
+  }
+  const job = cloudMode() ? readCloudAgentTask(id ?? undefined, agentId) : readAgentTask(id ?? undefined);
   if (id && !job) return NextResponse.json({ error: "找不到该任务" }, { status: 404 });
   return NextResponse.json({ job }, { headers: { "Cache-Control": "no-store" } });
 }
@@ -61,9 +66,14 @@ export async function POST(request: Request) {
 }
 
 export function DELETE(request: Request) {
-  const id = new URL(request.url).searchParams.get("id");
+  const params = new URL(request.url).searchParams;
+  const id = params.get("id");
   if (!id) return NextResponse.json({ error: "缺少任务 ID" }, { status: 400 });
-  const job = cloudMode() ? stopCloudAgentTask(id) : stopAgentTask(id);
+  const agentId = params.get("agentId") ?? undefined;
+  if (agentId !== undefined && !validAgentId(agentId)) {
+    return NextResponse.json({ error: "无效的现场设备" }, { status: 400 });
+  }
+  const job = cloudMode() ? stopCloudAgentTask(id, agentId) : stopAgentTask(id);
   if (!job) return NextResponse.json({ error: "找不到该任务" }, { status: 404 });
   return NextResponse.json({ job });
 }

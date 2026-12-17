@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { readJob, rerunJobOverwrite } from "@/lib/jobs";
+import { DeviceBusyError, readJob, rerunJobOverwrite } from "@/lib/jobs";
 import { checkBackgroundPlan } from "@/lib/concurrency-check";
 
 export const runtime = "nodejs";
@@ -31,6 +31,6 @@ export async function POST(req: Request, ctx: { params: Promise<{ id: string }> 
     });
     return NextResponse.json(job);
   } catch (e) {
-    return NextResponse.json({ error: String(e) }, { status: 400 });
+    return NextResponse.json({ error: String(e) }, { status: e instanceof DeviceBusyError ? 409 : 400 });
   }
 }

@@ -14,7 +14,7 @@ import { beijingIsoTimestamp } from "@/lib/beijing-time";
 import { authenticateAgentBearer } from "@/lib/cloud-agent-config";
 import { agentTaskImagePath, agentTaskResult, mergeAgentTaskEvents } from "@/lib/cloud-agent-task";
 import type { EnvCheckItem } from "@/lib/env-check";
-import { agentHasActiveJob, confirmResumableRun, jobDir, listJobs, markProgressInterrupted, mergeProgressForRerun, readJob, reconcileOfflineAgentJobs, resolveJobDataset, writeFinishedJob, writeJob, type JobMeta, type JobProgress, type JobCaseResult } from "@/lib/jobs";
+import { agentHasActiveJob, confirmResumableRun, jobDir, listActiveRemoteJobs, markProgressInterrupted, mergeProgressForRerun, readJob, reconcileOfflineAgentJobs, resolveJobDataset, writeFinishedJob, writeJob, type JobMeta, type JobProgress, type JobCaseResult } from "@/lib/jobs";
 import { repoRoot, webDataRoot } from "@/lib/paths";
 import { runPythonSettings } from "@/lib/python-settings";
 import { needsWakeCheckControl } from "@/lib/run-wake-check";
@@ -188,7 +188,7 @@ export async function POST(req: Request) {
     if (liveBusy(agentId)) {
       return json({ ready: false, command: null, liveSession: liveAssignment(agentId, connectionId) });
     }
-    const jobs = listJobs({ includeMetrics: false, includeAgentTasks: true }).filter((job) => job.remote);
+    const jobs = listActiveRemoteJobs(agentId);
     const active = jobs.find((job) => job.status === "running");
     const ownJob = active?.remote?.agentId === agentId ? active : undefined;
     const check = state.envCheckSupported ? pendingAgentEnvCheck(agentId, connectionId) : null;
@@ -240,7 +240,7 @@ export async function POST(req: Request) {
     if (previousDeviceOk !== deviceOk) console.info("[cloud-agent] S50 state changed", { at: onlineAt, agentId, deviceOk });
     if (body.action === "heartbeat") return json({ ok: true });
     if (liveBusy(agentId) || pendingAgentEnvCheck(agentId, connectionId)) return json({ job: null });
-    const jobs = listJobs({ includeMetrics: false, includeAgentTasks: true }).filter((job) => job.remote);
+    const jobs = listActiveRemoteJobs(agentId);
     const active = jobs.find((job) => job.status === "running");
     if (active) return json({ job: null, blocked: active.id });
     if (body.deviceOk !== true) return json({ job: null });
@@ -278,7 +278,7 @@ export async function POST(req: Request) {
   }
 
   if (body.action === "recover") {
-    const active = listJobs({ includeMetrics: false, includeAgentTasks: true })
+    const active = listActiveRemoteJobs(agentId)
       .find((entry) => entry.status === "running" && entry.remote?.agentId === agentId);
     if (!active?.remote?.claimId) return json({ job: null });
     return json({ job: {

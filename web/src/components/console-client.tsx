@@ -124,6 +124,13 @@ type Job = {
   remote?: RemoteRun;
 };
 
+type RunActivity = {
+  agentId: string;
+  job: Job | null;
+  busyReason?: string;
+  unavailable?: boolean;
+};
+
 type CoverageStep = {
   index: number;
   text: string;
@@ -341,10 +348,18 @@ export function ConsoleClient({ section, cloud = false }: { section: ConsoleSect
   const [libPreviewError, setLibPreviewError] = useState("");
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState("");
-  const [active, setActive] = useState<Job | null>(null);
-  const activeJobId = active?.id;
   const { devices: agents, loadError: agentLoadError } = useCloudDevices(cloud && section === "run");
   const [pickedAgentId, setPickedAgentId] = useState("");
+  const readyAgents = !agentLoadError && agents
+    ? agents.filter(({ enabled, online, deviceOk }) => enabled && online && deviceOk === true)
+    : [];
+  const selectedAgent = selectedCloudDevice(readyAgents, pickedAgentId);
+  const selectedAgentId = selectedAgent?.agentId ?? "";
+  const [activity, setActivity] = useState<RunActivity | null>(null);
+  // Never show controls for the previous device while a new request is in flight.
+  const currentActivity = activity?.agentId === selectedAgentId ? activity : null;
+  const active = currentActivity?.job ?? null;
+  const activeJobId = active?.id;
   const [concurrency, setConcurrency] = useState("1");
   const [calJob, setCalJob] = useState<CalibrateJob | null>(null);
   const [coverage, setCoverage] = useState<CoverageReport | null>(null);
@@ -973,24 +988,35 @@ export function ConsoleClient({ section, cloud = false }: { section: ConsoleSect
   }, [mounted, section, refreshDatasets, refreshParamDefaults, loadTtsVoices, refreshTtsLibrary, pushLog]);
 
   useEffect(() => {
-    if (section !== "run") return;
+    if (section !== "run" || (cloud && !selectedAgentId)) return;
     const controller = new AbortController();
-    const url = "/api/runs?view=active" + (activeJobId ? `&id=${encodeURIComponent(activeJobId)}` : "");
+    const query = new URLSearchParams({ view: "active" });
+    if (cloud) query.set("agentId", selectedAgentId);
+    if (activeJobId) query.set("id", activeJobId);
     let timer: number | undefined;
 
     async function refreshActiveJob() {
       try {
-        const response = await fetch(url, { cache: "no-store", signal: controller.signal });
+        const response = await fetch(`/api/runs?${query}`, { cache: "no-store", signal: controller.signal });
         if (!response.ok) throw new Error(`HTTP ${response.status}`);
-        const { job } = (await response.json()) as { job: Job | null };
+        const { job, busy, reason } = (await response.json()) as { job: Job | null; busy?: boolean; reason?: string };
         if (!controller.signal.aborted) {
-          setActive((current) => activeJobId === current?.id ? job : current);
+          setActivity((current) => {
+            // A start/stop operation may have completed since the poll began.
+            if (current?.agentId === selectedAgentId && current.job?.id !== activeJobId) return current;
+            return { agentId: selectedAgentId, job, busyReason: busy && !job ? reason || "该设备正在使用中。" : undefined };
+          });
         }
       } catch (error) {
-        if (!controller.signal.aborted) pushLog(`读取进行中的任务失败 ${String(error)}`);
+        if (!controller.signal.aborted) {
+          pushLog(`读取进行中的任务失败 ${String(error)}`);
+          if (cloud) setActivity((current) => current?.agentId === selectedAgentId && current.job
+            ? current : { agentId: selectedAgentId, job: null, unavailable: true });
+        }
       } finally {
-        if (activeJobId && !controller.signal.aborted) {
-          timer = window.setTimeout(refreshActiveJob, 1000);
+        // Another browser may start a run on an idle cloud device.
+        if ((cloud || activeJobId) && !controller.signal.aborted) {
+          timer = window.setTimeout(refreshActiveJob, activeJobId ? 1000 : 5000);
         }
       }
     }
@@ -1001,7 +1027,7 @@ export function ConsoleClient({ section, cloud = false }: { section: ConsoleSect
       controller.abort();
       window.clearTimeout(timer);
     };
-  }, [activeJobId, pushLog, section]);
+  }, [activeJobId, cloud, pushLog, section, selectedAgentId]);
 
   useEffect(() => {
     if (section !== "calibrate" || !calJob || !["queued", "running"].includes(calJob.status)) return;
@@ -1107,23 +1133,29 @@ export function ConsoleClient({ section, cloud = false }: { section: ConsoleSect
 
   const calibrateRunning = !!(calJob && ["queued", "running"].includes(calJob.status));
   const runRunning = !!(active && ["queued", "running"].includes(active.status));
-  const readyAgents = !agentLoadError && agents
-    ? agents.filter(({ enabled, online, deviceOk }) => enabled && online && deviceOk === true)
-    : [];
-  const selectedAgent = selectedCloudDevice(readyAgents, pickedAgentId);
-  const selectedAgentId = selectedAgent?.agentId ?? "";
-  const activeAgentId = active?.remote?.targetAgentId ?? active?.remote?.agentId;
+  const activeAgentId = active?.remote?.agentId ?? active?.remote?.targetAgentId;
   const activeAgentName = agents?.find(({ agentId }) => agentId === activeAgentId)?.name;
-  const needsTestDevice = cloud && !selectedAgentId;
   const visibleDatasets = datasets.filter(({ label }) => {
     if (datasetLabelFilter === "all") return true;
     return datasetLabelFilter === "unlabeled" ? !label : label === datasetLabelFilter;
   });
-  const deviceHelp = agentLoadError ? "无法读取设备状态，正在重试。"
-    : !agents ? "正在读取设备…"
-      : !readyAgents.length ? "暂无在线且已连接 S50 的设备。"
-        : pickedAgentId && !selectedAgent ? "原来选择的设备已不可用，请重新选择。"
-          : !selectedAgent ? "请选择要执行本次测试的设备。" : "";
+
+  function getDeviceBlock() {
+    if (!cloud) return;
+    if (agentLoadError) return { status: "状态未知", reason: "无法读取设备状态，正在重试。" };
+    if (!agents) return { status: "查询中", reason: "正在读取设备…" };
+    if (!readyAgents.length) return { status: "无可用设备", reason: "暂无在线且已连接 S50 的设备。" };
+    if (!selectedAgent) return {
+      status: "未选择设备",
+      reason: pickedAgentId ? "原来选择的设备已不可用，请重新选择。" : "请选择要执行本次测试的设备。",
+    };
+    if (!currentActivity) return { status: "查询中", reason: "正在确认该设备的任务状态…" };
+    if (currentActivity.unavailable) return { status: "状态未知", reason: "读取设备任务状态失败，正在重试。" };
+    if (runRunning) return { status: "占用中", reason: "该设备已有测试任务，可切换到其他空闲设备。" };
+    if (currentActivity.busyReason) return { status: "占用中", reason: currentActivity.busyReason };
+  }
+  const deviceBlock = getDeviceBlock();
+  const deviceHelp = deviceBlock?.reason;
 
   const datasetPicker = (
     <div className="space-y-2">
@@ -1266,8 +1298,8 @@ export function ConsoleClient({ section, cloud = false }: { section: ConsoleSect
       setMsg("主对话追问等待秒数必须是正整数");
       return;
     }
-    if (!demo && needsTestDevice) {
-      setMsg("请选择可用的测试设备");
+    if (!demo && deviceBlock) {
+      setMsg(deviceBlock.reason);
       return;
     }
     if (!demo && calibrateRunning) {
@@ -1314,7 +1346,8 @@ export function ConsoleClient({ section, cloud = false }: { section: ConsoleSect
         router.push(`/runs/${encodeURIComponent(data.id)}`);
         return;
       }
-      setActive(data);
+      if (cloud) setPickedAgentId(selectedAgentId);
+      setActivity({ agentId: selectedAgentId, job: data });
       setMsg(
         data.note || (cloud
           ? `任务已启动：${data.id}。请在本页或「任务管理」查看进度。`
@@ -1358,13 +1391,13 @@ export function ConsoleClient({ section, cloud = false }: { section: ConsoleSect
           icon={pageIcon}
           actions={section === "run" ? (
             <>
-              <Button type="button" variant="outline" disabled={busy || runRunning} onClick={() => void startRun(true)}>
+              <Button type="button" variant="outline" disabled={busy || (!cloud && runRunning)} onClick={() => void startRun(true)}>
                 打开演示任务
               </Button>
               <Button
                 type="button"
-                disabled={busy || runRunning || calibrateRunning || needsAudioLibrary || needsTestDevice}
-                title={needsTestDevice ? "请选择测试设备" : needsAudioLibrary ? "请先预合成语音库音色" : calibrateRunning ? "请先停止预置校准" : undefined}
+                disabled={busy || runRunning || calibrateRunning || needsAudioLibrary || !!deviceBlock}
+                title={deviceHelp ?? (needsAudioLibrary ? "请先预合成语音库音色" : calibrateRunning ? "请先停止预置校准" : undefined)}
                 onClick={() => void startRun(false)}
               >
                 <Play aria-hidden="true" className="size-4" />{busy ? "处理中…" : "开始测试"}
@@ -1969,7 +2002,11 @@ export function ConsoleClient({ section, cloud = false }: { section: ConsoleSect
                       ) : null}
                     </>
                   ) : undefined}
-                  onChange={setPickedAgentId}
+                  onChange={(id) => {
+                    setPickedAgentId(id);
+                    setActivity(null);
+                    setMsg("");
+                  }}
                 />
               ) : null}
               {cloud && !voiceSelected && <ConcurrencyInput value={concurrency} onChange={setConcurrency} disabled={busy} />}
@@ -2372,7 +2409,9 @@ export function ConsoleClient({ section, cloud = false }: { section: ConsoleSect
           <CardHeader>
             <div className="flex items-center justify-between gap-2">
               <CardTitle className="flex items-center gap-2"><Activity className="size-4 text-primary" aria-hidden="true" />当前任务</CardTitle>
-              {active ? <RunStatusBadge status={active.status} completed={active.completed} pauseState={active.pauseState} recoveryState={active.recoveryState} /> : <Badge variant="outline">空闲</Badge>}
+              {active ? <RunStatusBadge status={active.status} completed={active.completed} pauseState={active.pauseState} recoveryState={active.recoveryState} /> : (
+                <Badge variant="outline">{deviceBlock?.status ?? "空闲"}</Badge>
+              )}
             </div>
             <CardDescription>
               {active
@@ -2389,14 +2428,16 @@ export function ConsoleClient({ section, cloud = false }: { section: ConsoleSect
             {!active ? (
               <div className="space-y-3 rounded-lg border border-dashed bg-muted/30 px-5 py-10 text-center">
                 <span className="mx-auto grid size-11 place-items-center rounded-xl bg-card text-primary shadow-sm" aria-hidden="true"><ListChecks className="size-5" /></span>
-                <p className="text-sm font-semibold">暂无进行中的任务</p>
+                <p className="text-sm font-semibold">{deviceHelp ?? "暂无进行中的任务"}</p>
                 <p className="text-sm text-muted-foreground">历史结果可在任务管理中查看。</p>
               </div>
             ) : (
               <>
                 {runRunning && !active.demo ? (
-                  <RunTaskControls job={active} phase={active.progress?.phase} disabled={busy} onUpdate={(job) => {
-                    setActive(job.status === "queued" || job.status === "running" ? job : null);
+                  <RunTaskControls key={active.id} job={active} phase={active.progress?.phase} disabled={busy} onUpdate={(job) => {
+                    setActivity((current) => current?.job?.id === job.id && current.agentId === selectedAgentId
+                      ? { agentId: selectedAgentId, job: job.status === "queued" || job.status === "running" ? job : null }
+                      : current);
                   }} />
                 ) : null}
                 {active.progress ? (

@@ -157,6 +157,7 @@ export default function GuidePage() {
           <GuideSection id="run">
             <div className="space-y-4">
               <p>在「开始测试」选好数据集和输入方式。填写用例编号可跑单条，留空则跑整份数据集。首次联调可先跑单条，也可用「打开演示任务」预览已有结果。</p>
+              {cloud && <p>不同设备可以同时执行任务。例如，设备 A 正在跑主对话时，切换到设备 B 即可启动秒控。「当前任务」随选择的设备切换，设备 A 会继续运行。每个 Agent 同时只能执行一个任务，请确保各自连接不同的 S50。</p>}
               {cloud && <p>秒控任务默认总并发数为 1。先在 <PageLink href="/concurrency">秒控并发管理</PageLink> 选择背景流、语料、轮间隔和回包超时，保存后做离线检查。使用开发提供的 PEM 客户端证书时，每路自动生成独立测试账号。开测时填 5 表示 1 台 S50 加 4 路背景请求，每路独立循环。任务详情可打开线程日志。背景流只统计业务回包，不参与真机评分和时延汇总。</p>}
               <p>「开启模型评判秒控结果」默认勾选，使用系统配置中的 <code>vl_eval</code> 评判。取消勾选后，有截图且预期结果非空即判 GUI 通过。「TTS MOS」默认关闭，「每条用例结束后将音量设为 0」默认勾选，可按需调整。</p>
               <p>用例表里的「等待时间」优先于页面的默认等待时间。开启时延统计后，可单独调整「指令执行等待窗口」。遇到支持的 App 开屏广告时，可尝试启用「打开 App 后尝试点击开屏广告的『跳过』」。</p>
@@ -213,7 +214,7 @@ export default function GuidePage() {
               </details>
               <details>
                 <summary className="cursor-pointer font-semibold">「开始测试」按钮不可用</summary>
-                <p className="mt-2 text-muted-foreground">检查是否已有测试或校准在运行。语音模式还需要至少一个已入库的音色。可去「预合成语音」生成音频，或切换到 ADB 文字模式。</p>
+                <p className="mt-2 text-muted-foreground">{cloud ? "检查所选设备是否在线、已连接 S50 且空闲。任务排队、暂停、等待重连或停止确认期间仍会占用原设备，可以选择其他空闲设备。" : "检查是否已有测试或校准在运行。"}秒控语音模式还需要至少一个已入库的音色。可去「预合成语音」生成音频，或切换到 ADB 文字模式。</p>
               </details>
               <details>
                 <summary className="cursor-pointer font-semibold">模型请求失败</summary>

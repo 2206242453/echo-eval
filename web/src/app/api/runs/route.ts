@@ -19,7 +19,12 @@ export async function GET(req: Request) {
   const params = new URL(req.url).searchParams;
   const view = params.get("view");
   if (view === "active") {
-    const job = readActiveRunJob(params.get("id") || undefined);
+    const agentId = params.get("agentId") ?? undefined;
+    if (agentId !== undefined && !validAgentId(agentId)) {
+      return NextResponse.json({ error: "无效的现场 Agent 标识" }, { status: 400 });
+    }
+    const active = readActiveRunJob(params.get("id") || undefined, cloudMode() ? agentId : undefined);
+    const { job } = active;
     if (job?.taskType === "dialogue-voice") {
       const attempt = job.remote?.attempt || 1;
       const dir = voiceAttempt(job.id, String(attempt));
@@ -28,7 +33,7 @@ export async function GET(req: Request) {
         voiceScoring: dir ? readVoiceScoring(dir, job.voiceScoringByAttempt?.[attempt]) : undefined,
       } });
     }
-    return NextResponse.json({ job });
+    return NextResponse.json(active);
   }
   if (view === "summary") {
     ensureDemoJob();
