@@ -6,6 +6,7 @@ import { pipeline } from "node:stream/promises";
 import { NextResponse } from "next/server";
 import { claimAgentEnvCheck, finishAgentEnvCheck, interruptAgentEnvCheck, pendingAgentEnvCheck, validEnvCheckId } from "@/lib/agent-env-check";
 import { connectAgentState, disconnectAgentState, getAgentState, reportedS50Ip, updateAgentState, type AgentState } from "@/lib/agent-state";
+import { endDeviceLive, liveAssignment, liveBusy } from "@/lib/live-session";
 import { isAgentBridgeRequest } from "@/lib/agent-bridge";
 import { suspendStreams } from "@/lib/concurrency";
 import { beijingIsoTimestamp } from "@/lib/beijing-time";
@@ -183,6 +184,9 @@ export async function POST(req: Request) {
     const state = getAgentState(agentId);
     if (state?.connectionId !== connectionId) return json({ ready: false, command: null });
     updateAgentState({ agentId, connectionId, onlineAt });
+    if (liveBusy(agentId)) {
+      return json({ ready: false, command: null, liveSession: liveAssignment(agentId, connectionId) });
+    }
     const jobs = listJobs({ includeMetrics: false, includeAgentTasks: true }).filter((job) => job.remote);
     const active = jobs.find((job) => job.status === "running");
     const ownJob = active?.remote?.agentId === agentId ? active : undefined;
@@ -201,7 +205,7 @@ export async function POST(req: Request) {
       return json({ ok: false });
     }
     if (body.action === "env-check-claim") {
-      const ok = !agentHasActiveJob(agentId) && claimAgentEnvCheck(agentId, connectionId, checkId);
+      const ok = !liveBusy(agentId) && !agentHasActiveJob(agentId) && claimAgentEnvCheck(agentId, connectionId, checkId);
       if (ok) console.info("[cloud-agent] environment check claimed", { at: onlineAt, agentId, checkId });
       return json({ ok });
     }
@@ -222,6 +226,7 @@ export async function POST(req: Request) {
       agentTaskCoverage: body.agentTask === true && body.agentTaskCoverage === true,
       agentTaskOptions: body.agentTaskCoverage === true && body.agentTaskOptions === true,
       wakeCheckControl: body.wakeCheckControl === true,
+      liveExperience: body.liveExperience === true,
     };
     const previousDeviceOk = getAgentState(agentId)?.deviceOk;
     const updated = updateAgentState({ agentId, connectionId, onlineAt, deviceOk,
@@ -230,9 +235,10 @@ export async function POST(req: Request) {
       s50Ip: reportedS50Ip(body.s50Ip),
       detail: typeof body.detail === "string" ? body.detail.slice(0, 500) : "" });
     if (!updated) return staleConnection();
+    if (!deviceOk) endDeviceLive(agentId, connectionId);
     if (previousDeviceOk !== deviceOk) console.info("[cloud-agent] S50 state changed", { at: onlineAt, agentId, deviceOk });
     if (body.action === "heartbeat") return json({ ok: true });
-    if (pendingAgentEnvCheck(agentId, connectionId)) return json({ job: null });
+    if (liveBusy(agentId) || pendingAgentEnvCheck(agentId, connectionId)) return json({ job: null });
     const jobs = listJobs({ includeMetrics: false, includeAgentTasks: true }).filter((job) => job.remote);
     const active = jobs.find((job) => job.status === "running");
     if (active) return json({ job: null, blocked: active.id });

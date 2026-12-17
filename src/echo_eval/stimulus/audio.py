@@ -4,6 +4,7 @@ from __future__ import annotations
 import shutil
 import subprocess
 import sys
+import threading
 import time
 import wave
 from dataclasses import dataclass
@@ -49,6 +50,7 @@ def play_audio_file(
     *,
     ffmpeg_path: str = "",
     timeout_sec: float | None = None,
+    stop_event: threading.Event | None = None,
 ) -> AudioPlayResult:
     audio = Path(path)
     if not audio.is_file():
@@ -62,10 +64,26 @@ def play_audio_file(
     if ffplay:
         backend = "ffplay"
         cmd = [ffplay, "-nodisp", "-autoexit", "-loglevel", "error", str(audio)]
-        proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
-        if proc.returncode != 0:
-            err = (proc.stderr or proc.stdout or "").strip()
-            raise AudioPlayError(f"ffplay 播放失败: {err}")
+        if stop_event is None:
+            proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
+            if proc.returncode != 0:
+                err = (proc.stderr or proc.stdout or "").strip()
+                raise AudioPlayError(f"ffplay 播放失败: {err}")
+        elif not stop_event.is_set():
+            with subprocess.Popen(
+                cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            ) as player:
+                while player.poll() is None:
+                    if stop_event.wait(0.05):
+                        player.terminate()
+                        try:
+                            player.wait(timeout=0.5)
+                        except subprocess.TimeoutExpired:
+                            player.kill()
+                        break
+                if not stop_event.is_set() and player.returncode != 0:
+                    raise AudioPlayError(f"ffplay 播放失败，退出码 {player.returncode}")
     elif sys.platform.startswith("win"):
         # winsound is sync for SND_FILENAME|SND_SYNC
         backend = "winsound"
@@ -79,7 +97,15 @@ def play_audio_file(
         flags = getattr(winsound, "SND_FILENAME", 0x00020000) | getattr(
             winsound, "SND_SYNC", 0x0000
         )
-        winsound.PlaySound(str(audio), flags)
+        if stop_event is None:
+            winsound.PlaySound(str(audio), flags)
+        elif not stop_event.is_set():
+            duration = wav_duration_sec(audio)
+            winsound.PlaySound(str(audio), flags | winsound.SND_ASYNC | winsound.SND_NODEFAULT)
+            try:
+                stop_event.wait(duration + 0.1)
+            finally:
+                winsound.PlaySound(None, 0)
     else:
         raise AudioPlayError(
             "未找到 ffplay。请安装 ffmpeg（含 ffplay）并加入 PATH，"

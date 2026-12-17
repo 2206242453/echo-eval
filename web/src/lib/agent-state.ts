@@ -3,12 +3,14 @@ import { isIP } from "node:net";
 import path from "node:path";
 import { listCloudAgents, validAgentId, type CloudAgentDevice, type CloudAgentRegistration } from "./cloud-agent-config";
 import { webDataRoot } from "./paths";
+import { liveBusy } from "./live-session";
 
 export type AgentState = {
   agentId: string;
   onlineAt: string;
   deviceOk: boolean;
   envCheckSupported?: boolean;
+  liveExperience?: boolean;
   agentTask?: boolean;
   agentTaskCoverage?: boolean;
   agentTaskOptions?: boolean;
@@ -20,7 +22,7 @@ export type AgentState = {
 
 type StoredAgentState = AgentState & { disconnected?: boolean; disconnectedAt?: string };
 type AgentStateUpdate = Pick<AgentState, "agentId" | "onlineAt" | "connectionId"> &
-  Partial<Pick<AgentState, "deviceOk" | "envCheckSupported" | "agentTask" | "agentTaskCoverage" | "agentTaskOptions" | "wakeCheckControl" | "s50Ip" | "detail">>;
+  Partial<Pick<AgentState, "deviceOk" | "envCheckSupported" | "liveExperience" | "agentTask" | "agentTaskCoverage" | "agentTaskOptions" | "wakeCheckControl" | "s50Ip" | "detail">>;
 type DeviceWithCapabilities = CloudAgentDevice & { agentTask: boolean };
 const statePath = () => path.join(webDataRoot(), "agent.json");
 const heartbeatTimeoutMs = 60_000;
@@ -39,6 +41,7 @@ function isState(value: unknown): value is StoredAgentState {
   return validAgentId(state.agentId) && typeof state.onlineAt === "string" && Number.isFinite(Date.parse(state.onlineAt)) &&
     typeof state.deviceOk === "boolean" && typeof state.detail === "string" &&
     (state.envCheckSupported === undefined || typeof state.envCheckSupported === "boolean") &&
+    (state.liveExperience === undefined || typeof state.liveExperience === "boolean") &&
     (state.agentTask === undefined || typeof state.agentTask === "boolean") &&
     (state.agentTaskCoverage === undefined || typeof state.agentTaskCoverage === "boolean") &&
     (state.wakeCheckControl === undefined || typeof state.wakeCheckControl === "boolean") &&
@@ -86,6 +89,7 @@ export function updateAgentState(state: AgentStateUpdate): boolean {
   states.set(state.agentId, {
     ...state, deviceOk, s50Ip, detail: state.detail ?? previous?.detail ?? "",
     envCheckSupported: state.envCheckSupported ?? previous?.envCheckSupported,
+    liveExperience: state.liveExperience ?? previous?.liveExperience,
     agentTask: state.agentTask ?? previous?.agentTask,
     agentTaskCoverage: state.agentTaskCoverage ?? previous?.agentTaskCoverage,
     agentTaskOptions: state.agentTaskOptions ?? previous?.agentTaskOptions,
@@ -140,6 +144,8 @@ function toDevice(agent: CloudAgentRegistration, previous?: StoredAgentState): D
     online,
     deviceOk: state?.deviceOk ?? null,
     envCheckSupported: online && state?.envCheckSupported === true,
+    liveExperience: online && state?.liveExperience === true,
+    liveBusy: liveBusy(agent.agentId),
     agentTask: online && state?.agentTask === true,
     agentTaskCoverage: online && state?.agentTask === true && state.agentTaskCoverage === true,
     agentTaskOptions: online && state?.agentTaskOptions === true,
@@ -163,7 +169,11 @@ export function selectReadyCloudAgent(
   agentId?: string,
   { agentTask = false, agentTaskCoverage = false, agentTaskOptions = false, wakeCheckControl = false } = {},
 ): string {
-  const connected = listCloudAgentDevices().filter((agent) => agent.enabled && agent.online && agent.deviceOk);
+  const online = listCloudAgentDevices().filter((agent) => agent.enabled && agent.online && agent.deviceOk);
+  const connected = online.filter((agent) => !agent.liveBusy);
+  if (agentId ? liveBusy(agentId) : online.length > 0 && !connected.length) {
+    throw new Error("现场设备正在实时体验，请结束体验后再启动任务");
+  }
   const ready = connected.filter((agent) =>
     (!agentTask || agent.agentTask) && (!agentTaskCoverage || agent.agentTaskCoverage) &&
     (!wakeCheckControl || agent.wakeCheckControl) && (!agentTaskOptions || agent.agentTaskOptions),

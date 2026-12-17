@@ -8,6 +8,7 @@ import type { AgentEvent, AgentTaskSelection, AgentStepVerdict, AgentTaskOptions
 import { invalidateJobMetrics, readJobMetric, saveJobMetric, type JobMetric } from "./job-metric-snapshots";
 import { hasActiveAgentTask } from "./agent-tasks";
 import { agentOfflineSince, getAgentState, selectReadyCloudAgent } from "./agent-state";
+import { liveBusy } from "./live-session";
 import { beijingIsoTimestamp } from "./beijing-time";
 import { getCloudAgent } from "./cloud-agent-config";
 import { cloudMode, type RemoteRun } from "./cloud-mode";
@@ -1327,6 +1328,7 @@ function rerunTargetAgent(job: JobMeta): string {
   const agentId = target ?? (previous && getCloudAgent(previous)?.enabled ? previous : undefined);
   const wakeCheckControl = needsWakeCheckControl(job);
   if (!agentId) return selectReadyCloudAgent(undefined, { wakeCheckControl });
+  if (liveBusy(agentId)) throw new Error("现场设备正在实时体验，请结束体验后再重跑");
   const state = wakeCheckControl ? getAgentState(agentId) : null;
   if (state && state.wakeCheckControl !== true) {
     throw new Error("原任务的现场 Agent 不支持所选唤醒确认方式，请更新 Agent");

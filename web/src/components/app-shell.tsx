@@ -5,7 +5,7 @@ import { usePathname } from "next/navigation";
 import { useState } from "react";
 import {
   Activity, AudioLines, BookOpen, ChartNoAxesCombined, ChevronDown, ChevronRight, Database, FileSpreadsheet,
-  ListChecks, ListTodo, Menu, Mic, Network, Play, Settings, ShieldCheck, Terminal, Workflow, X,
+  ListChecks, ListTodo, Menu, Mic, MonitorPlay, Network, Play, Settings, ShieldCheck, Terminal, Workflow, X,
   type LucideIcon,
 } from "lucide-react";
 import { buttonVariants } from "@/components/ui/button";
@@ -21,6 +21,7 @@ const datasets: NavLink[] = [
 ];
 const evaluation: NavLink[] = [
   { href: "/run", label: "开始测试", icon: Play },
+  { href: "/live", label: "实时体验", icon: MonitorPlay, cloudOnly: true },
   { href: "/agent-task", label: "探索式评测", icon: ListTodo },
   { href: "/runs", label: "任务管理", icon: ListChecks },
   { href: "/evaluation-dashboard", label: "评测结果看板", icon: ChartNoAxesCombined },
@@ -122,7 +123,7 @@ export function AppShell({ children, cloud }: { children: React.ReactNode; cloud
                 </ul>
               ) : null}
             </div>
-            {evaluation.map((link) => <SidebarLink key={link.href} link={link} pathname={pathname} onNavigate={closeMenu} />)}
+            {evaluation.filter((link) => cloud || !link.cloudOnly).map((link) => <SidebarLink key={link.href} link={link} pathname={pathname} onNavigate={closeMenu} />)}
           </div>
           <div className="space-y-1 border-t border-sidebar-border pt-5">
             <p className="mb-2 px-3 text-xs font-semibold text-sidebar-foreground/70">管理与帮助</p>
@@ -155,7 +156,7 @@ export function AppShell({ children, cloud }: { children: React.ReactNode; cloud
               <span className="truncate font-semibold" aria-current="page">{currentPage(pathname)}</span>
             </nav>
           </div>
-          {pathname !== "/run" ? (
+          {pathname !== "/run" && pathname !== "/live" ? (
             <Link href="/run" aria-label="开始测试" className={buttonVariants({ size: "sm", className: "shrink-0" })}>
               <Play className="size-3.5" aria-hidden="true" />开始测试
             </Link>

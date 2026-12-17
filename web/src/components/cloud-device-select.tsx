@@ -41,9 +41,10 @@ export function useCloudDevices(enabled = true) {
 }
 
 export function selectedCloudDevice(devices: CloudAgentDevice[], pickedId: string) {
+  const idle = devices.filter((device) => !device.liveBusy);
   return pickedId
-    ? devices.find(({ agentId }) => agentId === pickedId)
-    : devices.length === 1 ? devices[0] : undefined;
+    ? idle.find(({ agentId }) => agentId === pickedId)
+    : idle.length === 1 ? idle[0] : undefined;
 }
 
 export function CloudDeviceSelect({ id, label, devices, value, disabled, showEnvCheckSupport, help, onChange }: {
@@ -56,6 +57,7 @@ export function CloudDeviceSelect({ id, label, devices, value, disabled, showEnv
   help?: React.ReactNode;
   onChange: (agentId: string) => void;
 }) {
+  const allBusy = devices.length > 0 && devices.every((device) => device.liveBusy);
   return (
     <div className="space-y-2">
       <Label htmlFor={id}>{label}</Label>
@@ -63,20 +65,22 @@ export function CloudDeviceSelect({ id, label, devices, value, disabled, showEnv
         id={id}
         className="flex h-11 w-full rounded-md border border-input bg-card px-3 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/30 disabled:opacity-60"
         required
-        disabled={disabled}
+        disabled={disabled || allBusy}
         value={value}
         aria-describedby={help ? id + "-help" : undefined}
         onChange={(event) => onChange(event.target.value)}
       >
-        <option value="" disabled>请选择设备</option>
-        {devices.map(({ agentId, name, s50Ip, envCheckSupported }) => (
-          <option key={agentId} value={agentId}>
+        <option value="" disabled>{allBusy ? "设备均在实时体验中" : "请选择设备"}</option>
+        {devices.map(({ agentId, name, s50Ip, envCheckSupported, liveBusy }) => (
+          <option key={agentId} value={agentId} disabled={liveBusy}>
             {name}{name !== agentId ? " (" + agentId + ")" : ""} · {s50Ip ?? "S50 IP 未上报"}
-            {showEnvCheckSupport && !envCheckSupported ? " · 需更新 Agent" : ""}
+            {liveBusy ? " · 实时体验中" : showEnvCheckSupport && !envCheckSupported ? " · 需更新 Agent" : ""}
           </option>
         ))}
       </select>
-      {help ? <p id={id + "-help"} role="status" className="text-xs text-muted-foreground">{help}</p> : null}
+      {help ? <p id={id + "-help"} role="status" className="text-xs text-muted-foreground">
+        {allBusy ? "请在实时体验结束后重试。" : help}
+      </p> : null}
     </div>
   );
 }

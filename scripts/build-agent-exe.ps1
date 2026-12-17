@@ -1,6 +1,6 @@
 #Requires -Version 5.1
 [CmdletBinding()]
-param()
+param([string]$OutputDirectory)
 
 $ErrorActionPreference = 'Stop'
 if ($env:OS -ne 'Windows_NT') { throw 'Build the Windows Agent on Windows.' }
@@ -11,7 +11,7 @@ $lockedPackages = Join-Path $PSScriptRoot 'requirements-agent-exe.txt'
 $buildRoot = Join-Path $repoRoot '.runtime/windows-agent-build'
 $venv = Join-Path $buildRoot 'venv'
 $buildPython = Join-Path $venv 'Scripts/python.exe'
-$dist = Join-Path $repoRoot 'artifacts/windows-agent'
+$dist = if ($OutputDirectory) { [System.IO.Path]::GetFullPath($OutputDirectory) } else { Join-Path $repoRoot 'artifacts/windows-agent' }
 
 if (!(Test-Path -LiteralPath $entry -PathType Leaf)) { throw "Agent entry script is missing: $entry" }
 if (!(Test-Path -LiteralPath $buildPython -PathType Leaf)) {

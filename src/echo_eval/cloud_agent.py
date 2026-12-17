@@ -11,6 +11,7 @@ import re
 import signal
 import subprocess
 import sys
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, closing
@@ -27,6 +28,7 @@ from echo_eval.desktop_session import SESSION_ENV, check_stop, publish_status, w
 from echo_eval.device.adb import AdbClient, AdbError
 from echo_eval.cloud_voice_assets import dataset_dir, scoring_progress, upload_reports, TURN_FILE
 from echo_eval.device.app_cleanup import cleanup_interrupted_job
+from echo_eval.live_agent import run_live_session, valid_session
 from echo_eval.windows_paths import extend_windows_tool_path
 from echo_eval.worker_lifetime import bind_windows_children
 
@@ -977,7 +979,32 @@ def check_device(config: Path) -> tuple[bool, str]:
 def report_device(client: CloudClient, action: str, ok: bool, detail: str, s50_ip: str | None) -> dict:
     return client.post(action, deviceOk=ok, detail=detail, s50Ip=s50_ip if ok else None,
                        envCheckSupported=True, voiceBatch=os.name == "nt", agentTask=True, agentTaskCoverage=True, agentTaskOptions=True,
-                       wakeCheckControl=True, resumableRun=True)
+                       wakeCheckControl=True, resumableRun=True, liveExperience=True)
+
+
+def monitor_live_session(client: CloudClient, origin: str, agent_id: str, config: Path, session: dict) -> None:
+    """Keep the normal control heartbeat while the idle Agent owns the live S50 session."""
+    stop = threading.Event()
+    worker = threading.Thread(target=run_live_session, args=(origin, agent_id, session, config, stop, agent_log),
+                              name="echo-live", daemon=True)
+    publish_status("running", "正在实时体验。", cloud_connected=True, device_ok=True)
+    worker.start()
+    heartbeat_at = time.monotonic() + HEARTBEAT_INTERVAL
+    try:
+        while not stop.is_set() and worker.is_alive():
+            check_stop()
+            revision, state = client.state()
+            if state.get("liveSession") != session:
+                break
+            if time.monotonic() >= heartbeat_at:
+                health = check_device_status(config, reconnect=False)
+                report_device(client, "heartbeat", *health)
+                heartbeat_at = time.monotonic() + HEARTBEAT_INTERVAL
+            wait_for_change(client, revision, 0.25)
+    finally:
+        stop.set()
+        worker.join(timeout=4)
+        agent_log("已结束实时体验。")
 
 
 def run_environment_check(client: CloudClient, config: Path, check_id: str) -> tuple[bool, str] | None:
@@ -1051,6 +1078,7 @@ def main() -> None:
             agent_log("正在向云端查询上次未完成的任务。")
         next_heartbeat = 0.0
         last_env_check = None
+        last_live_id = None
         last_cloud_error = None
         ok = False
         while True:
@@ -1065,6 +1093,20 @@ def main() -> None:
                 assignment = read_json(marker)
                 if not assignment:
                     revision, state = client.state()
+                    session = state.get("liveSession")
+                    if valid_session(session):
+                        # A stale control notification after the media channel
+                        # closes must never restart a camera or replay speech.
+                        if session["id"] != last_live_id:
+                            last_live_id = session["id"]
+                            monitor_live_session(client, origin, agent_id, args.config, session)
+                            next_heartbeat = 0.0
+                        else:
+                            if time.monotonic() >= next_heartbeat:
+                                report_device(client, "heartbeat", *check_device_status(args.config))
+                                next_heartbeat = time.monotonic() + HEARTBEAT_INTERVAL
+                            wait_for_change(client, revision, 0.5)
+                        continue
                     check_id = state.get("envCheckId")
                     if isinstance(check_id, str) and check_id and check_id != last_env_check:
                         last_env_check = check_id
@@ -1083,6 +1125,8 @@ def main() -> None:
                             report_device(client, "heartbeat", ok, detail, s50_ip)
                             last_cloud_error = None
                             revision, state = client.state()
+                            if valid_session(state.get("liveSession")):
+                                continue
                             check_id = state.get("envCheckId")
                             if isinstance(check_id, str) and check_id and check_id != last_env_check:
                                 continue

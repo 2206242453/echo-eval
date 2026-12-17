@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import math
 import shutil
 import struct
@@ -127,30 +128,30 @@ def synthesize_sapi(
 
     out_path = Path(out_path)
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    safe_text = (text or "").replace("'", "''")
-    safe_out = str(out_path.resolve()).replace("'", "''")
-    voice_line = ""
-    if voice.strip():
-        v = voice.replace("'", "''")
-        voice_line = f"try {{ $speak.SelectVoice('{v}') }} catch {{ }}\n"
-
-    ps = f"""
+    # Keep all utterances and paths out of the command. Escaped ASCII JSON on
+    # stdin works with Windows PowerShell 5.1 regardless of the local code page.
+    payload = json.dumps({"text": text or "", "output": str(out_path.resolve()), "voice": voice.strip(),
+                          "rate": int(rate)}, ensure_ascii=True)
+    ps = """
+$ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+$data = ConvertFrom-Json -InputObject ([Console]::In.ReadToEnd())
 Add-Type -AssemblyName System.Speech
 $speak = New-Object System.Speech.Synthesis.SpeechSynthesizer
-$speak.Rate = {int(rate)}
-{voice_line}$speak.SetOutputToWaveFile('{safe_out}')
-$speak.Speak('{safe_text}')
-$speak.Dispose()
+try {
+    $speak.Rate = [int]$data.rate
+    if ($data.voice) {
+        try { $speak.SelectVoice([string]$data.voice) } catch {}
+    }
+    $speak.SetOutputToWaveFile([string]$data.output)
+    $speak.Speak([string]$data.text)
+} finally {
+    $speak.Dispose()
+}
 """
-    cmd = [
-        "powershell",
-        "-NoProfile",
-        "-ExecutionPolicy",
-        "Bypass",
-        "-Command",
-        ps,
-    ]
-    proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
+    cmd = ["powershell", "-NoProfile", "-NonInteractive", "-Command", ps]
+    proc = subprocess.run(cmd, input=payload, capture_output=True, encoding="utf-8", errors="replace",
+                          check=False, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     if proc.returncode != 0 or not out_path.is_file() or out_path.stat().st_size <= 44:
         err = (proc.stderr or proc.stdout or "").strip()
         raise TtsError(f"SAPI TTS 失败: {err or '未生成有效 wav'}")

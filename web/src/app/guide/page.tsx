@@ -116,6 +116,14 @@ export default function GuidePage() {
           </GuideSection>
 
           <GuideSection id="input">
+            {cloud && (
+              <article className="mb-4 space-y-2 rounded-xl border bg-secondary/25 p-4">
+                <h3 className="text-base font-semibold"><PageLink href="/live">实时体验</PageLink></h3>
+                <p>在笔记本启动新版 Agent，确认已连接 S50 并安装 FFmpeg 和 scrcpy。选择空闲设备，点击「开始体验」，看到画面后选择音色并输入语料。按 Enter 发送，Shift + Enter 换行，每条最多 200 字。</p>
+                <p>每次发送后，现场笔记本才合成该句，无需预合成。默认先播放随机唤醒录音，库为空时现场合成唤醒词。唤醒词播完等 2 秒再外放指令。持续对话时可关闭「自动唤醒」。</p>
+                <p>网页只回传画面。请观察 S50 的实际反应，播放完成仅代表笔记本已播完。离开页面或点击「结束体验」会释放设备。体验期间不能在同一设备上运行测试任务或环境检查。</p>
+              </article>
+            )}
             <div className="grid gap-4 md:grid-cols-2">
               <article className="min-w-0 space-y-3 rounded-xl border bg-secondary/25 p-4">
                 <h3 className="flex items-center gap-2 text-base font-semibold"><Mic className="size-4 text-primary" aria-hidden="true" />语音外放</h3>

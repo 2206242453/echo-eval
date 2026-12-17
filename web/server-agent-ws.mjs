@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { PassThrough } from "node:stream";
 import { setTimeout as delay } from "node:timers/promises";
 import { WebSocket, WebSocketServer } from "ws";
+import { createLiveGateway } from "./server-live-ws.mjs";
 
 const agentPath = "/api/agent";
 const socketPath = "/ws/agent";
@@ -228,6 +229,14 @@ export function attachAgentGateway(server, { origin, bridgeKey, serverId = rando
   const wss = new WebSocketServer({ noServer: true, maxPayload: maxAudioMessage, perMessageDeflate: false });
   let scheduled;
   let closed = false;
+  const live = createLiveGateway({
+    scheduleState,
+    connected(agentId, connectionId) {
+      const session = sessions.get(agentId);
+      return session?.registered && session.ws.readyState === WebSocket.OPEN &&
+        session.headers["x-echo-agent-connection"] === connectionId;
+    },
+  });
 
   function control(headers, action) {
     return fetch(origin + agentPath, {
@@ -323,6 +332,7 @@ export function attachAgentGateway(server, { origin, bridgeKey, serverId = rando
     ws.on("pong", () => { session.lastPong = Date.now(); });
     ws.on("error", () => closeSession(session, "websocket-error"));
     ws.on("close", (code, reason) => {
+      live.offline(agentId, headers["x-echo-agent-connection"]);
       const pendingRequests = session.requests.size;
       const cause = session.closeCause ?? (reason.toString() === "keepalive ping timeout" ? "peer-ping-timeout"
         : code === 1006 ? "transport-interrupted" : "peer-close");
@@ -375,6 +385,7 @@ export function attachAgentGateway(server, { origin, bridgeKey, serverId = rando
   }
 
   server.on("upgrade", (request, socket, head) => {
+    if (!closed && live.upgrade(request, socket, head)) return;
     const onError = () => socket.destroy();
     socket.on("error", onError);
     if (closed || request.url !== socketPath) {
@@ -437,6 +448,7 @@ export function attachAgentGateway(server, { origin, bridgeKey, serverId = rando
   return {
     close() {
       closed = true;
+      live.close();
       clearTimeout(scheduled);
       clearInterval(stateTimer);
       clearInterval(pingTimer);
