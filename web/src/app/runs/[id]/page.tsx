@@ -299,6 +299,7 @@ export default async function RunDetailPage({ params, searchParams }: {
             <RunRerunControls jobId={job.id} mode="error" disabled={!resultCounts.get("error")} />
             <RunRerunControls jobId={job.id} mode="pending" />
             <RunRerunControls jobId={job.id} />
+            {(job.taskType === "dialogue-voice" || !job.params?.use_text_interface) && <RunExportButton jobId={job.id} audio />}
             {job.taskType !== "dialogue-voice" && <RunExportButton jobId={job.id} />}
           </div>
         ) : null}

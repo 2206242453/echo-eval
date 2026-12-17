@@ -6,9 +6,10 @@ import path from "node:path";
 import { Readable } from "node:stream";
 import { NextResponse } from "next/server";
 import { currentCaseDirectory, getJobCaseStatus, getManualCaseVerdict } from "@/lib/job-case-status";
-import { readJob, resolveJobDataset, type JobMeta } from "@/lib/jobs";
+import { jobDir, readJob, resolveJobDataset, type JobMeta } from "@/lib/jobs";
 import { repoRoot } from "@/lib/paths";
 import { pythonChildEnv } from "@/lib/python-env";
+import { runPythonModule } from "@/lib/python-settings";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -19,10 +20,10 @@ class ExportError extends Error {
   }
 }
 
-function generateExport(job: JobMeta, source: string, output: string): Promise<void> {
+function exportCases(job: JobMeta) {
   const results = new Map((job.results || []).map((row) => [row.case_id, row]));
   const progress = new Map((job.progress?.cases || []).map((row) => [row.case_id, row]));
-  const cases = Array.from(new Set([...results.keys(), ...progress.keys()]), (caseId) => {
+  return Array.from(new Set([...results.keys(), ...progress.keys()]), (caseId) => {
     const result = results.get(caseId);
     const step = progress.get(caseId);
     const manualVerdict = getManualCaseVerdict(job, caseId);
@@ -34,7 +35,27 @@ function generateExport(job: JobMeta, source: string, output: string): Promise<v
       error: result?.error || step?.error,
     };
   });
+}
 
+async function generateAudioExport(job: JobMeta, source: string, output: string) {
+  const cases = exportCases(job).map(({ case_id, run_dir }) => ({ case_id, run_dir }));
+  const root = job.remote ? jobDir(job.id) : path.join(repoRoot(), "artifacts");
+  const response = await runPythonModule("echo_eval.runner.audio_export", "音频打包", {
+    args: [root, output], body: { cases, package: source || undefined }, timeoutMs: 180_000,
+  });
+  const data = response.data as {count?: number; missing?: number; error?: string} | null;
+  if (response.status !== 200 || typeof data?.count !== "number") {
+    throw new ExportError(data?.error || "无法打包任务音频", response.status === 200 ? 500 : response.status);
+  }
+  if (data.count === 0) {
+    throw new ExportError(job.mediaPurged && !source ? "本任务的语料音频已清理，无法导出。" :
+      "本任务没有可导出的语料音频，请检查音频是否生成并上传。", 404);
+  }
+  return { "X-Audio-Count": String(data.count), "X-Audio-Missing": String(data.missing ?? 0) };
+}
+
+function generateExport(job: JobMeta, source: string, output: string): Promise<void> {
+  const cases = exportCases(job);
   return new Promise((resolve, reject) => {
     const python = process.env.ECHO_EVAL_PYTHON || (process.platform === "win32" ? "python" : "python3");
     const root = repoRoot();
@@ -68,30 +89,38 @@ function generateExport(job: JobMeta, source: string, output: string): Promise<v
   });
 }
 
-export async function GET(_: Request, ctx: { params: Promise<{ id: string }> }) {
+export async function GET(request: Request, ctx: { params: Promise<{ id: string }> }) {
   const { id } = await ctx.params;
-  const job = readJob(id);
+  const audio = new URL(request.url).searchParams.get("format") === "audio";
+  const job = readJob(id, { includeMetrics: false });
   if (!job) return NextResponse.json({ error: "任务不存在" }, { status: 404 });
   if (job.demo || !["passed", "failed", "error", "cancelled"].includes(job.status)) {
     return NextResponse.json({ error: "请在实际评测任务结束后导出结果" }, { status: 409 });
   }
 
-  let source: string;
-  try {
-    source = resolveJobDataset(job);
-  } catch {
-    return NextResponse.json({ error: "任务的原始评测集已找不到，无法按原格式导出" }, { status: 404 });
+  const dialogue = job.taskType === "dialogue-voice";
+  if (audio && !dialogue && job.params?.use_text_interface) {
+    return NextResponse.json({ error: "文字接口任务没有语料音频。" }, { status: 409 });
+  }
+  let source = "";
+  if (!audio || dialogue) {
+    try {
+      source = resolveJobDataset(job);
+    } catch {
+      return NextResponse.json({ error: audio ? "找不到本任务的主对话语音包。" :
+        "任务的原始评测集已找不到，无法按原格式导出" }, { status: 404 });
+    }
   }
   const sourceExtension = path.extname(source).toLowerCase();
   const isExcel = sourceExtension === ".xlsx" || sourceExtension === ".xlsm";
-  const extension = isExcel ? sourceExtension : ".csv";
-  const contentType = extension === ".xlsm"
+  const extension = audio ? ".zip" : isExcel ? sourceExtension : ".csv";
+  const contentType = audio ? "application/zip" : extension === ".xlsm"
     ? "application/vnd.ms-excel.sheet.macroEnabled.12"
     : isExcel
       ? "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
       : "text/csv; charset=utf-8";
-  const name = job.datasetName.replace(/\.(?:xlsx|xlsm|csv|txt)$/i, "") || job.id;
-  const filename = `${name}-${job.id}-评测结果${extension}`;
+  const name = job.datasetName.replace(/\.(?:xlsx|xlsm|csv|txt|zip)$/i, "") || job.id;
+  const filename = `${name}-${job.id}-${audio ? "语料音频" : "评测结果"}${extension}`;
   const encodedFilename = encodeURIComponent(filename).replace(/['()*]/g, (char) =>
     `%${char.charCodeAt(0).toString(16).toUpperCase()}`
   );
@@ -100,13 +129,16 @@ export async function GET(_: Request, ctx: { params: Promise<{ id: string }> }) 
   try {
     temporaryDirectory = await mkdtemp(path.join(os.tmpdir(), "echo-eval-export-"));
     const output = path.join(temporaryDirectory, `result${extension}`);
-    await generateExport(job, source, output);
+    let extra: Record<string, string> = {};
+    if (audio) extra = await generateAudioExport(job, source, output);
+    else await generateExport(job, source, output);
     const file = await stat(output);
     const stream = createReadStream(output);
     stream.once("close", () => { void rm(temporaryDirectory, { recursive: true, force: true }).catch(() => {}); });
     streaming = true;
-    return new NextResponse(Readable.toWeb(stream) as ReadableStream<Uint8Array>, {
+    return new NextResponse(Readable.toWeb(stream, { strategy: { highWaterMark: 8 } }) as ReadableStream<Uint8Array>, {
       headers: {
+        ...extra,
         "Content-Type": contentType,
         "Content-Disposition": `attachment; filename*=UTF-8''${encodedFilename}`,
         "Content-Length": String(file.size),
@@ -114,7 +146,7 @@ export async function GET(_: Request, ctx: { params: Promise<{ id: string }> }) 
       },
     });
   } catch (error) {
-    return NextResponse.json({ error: error instanceof ExportError ? error.message : "导出任务结果失败" }, {
+    return NextResponse.json({ error: error instanceof ExportError ? error.message : audio ? "导出任务音频失败" : "导出任务结果失败" }, {
       status: error instanceof ExportError ? error.status : 500,
     });
   } finally {

@@ -8,19 +8,23 @@ from tempfile import TemporaryDirectory
 
 from echo_eval.cases.dialogue_cases import load_dialogue_cases, load_dialogue_csv
 from echo_eval.cases.voice_archive import MAX_BYTES, unpack
+from echo_eval.cases.voice_assets import validate_assets
+
+
+def archive_cases(archive: ZipFile):
+    """Read the manifest of the validated task snapshot without extracting its WAVs."""
+    entries = [f for f in archive.infolist() if Path(f.filename).name.casefold() == "cases.csv"]
+    if len(entries) != 1 or entries[0].file_size > MAX_BYTES:
+        raise ValueError("语音数据集需要唯一有效的 cases.csv")
+    with archive.open(entries[0]) as data, TextIOWrapper(data, encoding="utf-8-sig", newline="") as csv_file:
+        return load_dialogue_csv(csv_file, entries[0].filename)
 
 
 def case_ids(package, selection=""):
-    """Read the manifest of the validated task snapshot without extracting its WAVs."""
     with ZipFile(package) as archive:
-        entries = [f for f in archive.infolist() if Path(f.filename).name.casefold() == "cases.csv"]
-        if len(entries) != 1 or entries[0].file_size > MAX_BYTES:
-            raise ValueError("语音数据集需要唯一有效的 cases.csv")
-        with archive.open(entries[0]) as data, TextIOWrapper(data, encoding="utf-8-sig", newline="") as csv_file:
-            cases = load_dialogue_csv(csv_file, entries[0].filename)
+        cases = archive_cases(archive)
     wanted = {s.strip() for s in selection.split(",") if s.strip()}
     return [case.case_id for case in cases if not wanted or case.case_id in wanted]
-from echo_eval.cases.voice_assets import validate_assets
 
 
 def prepare(package, dest):
