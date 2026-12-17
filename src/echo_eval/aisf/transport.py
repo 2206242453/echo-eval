@@ -76,6 +76,35 @@ def read_pin(pin):
     return digest
 
 
+class TLSConfigError(ValueError):
+    """A TLS configuration error safe to display to the operator."""
+
+
+def uses_pem(directory: Path) -> bool:
+    """A partially installed PEM bundle must never fall back to an older P12 identity."""
+    names = ("ca.pem", "tls.pem", "tls.key")
+    missing = [name for name in names if not (directory / name).is_file()]
+    if len(missing) == len(names):
+        return False
+    if missing:
+        raise TLSConfigError("PEM 证书配置不完整，缺少 " + "、".join(missing))
+    return True
+
+
+def _pem_password(directory):
+    password = os.environ.get("AISF_TLS_KEY_PASSWORD")
+    if not password:
+        try:
+            password = (directory / "tls-key.pwd").read_text(encoding="utf-8-sig").strip()
+        except FileNotFoundError:
+            password = None
+        except (OSError, UnicodeError):
+            raise TLSConfigError("无法读取 PEM 私钥口令文件 tls-key.pwd") from None
+    if not password:
+        raise TLSConfigError("tls.key 已加密，请配置 AISF_TLS_KEY_PASSWORD 或 tls-key.pwd")
+    return password
+
+
 def load_p12(context, directory):
     try:
         from cryptography.hazmat.primitives import serialization
@@ -102,12 +131,27 @@ def load_p12(context, directory):
 
 
 def tls_context(directory, pin):
-    context = ssl.create_default_context(cafile=str(directory / "ca.crt"))
+    pem = uses_pem(directory)
+    ca = "ca.pem" if pem else "ca.crt"
+    try:
+        context = ssl.create_default_context(cafile=str(directory / ca))
+    except (OSError, ValueError):
+        raise TLSConfigError(f"无法加载 {ca}，请检查网关 CA 证书") from None
     context.minimum_version = ssl.TLSVersion.TLSv1_3
     if pin:
         # CA verification plus a mandatory certificate digest check before application traffic.
         context.check_hostname = False
-    load_p12(context, directory)
+    if pem:
+        try:
+            # Supplying a callback prevents an interactive OpenSSL password prompt.
+            context.load_cert_chain(directory / "tls.pem", directory / "tls.key",
+                                    password=lambda: _pem_password(directory))
+        except TLSConfigError:
+            raise
+        except (OSError, ValueError):
+            raise TLSConfigError("无法加载 tls.pem 和 tls.key，请检查证书、私钥是否匹配及口令是否正确") from None
+    else:
+        load_p12(context, directory)
     return context
 
 

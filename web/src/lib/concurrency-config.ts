@@ -13,8 +13,10 @@ export type BackgroundSettings = {
 export type BackgroundPlan = Pick<BackgroundSettings, "interval" | "timeout"> & {
   lanes: { slot: number; text: string }[];
   revision: string;
+  accountMode?: "random" | "fixed"; // Older saved jobs always used fixed accounts.
 };
 export type BackgroundConfig = {
+  accountMode: "random" | "fixed";
   settings: BackgroundSettings;
   slots: { slot: number; text: string; photo: string; issue: string }[];
   issues: string[];
@@ -60,29 +62,37 @@ export function backgroundConfig(): BackgroundConfig {
   const issues: string[] = [];
   const slots: BackgroundConfig["slots"] = [];
   const folder = gatewayRoot();
-  const tls = path.join(folder, "tls");
+  const override = process.env.AISF_TLS_DIR?.trim();
+  if (override && !path.isAbsolute(override)) issues.push("AISF_TLS_DIR 须为证书目录的绝对路径");
+  const tls = override && path.isAbsolute(override) ? override : path.join(folder, "tls");
+  const pemFiles = ["ca.pem", "tls.pem", "tls.key"];
+  const hasFile = (name: string) => fs.statSync(path.join(tls, name), { throwIfNoEntry: false })?.isFile();
+  const random = pemFiles.some(hasFile) || !hasFile("tls.p12");
   if (!fs.existsSync(profileFile())) issues.push("缺少 profiles.json");
   else {
     try {
       const config = JSON.parse(fs.readFileSync(profileFile(), "utf8").replace(/^\uFEFF/, ""));
-      if (!Array.isArray(config.profiles) || !config.profiles.length) throw Error();
+      const templates: Account[] = config.profiles === undefined && random ? [] : config.profiles;
+      if (!Array.isArray(templates) || (!random && !templates.length)) throw Error();
+      const profiles: Account[] = random ? Array.from({length:20}, (_, i) =>
+        templates.length ? templates[i % templates.length] : {}) : templates.slice(0, 20);
       const dir = path.join(folder, "photo");
       const photos = fs.existsSync(dir) ? fs.readdirSync(dir).filter(p => /\.(jpe?g|png|webp)$/i.test(p)).sort() : [];
       if (!photos.length) issues.push("photo 目录缺少截图");
       const accounts = new Set<string>(), devices = new Set<string>();
-      for (const item of config.profiles.slice(0, 20) as Account[]) {
+      for (const item of profiles) {
         const slot = slots.length + 1;
-        const photo = item.photo || photos[(slot - 1) % photos.length] || "";
+        const photo = (item.photo ?? config.defaults?.photo) || photos[(slot - 1) % photos.length] || "";
         const text = String(item.text ?? config.defaults?.text ?? "").trim().slice(0, 200);
-        let issue = "";
-        if (!item.account || !item.device_uuid) issue = "缺少账号或设备标识";
-        else if (accounts.has(item.account) || devices.has(item.device_uuid)) issue = "账号或设备重复";
-        else if (!credential("TOKEN", item.token_env) && !credential("PASSWORD", item.password_env)) issue = "未配置凭据";
-        else if (!photos.includes(photo)) issue = "缺少截图";
-        else if (!text && !settings.text) issue = "缺少语料";
-        else {
-          accounts.add(item.account);
-          devices.add(item.device_uuid);
+        let issue = !photos.includes(photo) ? "缺少截图" : (!text && !settings.text) ? "缺少语料" : "";
+        if (!random && !issue) {
+          if (!item.account || !item.device_uuid) issue = "缺少账号或设备标识";
+          else if (accounts.has(item.account) || devices.has(item.device_uuid)) issue = "账号或设备重复";
+          else if (!credential("TOKEN", item.token_env) && !credential("PASSWORD", item.password_env)) issue = "未配置凭据";
+          else {
+            accounts.add(item.account);
+            devices.add(item.device_uuid);
+          }
         }
         slots.push({slot, text, photo, issue});
       }
@@ -90,14 +100,14 @@ export function backgroundConfig(): BackgroundConfig {
       issues.push("profiles.json 格式错误");
     }
   }
-  for (const name of ["ca.crt", "tls.p12"]) {
-    if (!fs.existsSync(path.join(tls, name))) issues.push("缺少 tls/" + name);
+  for (const name of random ? pemFiles : ["ca.crt", "tls.p12"]) {
+    if (!hasFile(name)) issues.push("缺少 " + (override ? "AISF_TLS_DIR/" : "tls/") + name);
   }
-  if (process.env.AISF_P12_PASSWORD === undefined && !fs.existsSync(path.join(tls, "tls-key.pwd"))) {
+  if (!random && process.env.AISF_P12_PASSWORD === undefined && !hasFile("tls-key.pwd")) {
     issues.push("未配置证书口令");
   }
   const capacity = issues.length ? 0 : slots.filter(s => !s.issue && settings.enabled.includes(s.slot)).length;
-  return { settings, slots, issues, capacity };
+  return { settings, slots, issues, capacity, accountMode:random ? "random" : "fixed" };
 }
 
 function revision() {
@@ -108,17 +118,18 @@ export function makeBackgroundPlan(total: number | undefined): BackgroundPlan | 
   if (total === undefined || total === 1) return;
   if (!Number.isSafeInteger(total) || total < 2 || total > 21) throw Error("总并发数需为 1 至 21 的整数");
   if (!cloudMode()) throw Error("只有云端秒控任务支持背景流");
-  const {settings, slots, capacity, issues} = backgroundConfig();
+  const {settings, slots, capacity, issues, accountMode} = backgroundConfig();
   if (issues.length) throw Error("秒控并发配置未就绪，" + issues.join("、"));
-  if (total - 1 > capacity) throw Error("仅有 " + capacity + " 个可用背景账号，请调整并发数或检查秒控并发管理");
+  if (total - 1 > capacity) throw Error("仅有 " + capacity + " 路可用背景流，请调整并发数或检查秒控并发管理");
   const lanes = slots.filter(s => !s.issue && settings.enabled.includes(s.slot)).slice(0, total - 1)
     .map(s => ({slot: s.slot, text: settings.text || s.text}));
-  return {interval: settings.interval, timeout: settings.timeout, revision: revision(), lanes};
+  return {interval: settings.interval, timeout: settings.timeout, revision: revision(), lanes, accountMode};
 }
 
 export function validateBackgroundPlan(plan: BackgroundPlan) {
   const config = backgroundConfig();
   if (!cloudMode() || config.issues.length || revision() !== plan.revision ||
+      config.accountMode !== (plan.accountMode ?? "fixed") ||
       plan.lanes.some(l => !config.slots.some(s => s.slot === l.slot && !s.issue))) {
     throw Error("并发账号、证书或网关配置发生变化，请检查秒控并发管理后重新开测");
   }

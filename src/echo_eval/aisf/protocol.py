@@ -27,7 +27,20 @@ class GatewayHttpError(RuntimeError):
         super().__init__(f"HTTP {status}")
 
 
-def read_plan(directory, slots):
+def _test_profile(profile, run_key, slot):
+    # The cloud run key includes a random job id and attempt number. A restarted
+    # worker must use the same identity on resume, even after an auth failure.
+    device = uuid.uuid5(uuid.NAMESPACE_URL, f"echo-eval/aisf/{run_key}/{slot}").hex
+    return {
+        **profile,
+        "account": f"test{device[:16]}{slot:02d}",
+        "device_uuid": device,
+        "token_env": None,
+        "password_env": None,
+    }
+
+
+def read_plan(directory, slots, *, random_accounts=False, run_key=None):
     config = probe.read_object(directory / "profiles.json")
     gateway = dict(config["gateway"])
     if gateway.get("auth_mode", "APIGW") != "APIGW":
@@ -44,15 +57,27 @@ def read_plan(directory, slots):
     if not photos:
         raise ValueError(f"图片目录为空：{directory}")
     requested = {item["slot"]: item["text"] for item in slots}
+    templates = config.get("profiles", [])
+    if not isinstance(templates, list):
+        raise ValueError("Invalid AISF profiles")
+    if random_accounts:
+        # No fixed account inventory is needed for the certificate-authenticated
+        # test gateway. Reuse only the original business templates in slot order.
+        run_key = run_key or uuid.uuid4().hex
+        templates = templates or [{}]
+        templates = [templates[i % len(templates)] for i in range(20)]
     names, device_ids, jobs = set(), set(), []
-    for slot, item in enumerate(config["profiles"], 1):
+    for slot, item in enumerate(templates[:20], 1):
         if slot not in requested:
             continue
-        name = probe.header_value(item["account"], "account")
+        profile = {**defaults, **item}
+        if random_accounts:
+            profile = _test_profile(profile, run_key, slot)
+        profile["test_account"] = random_accounts
+        name = probe.header_value(profile["account"], "account")
         if name in names:
             raise ValueError(f"重复账号：{name}")
         names.add(name)
-        profile = {**defaults, **item}
         device = probe.header_value(profile["device_uuid"], "device_uuid", 128)
         if device in device_ids:
             raise ValueError(f"{name} 的 device_uuid 与另一账号重复")
@@ -153,16 +178,18 @@ def post_json(url, context, pin, headers, body, timeout, operation):
 
 
 def get_token(profile, identity, app, login_id, auth, context, pin, timeout):
-    token = credential(profile, "token")
-    if token:
-        return probe.header_value(token, "Token", 16_384)
-    password = credential(profile, "password")
-    if not password:
-        raise ValueError("Missing AISF account credential")
-    data = {"Account": identity["UserName"], "Passwd": password}
+    data = {"Account": identity["UserName"]}
     headers = {"Content-Type": "application/json; charset=utf-8", "Accept": "application/json",
-               "AppName": app, "DeviceId": login_id, "UUID": login_id,
                "DeviceCategory": identity["DeviceCategory"], "AuthVersion": "1"}
+    if not profile.get("test_account"):
+        token = credential(profile, "token")
+        if token:
+            return probe.header_value(token, "Token", 16_384)
+        password = credential(profile, "password")
+        if not password:
+            raise ValueError("Missing AISF account credential")
+        data["Passwd"] = password
+        headers.update(AppName=app, DeviceId=login_id, UUID=login_id)
     if auth.path in ("", "/"):
         auth = auth._replace(path="/acm/v1/auth")
     reply = post_json(auth, context, pin, headers, probe.json_text(data).encode("utf-8"), timeout, "取票")

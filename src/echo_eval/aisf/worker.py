@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 import socket
 import sys
@@ -125,17 +126,25 @@ def prepare(config):
     directory = Path(".runtime/aisf")
     if not 1 <= config["interval"] <= 60 or not 1 <= config["timeout"] <= 60:
         raise ValueError("Invalid request timing")
-    gateway, auth, ws, upload, jobs = protocol.read_plan(directory, config["lanes"])
+    override = os.getenv("AISF_TLS_DIR", "").strip()
+    if override and not Path(override).is_absolute():
+        raise transport.TLSConfigError("AISF_TLS_DIR 须为证书目录的绝对路径")
+    tls = Path(override) if override else directory / "tls"
+    random_accounts = transport.uses_pem(tls)
+    if config.get("accountMode", "fixed") != ("random" if random_accounts else "fixed"):
+        raise transport.TLSConfigError("并发证书模式已变化，请重新创建测试任务")
+    gateway, auth, ws, upload, jobs = protocol.read_plan(
+        directory, config["lanes"], random_accounts=random_accounts, run_key=config.get("runKey"))
     images = {}
     for job in jobs:
         profile, photo = job[0], job[6]
-        if not any(protocol.credential(profile, key) for key in ("password", "token")):
+        if not random_accounts and not any(protocol.credential(profile, key) for key in ("password", "token")):
             raise ValueError("Missing AISF credential")
         if photo not in images:
             images[photo] = protocol.read_jpeg(photo)
             protocol.screenshot_content(photo, "check")
     pin = transport.read_pin(gateway.get("pin_sha256"))
-    context = transport.tls_context(directory / "tls", pin)
+    context = transport.tls_context(tls, pin)
     import websocket
     if not hasattr(websocket, "WebSocket"):
         raise ImportError("websocket-client")
@@ -173,6 +182,9 @@ def supervise(config, stream):
 if __name__ == "__main__":
     try:
         supervise(json.loads(sys.stdin.readline()), sys.stdin)
+    except transport.TLSConfigError as exc:
+        emit(0, 0, "error", str(exc))
+        sys.exit(1)
     except Exception as exc:
         emit(0, 0, "error", f"并发初始化失败（{type(exc).__name__}），请检查依赖、证书、账号及截图")
         sys.exit(1)

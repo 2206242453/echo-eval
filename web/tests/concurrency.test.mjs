@@ -29,6 +29,7 @@ function fixture(t) {
   Object.assign(process.env, {ECHO_EVAL_ROOT:root, ECHO_EVAL_MODE:"cloud", AISF_P12_PASSWORD:"test",
     AISF_TASK_TOKEN_01:"fake-value", AISF_TASK_TOKEN_02:"fake-value2"});
   delete process.env.AISF_TASK_TOKEN_03;
+  delete process.env.AISF_TLS_DIR;
   const dir = path.join(root, ".runtime","aisf");
   mkdirSync(path.join(dir,"tls"), {recursive:true});
   mkdirSync(path.join(dir,"photo"), {recursive:true});
@@ -54,6 +55,45 @@ test("one real device by default; cap total by available distinct slots; no cred
   assert.throws(() => validateBackgroundPlan(plan));
   process.env.ECHO_EVAL_MODE = "local";
   assert.throws(() => makeBackgroundPlan(2));
+});
+
+test("PEM mode creates 20 independent lanes from business templates with no fixed credentials", t => {
+  const root = fixture(t);
+  const dir = path.join(root, ".runtime", "aisf");
+  const legacy = makeBackgroundPlan(2);
+  assert.equal(legacy.accountMode, "fixed");
+  const pem = path.join(root, "dev-tls");
+  mkdirSync(pem);
+  process.env.AISF_TLS_DIR = pem;
+  delete process.env.AISF_P12_PASSWORD;
+  delete process.env.AISF_TASK_TOKEN_01;
+  delete process.env.AISF_TASK_TOKEN_02;
+  for (const name of ["ca.pem","tls.pem","tls.key"]) writeFileSync(path.join(pem,name),"test");
+  const config = backgroundConfig();
+  assert.equal(config.accountMode,"random");
+  assert.equal(config.capacity,20);
+  assert.deepEqual(config.issues,[]);
+  assert.throws(() => validateBackgroundPlan(legacy));
+  const plan = makeBackgroundPlan(6);
+  assert.equal(plan.accountMode,"random");
+  assert.deepEqual(plan.lanes.map(l => l.text), ["click1","click2","click3","click1","click2"]);
+  assert.doesNotMatch(JSON.stringify({plan,config}), /account1|device2|dev-tls|fake-value/);
+  validateBackgroundPlan(plan);
+  writeFileSync(path.join(dir,"profiles.json"),JSON.stringify({defaults:{text:"默认语料"}}));
+  assert.equal(makeBackgroundPlan(21).lanes[19].text,"默认语料");
+  saveBackgroundSettings({interval:2,timeout:12,enabled:[2,20],text:"点击第一行"});
+  assert.deepEqual(makeBackgroundPlan(3).lanes,[{slot:2,text:"点击第一行"},{slot:20,text:"点击第一行"}]);
+});
+
+test("a partial PEM bundle blocks dispatch even when P12 files are available", t => {
+  const root = fixture(t);
+  const tls = path.join(root,".runtime","aisf","tls");
+  writeFileSync(path.join(tls,"ca.pem"),"");
+  assert.equal(backgroundConfig().capacity,0);
+  assert.throws(() => makeBackgroundPlan(2), /tls\.pem.*tls\.key/);
+  assert.equal(makeBackgroundPlan(1),undefined);
+  process.env.AISF_TLS_DIR = "relative";
+  assert.ok(backgroundConfig().issues.some(issue => issue.includes("绝对路径")));
 });
 
 test("run list counts the S50 plus the saved background lanes independently of current account capacity", t => {
@@ -85,6 +125,7 @@ test("an Agent claim starts N-1 lanes once, pause and disconnect halt them, atte
   mkdirSync(workerDir,{recursive:true});
   writeFileSync(path.join(workerDir,"worker.py"), [
     "import sys,json", "plan=json.loads(sys.stdin.readline())",
+    "assert plan['runKey'] in ('job_stream__1', 'job_stream__2')",
     "for i,lane in enumerate(plan['lanes'],1):",
     "    print(json.dumps(dict(lane=i, seq=1, kind='ok' if i==1 else 'fail', message='reply')),flush=True)",
     "for line in sys.stdin: pass",

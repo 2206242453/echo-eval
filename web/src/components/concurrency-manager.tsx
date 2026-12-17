@@ -91,7 +91,7 @@ function StreamMonitor({initialKey}: {initialKey:string}) {
     {state && <div className="flex flex-wrap items-center justify-between gap-2">
       <select className={selectStyle} value={lane} aria-label="筛选线程" onChange={e => setLane(Number(e.target.value))}>
         <option value={0}>全部线程</option>
-        {lanes.map((l, i) => <option value={i+1} key={l.slot}>线程 {laneName(i+1)} · 账号 {laneName(l.slot)} · 成功 {l.ok} / 失败 {l.fail}</option>)}
+        {lanes.map((l, i) => <option value={i+1} key={l.slot}>线程 {laneName(i+1)} · 配置 {laneName(l.slot)} · 成功 {l.ok} / 失败 {l.fail}</option>)}
       </select>
       <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={failures}
         onChange={e => setFailures(e.target.checked)}/>只看失败</label>
@@ -151,13 +151,17 @@ export function ConcurrencyManager({initialKey}: {initialKey:string}) {
         </div>
         {config && form && <>
           <div className="rounded-lg border bg-muted/30 p-3 text-sm">
-            <p className="flex flex-wrap justify-between gap-2"><span>可用背景账号 <b>{config.capacity}</b> / {config.slots.length}</span>
+            <p className="flex flex-wrap justify-between gap-2"><span>已配置背景流 <b>{config.capacity}</b> / {config.slots.length}</span>
               <span className="font-medium text-primary">总并发上限 {1 + config.capacity}</span></p>
+            <p className="mt-1.5 text-xs leading-relaxed">{config.accountMode === "random"
+              ? "PEM 证书 · 每路随机生成测试账号，暂停恢复后沿用，重跑时重新生成。开测前请离线检查证书和私钥口令。"
+              : "P12 证书 · 使用原有固定账号及对应凭据。"}</p>
             {!!config.issues.length && <p className="mt-1.5 text-xs leading-relaxed text-amber-800">{config.issues.join("、")}</p>}
             <details className="mt-2 text-xs leading-relaxed text-muted-foreground">
               <summary className="cursor-pointer font-medium text-primary">如何配置网关与账号</summary>
-              <p className="mt-2">将工具的 profiles.json、photo 和 tls 放在云端项目的 .runtime/aisf/ 下。tls 需包含 ca.crt 和 tls.p12。</p>
-              <p>在云端 .env 配置 AISF_P12_PASSWORD 和每个账号的 AISF_TASK_TOKEN_01 或 AISF_TASK_PASSWORD_01 等环境变量，再重启云端服务。账号按 profiles.json 中的顺序编号。</p>
+              <p className="mt-2">云端 .runtime/aisf/ 下保留 profiles.json 和 photo 目录。将开发提供的 ca.pem、tls.pem 和 tls.key 放入 tls 目录，或设置 AISF_TLS_DIR 指向独立证书目录。加密私钥的口令在云端 .env 设置 AISF_TLS_KEY_PASSWORD，修改后重启服务。</p>
+              <p>PEM 模式需要支持动态测试账号的网关。无需逐个配置账号或密码。离线检查可验证证书和私钥能否加载，登录和截图上传权限需联调确认。</p>
+              {config.accountMode === "fixed" && <p>旧版使用 ca.crt、tls.p12、AISF_P12_PASSWORD 和各账号的 Token 或密码。放入 PEM 文件后优先使用新模式。</p>}
             </details>
           </div>
           <fieldset disabled={busy} className="min-w-0 space-y-4">
@@ -169,19 +173,19 @@ export function ConcurrencyManager({initialKey}: {initialKey:string}) {
             </div>
             <div className="space-y-2">
               <Label htmlFor="background-text">统一背景语料（可选）</Label>
-              <Input id="background-text" maxLength={200} value={form.text} placeholder="留空使用各账号的原始语料" onChange={e => edit({text:e.target.value})}/>
+              <Input id="background-text" maxLength={200} value={form.text} placeholder="留空使用各路原始语料" onChange={e => edit({text:e.target.value})}/>
               <p className="text-xs leading-relaxed text-muted-foreground">每个线程使用独立账号和对应截图，本轮结束后等待指定间隔再发下一轮。</p>
             </div>
             {!!config.slots.length && <div className="space-y-2">
               <div className="flex items-center justify-between text-sm font-medium">
-                <span>参与账号</span>
+                <span>参与的背景流</span>
                 <button type="button" className="text-xs text-primary" onClick={() => edit({enabled:config.slots.every(s => form.enabled.includes(s.slot)) ? [] : config.slots.map(s => s.slot)})}>
                   {config.slots.every(s => form.enabled.includes(s.slot)) ? "清空选择" : "全选"}
                 </button>
               </div>
               <div className="max-h-48 divide-y overflow-auto rounded-md border">
                 {config.slots.map(s => <label key={s.slot} className="flex cursor-pointer items-center gap-2 px-3 py-2 text-xs hover:bg-muted/40">
-                  <input type="checkbox" aria-label={"账号 " + s.slot} checked={form.enabled.includes(s.slot)}
+                  <input type="checkbox" aria-label={"背景流 " + s.slot} checked={form.enabled.includes(s.slot)}
                     onChange={e => edit({enabled:e.target.checked ? [...form.enabled,s.slot] : form.enabled.filter(n => n !== s.slot)})}/>
                   <span className="font-mono font-semibold">{laneName(s.slot)}</span>
                   <span className="min-w-0 flex-1"><span className="block truncate">{form.text || s.text}</span>
@@ -189,7 +193,7 @@ export function ConcurrencyManager({initialKey}: {initialKey:string}) {
                   <span className={s.issue ? "text-amber-800" : "text-emerald-700"}>{s.issue || "已配置"}</span>
                 </label>)}
               </div>
-              <p className="text-xs text-muted-foreground">按编号从小到大选取已勾选且可用的账号。</p>
+              <p className="text-xs text-muted-foreground">按编号从小到大选取已勾选且可用的背景流。</p>
             </div>}
           </fieldset>
           <div className="flex flex-wrap gap-2">

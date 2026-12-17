@@ -1,12 +1,14 @@
 """Offline tests. No credentials or network needed."""
 import json
+import sys
+from contextlib import nullcontext
 from types import SimpleNamespace
 import threading
 from unittest.mock import Mock
 
 import pytest
 
-from echo_eval.aisf import worker, protocol
+from echo_eval.aisf import worker, protocol, transport
 
 
 def packet(kind="UserOutput", sid="same", **data):
@@ -81,6 +83,118 @@ def test_slots_keep_photo_mapping_and_reject_duplicate_devices(tmp_path):
     assert (job[1]["UserName"], job[5], job[6].name) == ("b","override","2.jpg")
     with pytest.raises(ValueError):
         protocol.read_plan(tmp_path, [{"slot":1,"text":""}, *selected])
+
+
+@pytest.fixture
+def pem_plan(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    directory = tmp_path / ".runtime" / "aisf"
+    photos = directory / "photo"
+    photos.mkdir(parents=True)
+    for i in (1, 2):
+        (photos / f"{i}.jpg").touch()
+    (photos / "1.uitree.json").write_text('[{"type":"TextView","text":"Play"}]')
+    tls = tmp_path / "developer"
+    tls.mkdir()
+    for name in ("ca.pem", "tls.pem", "tls.key"):
+        (tls / name).touch()
+    monkeypatch.setenv("AISF_TLS_DIR", str(tls))
+    monkeypatch.setenv("AISF_TASK_TOKEN_01", "do-not-reuse")
+    config = {
+        "gateway": {"acm_https":"https://gateway.invalid", "gateway_wss":"wss://gateway.invalid/ws",
+                    "upload_url":"https://gateway.invalid/upload"},
+        "defaults":{"app_name":"test", "sender":"sender","device_category":"2","app_package":"app","text":"default"},
+        "profiles":[{"account":"legacy","device_uuid":"dev","token_env":"AISF_TASK_TOKEN_01","text":"Play"},
+                    {"account":"legacy","device_uuid":"dev","text":"Next"}],
+    }
+    (directory / "profiles.json").write_text(json.dumps(config))
+    monkeypatch.setattr(transport, "tls_context", Mock(return_value=Mock()))
+    monkeypatch.setattr(protocol, "read_jpeg", Mock(return_value=b"image"))
+    monkeypatch.setitem(sys.modules, "websocket", SimpleNamespace(WebSocket=Mock()))
+    return {"interval":1,"timeout":5,"accountMode":"random","runKey":"job_example__1",
+            "lanes":[{"slot":i, "text":""} for i in range(1,21)]}
+
+
+def test_pem_accounts_are_unique_stable_for_resume_and_new_on_rerun(pem_plan):
+    jobs, images, _ = worker.prepare(pem_plan)
+    assert len(images) == 2
+    assert [(j[5], j[6].name) for j in jobs[:3]] == [("Play","1.jpg"), ("Next","2.jpg"), ("Play","1.jpg")]
+    names = {j[1]["UserName"] for j in jobs}
+    assert len(names) == len({j[4] for j in jobs}) == 20
+    assert all(n.startswith("test") for n in names)
+    assert all(j[4] in j[1]["DeviceId"] and j[1]["UserName"] in j[3] for j in jobs)
+    assert all(not protocol.credential(j[0], "token") for j in jobs)
+    resumed = worker.prepare({**pem_plan, "lanes":[{"slot":17, "text":"override"}]})[0][0]
+    assert resumed[1] == jobs[16][1] and resumed[5] == "override"
+    rerun = worker.prepare({**pem_plan, "runKey":"job_example__2"})[0]
+    assert names.isdisjoint(j[1]["UserName"] for j in rerun)
+    with pytest.raises(transport.TLSConfigError):
+        worker.prepare({**pem_plan, "accountMode":"fixed"})
+
+
+def test_pem_business_round_preserves_screen_text_and_identity(pem_plan, monkeypatch):
+    post = Mock(side_effect=[{"Token":"test-ticket"},{"fileUUID":"fixture-jpeg"}])
+    monkeypatch.setattr(protocol, "post_json", post)
+    jobs, images, network = worker.prepare(pem_plan)
+    post.assert_not_called()
+    job = jobs[0]
+    identity, context = job[1], network[4]
+    client = sys.modules["websocket"].WebSocket.return_value
+    monkeypatch.setattr(worker.socket, "create_connection", Mock(return_value=nullcontext(Mock())))
+    context.wrap_socket.return_value = nullcontext(Mock())
+    monkeypatch.setattr(worker, "receive", Mock(return_value=(True, "ok")))
+    assert worker.request(job, images[job[6]], network, 5, Mock())[0]
+    auth, upload = (call.args for call in post.call_args_list)
+    assert auth[0].path == "/acm/v1/auth"
+    assert json.loads(auth[4]) == {"Account":identity["UserName"]}
+    assert upload[3]["UserName"] == identity["UserName"]
+    assert upload[3]["Token"] == "test-ticket" and b"image" in upload[4]
+    assert client.connect.call_args.kwargs["header"]["UserName"] == identity["UserName"]
+    packet = json.loads(client.send.call_args.args[0])
+    assert packet["Header"]["DeviceId"] == identity["DeviceId"]
+    assert packet["Header"]["UserName"] == identity["UserName"]
+    assert packet["Header"]["token"] == "test-ticket"
+    assert packet["Data"]["UserIntent"] == "33" and packet["Data"]["UserInputText"] == "Play"
+    attachment = json.loads(packet["Data"]["UserInputObject"])
+    assert attachment["data"]["appName"] == "app"
+    assert attachment["data"]["content"] == [{"type":"image","data":"fixture-jpeg"},
+                                              {"type":"uitree","data":[{"type":"TextView","text":"Play"}]}]
+
+
+def test_pem_rejected_account_never_falls_back_to_saved_token(pem_plan, monkeypatch):
+    jobs, _, network = worker.prepare(pem_plan)
+    profile, identity, app, login = jobs[0][:4]
+    post = Mock(side_effect=protocol.GatewayHttpError(403))
+    monkeypatch.setattr(protocol, "post_json", post)
+    with pytest.raises(protocol.GatewayHttpError):
+        protocol.get_token(profile, identity, app, login, network[1], network[4], None, 1)
+    post.assert_called_once()
+
+
+def test_pem_defaults_without_fixed_profiles(pem_plan, tmp_path):
+    path = tmp_path / ".runtime" / "aisf" / "profiles.json"
+    data = json.loads(path.read_text())
+    del data["profiles"]
+    path.write_text(json.dumps(data))
+    jobs = worker.prepare(pem_plan)[0]
+    assert len(jobs) == 20
+    assert all(j[5] == "default" for j in jobs)
+
+
+def test_fixed_credentials_still_use_token_then_password(monkeypatch):
+    profile = {"token_env":"AISF_TASK_TOKEN_01", "password_env":"AISF_TASK_PASSWORD_01"}
+    monkeypatch.setenv("AISF_TASK_TOKEN_01", "fixture-token")
+    monkeypatch.setenv("AISF_TASK_PASSWORD_01", "fixture-password")
+    post = Mock(return_value={"Token":"new-fixture-token"})
+    monkeypatch.setattr(protocol, "post_json", post)
+    auth = transport.endpoint("https://gateway.invalid", ("https",), "ACM")
+    args = (profile, {"UserName":"fixture-user","DeviceCategory":"2"}, "app", "login", auth, None, None, 5)
+    assert protocol.get_token(*args) == "fixture-token"
+    post.assert_not_called()
+    monkeypatch.delenv("AISF_TASK_TOKEN_01")
+    assert protocol.get_token(*args) == "new-fixture-token"
+    assert json.loads(post.call_args.args[4]) == {"Account":"fixture-user","Passwd":"fixture-password"}
+    assert post.call_args.args[3]["DeviceId"] == "login"
 
 
 def test_supervisor_runs_exactly_one_thread_per_job_and_stops_on_eof(monkeypatch):

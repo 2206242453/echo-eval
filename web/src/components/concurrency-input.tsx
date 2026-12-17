@@ -28,8 +28,8 @@ export function ConcurrencyInput({value, onChange, disabled}: {
     <div id="background-count" className="flex-1 basis-52 text-sm">
       {valid ? <span className="font-medium">1 台 S50{count ? " + " + count + " 路背景流" : " · 不启用背景流"}</span> : "请输入 1 至 21 的整数"}
       <p className={count > (capacity ?? 20) && count > 0 ? "text-xs text-amber-700" : "text-xs text-muted-foreground"}>
-        {capacity === undefined ? "正在检查并发配置…" : capacity < 0 ? "无法获取背景账号状态" :
-          "可用背景账号 " + capacity + " 个" + (count > capacity ? "，请补齐配置或调低总并发数" : "，仅真机计入评测")}
+        {capacity === undefined ? "正在检查并发配置…" : capacity < 0 ? "无法获取背景流状态" :
+          "可用背景流 " + capacity + " 路" + (count > capacity ? "，请补齐配置或调低总并发数" : "，仅真机计入评测")}
       </p>
     </div>
     <Link className="text-sm font-medium text-primary hover:underline" href="/concurrency">秒控并发管理 →</Link>

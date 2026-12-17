@@ -32,8 +32,10 @@ export async function PUT(req: Request) {
 export async function POST() {
   if (!cloudMode()) return unavailable();
   try {
-    const total = backgroundConfig().capacity + 1;
-    if (total === 1) throw Error("请先启用至少一个已配置凭据的账号，并补齐网关文件");
+    const {issues, capacity} = backgroundConfig();
+    if (issues.length) throw Error(issues.join("、"));
+    const total = capacity + 1;
+    if (total === 1) throw Error("请先启用至少一路背景流，并检查语料及截图配置");
     await checkBackgroundPlan(makeBackgroundPlan(total)!);
     return NextResponse.json({ok:true});
   } catch (error) {

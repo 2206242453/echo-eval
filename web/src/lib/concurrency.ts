@@ -120,7 +120,7 @@ function start(key: string, state: StreamStatus, plan: BackgroundPlan) {
     }
   });
   transition(key, state, "running");
-  child.stdin.write(JSON.stringify(plan) + "\n");
+  child.stdin.write(JSON.stringify({...plan, runKey: key}) + "\n");
 }
 
 // Only an authenticated Agent confirmation or progress update may start/renew traffic.
