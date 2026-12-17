@@ -68,6 +68,7 @@ type AsrTailUtterance = {
   end_at: string | null;
   latency_ms: number | null;
   text_differs?: boolean;
+  semantic?: { reason: string; source: string };
   status: "measured" | "final_before_start" | "no_final" | "ambiguous" | "invalid_clock" | "log_unavailable";
 };
 
@@ -124,6 +125,18 @@ const asrTailStatuses: Record<AsrTailUtterance["status"], string> = {
   log_unavailable: "ASR 日志读取失败",
 };
 
+function TranscriptResult({ row }: { row?: AsrTailUtterance }) {
+  if (!row?.asr_text?.trim() || typeof row.text_differs !== "boolean") return null;
+  return <>
+    <Badge variant={row.text_differs ? "secondary" : "outline"}>
+      {row.text_differs ? "转写与语料不同" : "转写与语料相同"}
+    </Badge>
+    {row.semantic && row.semantic.source !== "exact" && (
+      <span className="text-xs text-muted-foreground">{row.semantic.reason}</span>
+    )}
+  </>;
+}
+
 function AsrTailPanel({ utterances }: { utterances: AsrTailUtterance[] }) {
   return (
     <section className="min-w-0 space-y-3 rounded-xl border bg-card p-4 shadow-sm sm:p-5">
@@ -142,7 +155,7 @@ function AsrTailPanel({ utterances }: { utterances: AsrTailUtterance[] }) {
             </div>
             <div className="flex flex-wrap items-baseline gap-2">
               <p className="min-w-0 whitespace-pre-wrap break-words text-sm">实际 ASR 转写 · {displayAsrTranscript(row)}</p>
-              {row.text_differs && <Badge variant="secondary">转写与语料不同</Badge>}
+              <TranscriptResult row={row} />
             </div>
             <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground">
               <span>起点 {displayLatencyTime(row.start_at)}</span>
@@ -217,7 +230,7 @@ function SecControlLatencyPanel({ latency, utteranceLogs, utteranceVerdicts, man
               </div>
               {voice && <div className="flex flex-wrap items-center gap-2">
                 <span className="whitespace-pre-wrap">实际 ASR 转写 · {displayAsrTranscript(tail)}</span>
-                {tail?.text_differs && <Badge variant="secondary">转写与语料不同</Badge>}
+                <TranscriptResult row={tail} />
                 {!tail?.asr_text && row.asr_text && <span className="text-xs text-muted-foreground">指令入口文本 · {row.asr_text}</span>}
               </div>}
               <dl className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,12rem),1fr))] gap-2">

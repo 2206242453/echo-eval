@@ -28,6 +28,7 @@ RESULT_COLUMNS = (
     *((header, 22) for header in MILLISECOND_HEADERS),
     ("播放结束取时", 37), ("ASR终稿时间", 37), ("目标动作开始时间", 37), ("目标API返回时间", 37),
     (WSS_HEADER, 32),
+    ("ASR转写结果", 16),
 )
 HEADERS = tuple(header for header, _ in RESULT_COLUMNS)
 EVIDENCE_HEADERS = HEADERS[2:]
@@ -252,6 +253,8 @@ def _step_control_metrics(step: dict, fallback: dict, asr: dict, summary: dict) 
         _timestamp(_datetime(result.get("action_started_at")), 0, exact=True),
         _timestamp(_datetime(result.get("action_ended_at")), 0, exact=True),
         _wss_first_output_ms(result) if summary.get("enabled") is not False else None,
+        ("不同" if asr["text_differs"] else "相同")
+        if spoken_text and not text_mode and isinstance(asr.get("text_differs"), bool) else None,
     )
 
 

@@ -11,12 +11,33 @@ from pathlib import Path
 from zipfile import BadZipFile
 
 from echo_eval.cases.excel_cases import CaseRound, EvalCase, _expected_chunks_from_cell, parse_cases_file
+from echo_eval.config import load_object_packages, load_packages_map
+from echo_eval.device.launch_ads import launch_app_name
+from echo_eval.device.secperf import _normalize
 from echo_eval.runner.run_export import _normal_expectation, _read_json, step_judgments
 
 
 _PATHS = {"快路径": "fast", "中路径": "medium", "慢路径": "slow"}
 _COUNT_KEYS = ("overall", *_PATHS.values())
 _FINAL_STATUSES = ("passed", "failed", "error")
+
+# The package map used for ADB launches covers only a subset of S50 apps.
+_S50_APPS = (
+    "系统设置 设置 喜马拉雅 唱吧 哔哩哔哩 B站 爱奇艺 网易云音乐 网易云 星小辰 芒果TV 腾讯视频 "
+    "大拇哥乐园 快手 云相框 翼家智话 蜻蜓FM 优酷视频 优酷 天翼超高清 抖音 咿呀绘 梨园行戏曲 "
+    "小翼管家 云听 酷狗音乐 天翼云游戏 翼起FITURE 翼起玩棋牌 启蒙乐园 超级萌童 翼家健康 "
+    "AI出行 天翼学堂 悟空识字 天翼商户助手 收钱音箱 备忘录 AI健康管家 闹钟"
+).split()
+
+
+def _opens_app(text: str, object_name: str, expected: str, apps: set[str]) -> bool:
+    # Match the intended launch, never an ASR transcript or an observed route.
+    command = text.removeprefix("小翼管家").removeprefix("请帮我")
+    name = launch_app_name(command).removeprefix("一下")
+    if not name:
+        return False
+    return (name in apps or name == _normalize(object_name)
+            or name.endswith(("app", "应用")) or "进入前台" in expected)
 
 
 def _capture_folder(run_dir: str, root: Path) -> Path | None:
@@ -31,7 +52,10 @@ def _saved_case(case_id: str, data: dict) -> tuple[EvalCase, set[int]]:
     case = EvalCase(case_id, case_id)
     needs_category = set()
     rows = data.get("rounds")
-    if data.get("case_id") != case_id or not isinstance(rows, list):
+    if data.get("case_id") != case_id:
+        return case, needs_category
+    case.object_name = str(data.get("object") or "")
+    if not isinstance(rows, list):
         return case, needs_category
     for row in rows:
         if not isinstance(row, dict):
@@ -70,7 +94,7 @@ def _evaluation(folder: Path, root: Path) -> dict:
     return embedded if isinstance(embedded, dict) else {}
 
 
-def _matching_asr_indices(case: EvalCase, folder: Path, root: Path) -> set[int]:
+def _matching_asr_indices(commands: list[str], folder: Path, root: Path) -> set[int]:
     latency = _read_json(folder / "latency_summary.json", root)
     if not latency:
         latency = _read_json(folder / "run_meta.json", root).get("latency")
@@ -78,7 +102,6 @@ def _matching_asr_indices(case: EvalCase, folder: Path, root: Path) -> set[int]:
     utterances = tail.get("utterances") if isinstance(tail, dict) else None
     if not isinstance(utterances, list):
         return set()
-    commands = [text for row in case.rounds for text in row.utterances]
     matching = set()
     for utterance in utterances:
         if not isinstance(utterance, dict) or utterance.get("text_differs") is not False:
@@ -179,6 +202,8 @@ def _judged_commands(case: EvalCase, evaluation: dict, status: str) -> Iterator[
 
 def job_path_success(jobs: dict[str, dict], artifacts_root: Path, *, include_verdicts: bool = False) -> dict[str, dict]:
     root = artifacts_root.resolve()
+    apps = {_normalize(name) for name in _S50_APPS}
+    apps.update(_normalize(name) for name, pkg in {**load_object_packages(), **load_packages_map()}.items() if pkg)
     source_cache: dict[str | None, dict[str, EvalCase]] = {}
     results = {}
     for job_id, job in jobs.items():
@@ -219,17 +244,29 @@ def job_path_success(jobs: dict[str, dict], artifacts_root: Path, *, include_ver
             else:
                 evaluation = _evaluation(folder, root) if folder else {}
                 commands = _judged_commands(case, evaluation, status)
-            matching_asr = _matching_asr_indices(case, folder, root) if folder else set()
+            texts = [text for row in case.rounds for text in row.utterances]
+            matching_asr = _matching_asr_indices(texts, folder, root) if folder else set()
             if include_verdicts:
                 # Step indices are 1-based. Keep gaps, including the unexecuted
                 # tail of a case that stopped after a device error.
-                verdicts[case_id] = [None] * sum(len(row.utterances) for row in case.rounds)
+                verdicts[case_id] = [None] * len(texts)
+            first_command = True
+            launch_failed = False
+            failure = "error" if status == "error" and not manual else "failed"
             for index, (row, passed) in enumerate(commands, 1):
+                if include_verdicts and passed is not None:
+                    verdicts[case_id][index - 1] = "passed" if passed else failure
+                # Keep every original verdict and index for latency and case details.
+                # Only the success-rate denominators and numerators are filtered.
+                text = _normalize(texts[index - 1])
+                if launch_failed or text == "小翼管家":
+                    continue
+                if first_command:
+                    first_command = False
+                    if passed is False and failure == "failed":
+                        launch_failed = _opens_app(text, case.object_name, row.expected, apps)
                 if passed is None:
                     continue
-                if include_verdicts:
-                    failure = "error" if status == "error" and not manual else "failed"
-                    verdicts[case_id][index - 1] = "passed" if passed else failure
                 _tally(counts, row, passed)
                 if index in matching_asr:
                     _tally(asr_match_counts, row, passed)

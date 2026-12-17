@@ -78,7 +78,7 @@ export default async function CaseDetailPage({
 
   return (
     <div className="animate-rise space-y-6">
-      <RunAutoRefresh enabled={active && !detail.job.demo} />
+      <RunAutoRefresh enabled={(active || !!detail.result.asrReview?.pending) && !detail.job.demo} />
       <PageHeading
         icon={ClipboardCheck}
         title={detail.result.case_id}

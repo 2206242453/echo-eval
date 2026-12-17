@@ -2,6 +2,8 @@ import csv
 import json
 from pathlib import Path
 
+import pytest
+
 from echo_eval.runner.path_success import job_path_success
 
 
@@ -224,3 +226,88 @@ def test_matching_asr_execution_errors_require_a_confirmed_utterance(tmp_path):
     assert counts["verdicts"]["PARTIAL"] == ["error", None]
     assert counts["asr_match"]["fast"] == {"passed": 0, "count": 1}
     assert counts["asr_match"]["slow"] == {"passed": 0, "count": 0}
+
+
+def _rate_case(tmp_path, steps, *, status="failed", manual=None, obj="系统操控"):
+    folder = tmp_path / "sample"
+    _write_json(folder, "case.json", {"case_id": "C", "object": obj, "rounds": [
+        {"round_index": i, "source_row": i + 1, "category": category,
+         "utterances": [text], "expected": f"结果{i}"}
+        for i, (text, category, _, _) in enumerate(steps, 1)
+    ]})
+    _write_json(folder, "evaluation.json", {"result_parsed": [
+        {"round": i, "result": outcome}
+        for i, (_, _, outcome, _) in enumerate(steps, 1) if outcome
+    ]})
+    _write_json(folder, "latency_summary.json", {"asr_tail": {"utterances": [
+        {"index": i, "text": text, "text_differs": not matched}
+        for i, (text, _, _, matched) in enumerate(steps, 1)
+    ]}})
+    _write_json(folder, "timeline.json", {"steps": [
+        {"index": i, "text": text} for i, (text, *_) in enumerate(steps, 1)
+    ]})
+    case = {"case_id": "C", "status": status, "manual_verdict": manual, "run_dir": str(folder)}
+    return job_path_success({"job": {"cases": [case]}}, tmp_path, include_verdicts=True)["job"]
+
+
+def test_standalone_wake_is_not_scored_or_renumbered(tmp_path):
+    metrics = _rate_case(tmp_path, [
+        ("打开芒果TV", "快路径", "success", False),
+        (" 小翼 管家！", "慢路径", "success", True),
+        ("小翼管家", "中路径", "failed", True),
+        ("打开小翼管家", "慢路径", "success", True),
+        ("小翼管家，返回桌面", "快路径", "failed", True),
+    ])
+    assert metrics["overall"] == {"passed": 2, "count": 3}
+    assert metrics["medium"]["count"] == 0
+    assert metrics["asr_match"]["overall"] == {"passed": 1, "count": 2}
+    assert metrics["asr_match"]["fast"] == {"passed": 0, "count": 1}
+    assert metrics["verdicts"]["C"] == ["passed", "passed", "failed", "passed", "failed"]
+
+
+@pytest.mark.parametrize("opening", ["打开芒果TV", "打开设置", "请帮我打开一下网易云音乐。", "启动【哔哩哔哩】", "打开自定义播放器"])
+def test_failed_app_launch_counts_itself_but_not_later_success_or_failure(tmp_path, opening):
+    steps = [
+        (opening, "快路径", "failed", False),
+        ("点推荐", "慢路径", "success", True),
+        ("返回", "快路径", "failed", True),
+    ]
+    stats = _rate_case(tmp_path, steps, obj="自定义播放器")
+    assert stats["overall"] == stats["fast"] == {"passed": 0, "count": 1}
+    assert stats["slow"]["count"] == 0
+    assert stats["asr_match"] == EMPTY_ASR_MATCH
+    assert stats["verdicts"]["C"] == ["failed", "passed", "failed"]
+    reviewed = _rate_case(tmp_path, steps, obj="自定义播放器", manual="passed")
+    assert reviewed["overall"] == {"passed": 3, "count": 3}
+
+
+def test_first_command_after_a_wake_and_manual_review(tmp_path):
+    steps = [
+        ("小翼管家", "慢路径", "success", True),
+        ("打开爱奇艺", "慢路径", "success", True),
+        ("点搜索", "慢路径", "failed", True),
+    ]
+    stats = _rate_case(tmp_path, steps)
+    assert stats["overall"] == {"passed": 1, "count": 2}
+    reviewed = _rate_case(tmp_path, steps, manual="failed")
+    assert reviewed["asr_match"]["slow"] == reviewed["overall"] == {"passed": 0, "count": 1}
+
+
+@pytest.mark.parametrize("opening", ["打开声音", "打开蓝牙", "打开无线局域网", "点击播放"])
+def test_other_failures_and_later_launch_do_not_exclude_followups(tmp_path, opening):
+    metrics = _rate_case(tmp_path, [
+        (opening, "快路径", "failed", True),
+        ("打开芒果TV", "快路径", "failed", True),
+        ("点击播放", "慢路径", "success", True),
+    ])
+    assert metrics["overall"] == metrics["asr_match"]["overall"] == {"passed": 1, "count": 3}
+
+
+def test_no_launch_verdict_or_recording_error_does_not_prove_a_failed_launch(tmp_path):
+    steps = [("打开网易云音乐", "快路径", None, True), ("点发现", "慢路径", "success", True)]
+    partial = _rate_case(tmp_path, steps)
+    assert partial["overall"] == {"passed": 1, "count": 1}
+    assert partial["verdicts"]["C"] == [None, "passed"]
+    error = _rate_case(tmp_path, steps, status="error")
+    assert error["overall"] == {"passed": 0, "count": 2}
+    assert error["verdicts"]["C"] == ["error", "error"]

@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useEffect, useId, useMemo, useRef, useState, type FormEvent, type PointerEvent } from "react";
 import { ArrowUpRight, Pencil, RefreshCw } from "lucide-react";
 import { formatBeijingTime } from "@/lib/beijing-time";
+import { utteranceSuccessRule } from "@/lib/job-case-status";
 import { controlLatencyKeys, DASHBOARD_NOTE_MAX_LENGTH, type DashboardKind, type DashboardMetric, type DashboardResult, type DashboardRun } from "@/lib/evaluation-dashboard-types";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
@@ -28,7 +29,7 @@ function controlTrend(title: string, description: string, keys: Record<"fast" | 
 
 const charts: Record<DashboardKind, TrendConfig[]> = {
   "sec-control": [
-    { title: "语料成功率", description: "按语料分类统计", unit: "%", ticks: [0, 25, 50, 75, 100], series: [
+    { title: "语料成功率", description: `按语料分类统计。${utteranceSuccessRule}`, unit: "%", ticks: [0, 25, 50, 75, 100], series: [
       { key: "fastSuccess", label: "快路径", color: "#059669" },
       { key: "slowSuccess", label: "慢路径", color: "#d2661d" },
     ] },

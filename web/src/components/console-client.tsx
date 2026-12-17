@@ -172,6 +172,7 @@ type RunParams = {
   max_retries: number;
   step_settle_sec: number;
   asr_enabled: boolean;
+  asr_semantic_enabled: boolean;
   asr_capture_mode: string;
   asr_window_sec: number;
   asr_interval_sec: number;
@@ -230,6 +231,7 @@ const PARAM_FALLBACK: RunParams = {
   max_retries: 3,
   step_settle_sec: 1,
   asr_enabled: true,
+  asr_semantic_enabled: true,
   asr_capture_mode: "offline",
   asr_window_sec: 8,
   asr_interval_sec: 0.3,
@@ -417,6 +419,7 @@ export function ConsoleClient({ section, cloud = false }: { section: ConsoleSect
     }
     if (
       key === "asr_enabled" ||
+      key === "asr_semantic_enabled" ||
       key === "latency_enabled" ||
       key === "mos_enabled" ||
       key === "asr_early_stop" ||
@@ -505,6 +508,7 @@ export function ConsoleClient({ section, cloud = false }: { section: ConsoleSect
   const asrActive = params.asr_enabled && !params.use_text_interface;
   const wakeActive = params.wake_enabled && !params.use_text_interface;
   const voiceSelected = datasets.find(d => d.id === datasetId)?.kind === "dialogue-voice";
+  const showAsrSemantic = cloud && !voiceSelected && !params.use_text_interface;
   const needsAudioLibrary = !voiceSelected && !params.use_text_interface && !libraryVoices.length;
 
   function selectLibraryVoiceForRun(profile: string) {
@@ -755,6 +759,7 @@ export function ConsoleClient({ section, cloud = false }: { section: ConsoleSect
   function setBoolParam(
     key:
       | "asr_enabled"
+      | "asr_semantic_enabled"
       | "latency_enabled"
       | "mos_enabled"
       | "asr_early_stop"
@@ -1199,7 +1204,7 @@ export function ConsoleClient({ section, cloud = false }: { section: ConsoleSect
   function changedRunParams() {
     const keys = Object.keys(params) as (keyof RunParams)[];
     return Object.fromEntries(keys
-      .filter((key) => key !== "wake_check_enabled" && params[key] !== paramDefaults.current[key])
+      .filter((key) => key !== "wake_check_enabled" && key !== "asr_semantic_enabled" && params[key] !== paramDefaults.current[key])
       .map((key) => [key, params[key]]));
   }
 
@@ -1291,6 +1296,7 @@ export function ConsoleClient({ section, cloud = false }: { section: ConsoleSect
                 ...(cloud && !voiceSelected ? { concurrency: Number(concurrency) } : {}),
                 params: {
                   ...changedRunParams(),
+                  ...(showAsrSemantic ? { asr_semantic_enabled: params.asr_semantic_enabled } : {}),
                   ...(!voiceSelected && !params.use_text_interface ? { wake_enabled: params.wake_enabled } : {}),
                   ...(!voiceSelected && wakeActive ? { wake_check_enabled: params.wake_check_enabled } : {}),
                   ...(cloud && voiceSelected ? {dialogue_adb_wake: dialogueAdbWake} : {}),
@@ -2116,8 +2122,24 @@ export function ConsoleClient({ section, cloud = false }: { section: ConsoleSect
               {!params.use_text_interface && (
                 <p className="text-xs text-muted-foreground">
                   {wakeActive ? "唤醒时优先随机播放一条已上传的录音，无可用录音时用 TTS 播放唤醒词。" : ""}
-                  ASR 默认离线抽帧，MOS 默认从录屏取音频。
+                  ASR 准确率默认离线抽帧，MOS 默认从录屏取音频。
                 </p>
+              )}
+              {showAsrSemantic && (
+                <div className="space-y-1">
+                  <label className="flex items-center gap-2 text-sm">
+                    <input
+                      type="checkbox"
+                      checked={params.asr_semantic_enabled}
+                      onChange={(e) => setBoolParam("asr_semantic_enabled", e.target.checked)}
+                      aria-describedby="asr-semantic-help"
+                    />
+                    ASR 转写语义评判
+                  </label>
+                  <p id="asr-semantic-help" className="text-xs leading-relaxed text-muted-foreground">
+                    云端异步比对 S50 日志中的转写与语料。仅数字表达转换、标点符号变化、同音字和原始语料同音纠正可判为相同。无需开启 ASR 准确率。
+                  </p>
+                </div>
               )}
               <div className="grid gap-3 sm:grid-cols-2">
                 <label className="flex items-center gap-2 text-sm">

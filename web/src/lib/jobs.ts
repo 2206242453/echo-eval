@@ -3,6 +3,7 @@ import fs from "fs";
 import path from "path";
 import { randomUUID } from "node:crypto";
 import { notifyAgentGateway } from "./agent-bridge";
+import { scheduleAsrReviews, type AsrReview } from "./asr-semantic";
 import { readDialogueMetrics } from "./dialogue-metrics";
 import type { VoiceScoringSignal } from "./voice-scoring";
 import type { AgentEvent, AgentTaskSelection, AgentStepVerdict, AgentTaskOptions } from "./agent-task-types";
@@ -56,6 +57,7 @@ export type CaseMetricsBrief = {
 };
 
 export type JobCaseResult = {
+  asrReview?: AsrReview;
   case_id: string;
   name: string;
   passed: boolean | null;
@@ -306,7 +308,7 @@ function cleanupStoppedJobApps(job: JobMeta): void {
   }
 }
 
-export function writeJob(job: JobMeta, confirmed = false): void {
+function persistJob(job: JobMeta): void {
   const dir = jobDir(job.id);
   ensureDir(dir);
   const target = path.join(dir, "job.json");
@@ -314,6 +316,15 @@ export function writeJob(job: JobMeta, confirmed = false): void {
   delete snapshot.recoveryState;
   fs.writeFileSync(`${target}.tmp`, JSON.stringify(snapshot, null, 2));
   fs.renameSync(`${target}.tmp`, target);
+}
+
+function schedulePendingReviews(job: JobMeta) {
+  scheduleAsrReviews(job, { read: readStoredRunJob, save: persistJob });
+}
+
+export function writeJob(job: JobMeta, confirmed = false): void {
+  persistJob(job);
+  schedulePendingReviews(job);
   syncStreams(job, confirmed);
   if (cloudMode()) notifyAgentGateway("job");
 }
@@ -732,6 +743,8 @@ function getRunRecoveryState(job: JobMeta): JobRecoveryState | undefined {
 }
 
 function hydrateJob(job: JobMeta, includeMetrics: boolean): JobMeta {
+  // Recovery also works on the first read after a cloud restart.
+  schedulePendingReviews(job);
   reconcileStaleRunningJob(job);
   job.recoveryState = getRunRecoveryState(job);
   if (job.taskType === "agent-task") return job;
@@ -1170,6 +1183,11 @@ export function createAndStartJob(opts: {
   }
   const backend = opts.backend || "auto";
   const params = sanitizeOverrides(opts.params);
+  if (cloudMode() && taskType === "sec-control" && !params.use_text_interface) {
+    params.asr_semantic_enabled ??= true;
+  } else {
+    delete params.asr_semantic_enabled;
+  }
   const targetAgentId = cloudMode()
     ? selectReadyCloudAgent(opts.agentId, { wakeCheckControl: needsWakeCheckControl({ taskType, backend, params }) })
     : undefined;

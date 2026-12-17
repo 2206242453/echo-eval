@@ -261,8 +261,8 @@ mkdir -p artifacts assets/tts_library
 if [ ! -x "$ECHO_EVAL_PYTHON" ]; then
     python3 -m venv .venv 9>&-
 fi
-if ! "$ECHO_EVAL_PYTHON" -c 'import edge_tts, openpyxl, yaml' >/dev/null 2>&1; then
-    "$ECHO_EVAL_PYTHON" -m pip install 'edge-tts>=7.0.0' 'openpyxl>=3.1' 'PyYAML>=6.0' 9>&-
+if ! "$ECHO_EVAL_PYTHON" -c 'import edge_tts, openpyxl, yaml, pypinyin' >/dev/null 2>&1; then
+    "$ECHO_EVAL_PYTHON" -m pip install 'edge-tts>=7.0.0' 'openpyxl>=3.1' 'PyYAML>=6.0' 'pypinyin>=0.53,<1' 9>&-
 fi
 
 if [ -f .runtime/aisf/profiles.json ] && ! "$ECHO_EVAL_PYTHON" -c 'import websocket, PIL, cryptography' >/dev/null 2>&1; then

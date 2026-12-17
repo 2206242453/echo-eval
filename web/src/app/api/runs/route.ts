@@ -98,6 +98,9 @@ export async function POST(req: Request) {
   if (body.params?.wake_check_enabled !== undefined && typeof body.params.wake_check_enabled !== "boolean") {
     return NextResponse.json({ error: "无效的唤醒确认开关" }, { status: 400 });
   }
+  if (body.params?.asr_semantic_enabled !== undefined && typeof body.params.asr_semantic_enabled !== "boolean") {
+    return NextResponse.json({ error: "无效的 ASR 转写语义评判开关" }, { status: 400 });
+  }
   const quiet = body.params?.dialogue_reply_quiet_sec;
   if (body.params?.dialogue_adb_wake !== undefined && typeof body.params.dialogue_adb_wake !== "boolean") {
     return NextResponse.json({error: "无效的 ADB 唤醒开关"}, {status: 400});

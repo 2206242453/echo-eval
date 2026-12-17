@@ -5,6 +5,7 @@ import { ArrowUpRight, AudioLines, BookOpen, ChartNoAxesCombined, CircleHelp, Da
 import { PageHeading } from "@/components/page-heading";
 import { Button } from "@/components/ui/button";
 import { cloudMode } from "@/lib/cloud-mode";
+import { utteranceSuccessRule } from "@/lib/job-case-status";
 
 export const metadata: Metadata = { title: "使用指南 · 秒控测试平台" };
 
@@ -187,7 +188,8 @@ export default function GuidePage() {
             <div className="space-y-4">
               <p>在「任务管理」打开任务，按 ID 或名称搜索用例，也可按结果和路径筛选。进入用例详情查看逐句时间线、录屏、抽帧和判分理由。任务结束后可重跑单条用例，也可重跑失败、错误、未执行或全部非成功用例。批量重跑按原任务范围选取用例，刷新相应用例的结果和执行起止时间。</p>
               <p>任务结束后，可在用例行或用例详情中将整例标记为通过或失败。所有语料和导出结果同步更新，成功率与时延重新统计。选择「恢复自动判定」可恢复各句原始结果。</p>
-              <p>秒控语料成功率按评测集分类统计。实测路径的端侧、端到端和 WSS 时延只计入通过且有有效打点的语料。ASR 尾字保留所有有效样本。用例详情和导出表保留每句原始打点，手工标记不会补齐缺失的时延。</p>
+              <p>秒控语料成功率按评测集分类统计。{utteranceSuccessRule}整体语料、各路径和转写相同时的成功率均采用这一规则。整例通过率、逐句结果和时延保留原口径。</p>
+              <p>实测路径的端侧、端到端和 WSS 时延只计入通过且有有效打点的语料。ASR 尾字保留所有有效样本。用例详情和导出表保留每句原始打点，手工标记不会补齐缺失的时延。</p>
               <p>点击「导出结果」可按原评测集格式下载秒控表格，查看执行结果、评判摘要、实际 ASR 转写、实测路径，以及每句的时延和取点时间。</p>
               <p>语音任务结束或停止后，点击「导出音频文件」下载整个任务的 ZIP。秒控导出任务保存的指令音频，主对话从原语音包提取对应轮次的问句。文件按「用例ID_轮次.wav」命名，同轮多句的重名文件放入独立子目录。导出不受列表筛选或分页影响，不含唤醒词和麦克风录音。</p>
               <dl className="divide-y rounded-xl border bg-secondary/25 [&>div]:grid [&>div]:gap-1 [&>div]:px-3 [&>div]:py-3 sm:[&>div]:grid-cols-[6.75rem_minmax(0,1fr)]">

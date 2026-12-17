@@ -6,7 +6,7 @@ import { Suspense, type ReactNode } from "react";
 import { AlertTriangle, ArrowLeft, AudioLines, CircleCheck, CircleX, ClipboardList, ListFilter, Search, Timer, Waves, type LucideIcon } from "lucide-react";
 import { readCaseTimingFilterMetrics, readJob, type JobMeta } from "@/lib/jobs";
 import { loadJobPathLabels } from "@/lib/job-case-metadata";
-import { getJobCaseStatus, getManualCaseVerdict, type JobCaseStatus } from "@/lib/job-case-status";
+import { getJobCaseStatus, getManualCaseVerdict, utteranceSuccessRule, type JobCaseStatus } from "@/lib/job-case-status";
 import { readJobPathLatency, type JobLatency } from "@/lib/job-path-latency";
 import { readJobsPathSuccess, type JobPathSuccess } from "@/lib/job-path-success";
 import { aggregateJobMetrics } from "@/lib/metrics-aggregate";
@@ -20,7 +20,7 @@ import { getCloudAgent } from "@/lib/cloud-agent-config";
 import { RunCaseRow } from "@/components/run-case-row";
 import { RunExportButton } from "@/components/run-export-button";
 import { RunRerunControls } from "@/components/run-rerun-controls";
-import { RunStatusBadge, RunTaskControls } from "@/components/run-task-controls";
+import { RunAutoRefresh, RunStatusBadge, RunTaskControls } from "@/components/run-task-controls";
 import { measuredPath } from "@/lib/secperf-path";
 
 export const dynamic = "force-dynamic";
@@ -95,7 +95,7 @@ function PathSuccessTiles({ metrics, showAsr, loading = false, error = false }: 
     <section aria-labelledby="path-success-heading" aria-busy={loading} className="space-y-2">
       <div className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-1">
         <h2 id="path-success-heading" className="text-sm font-semibold">语料成功率</h2>
-        <p className="text-xs text-muted-foreground" title="统计已有逐句评判或执行错误的语料，人工标注优先。">按评测集的语料分类统计</p>
+        <p className="text-xs text-muted-foreground" title="统计已有逐句评判或执行错误的语料，人工标注优先。">按评测集的语料分类统计。{utteranceSuccessRule}</p>
       </div>
       {error ? <p className="text-sm text-muted-foreground">语料成功率暂未加载，请刷新重试。</p> : (
         <div className="grid grid-cols-2 gap-2 sm:gap-3">
@@ -156,6 +156,8 @@ export default async function RunDetailPage({ params, searchParams }: {
   const resultById = new Map((job.results || []).map((r) => [r.case_id, r]));
   const progressById = new Map(progressCases.map((c) => [c.case_id, c]));
   const running = ["queued", "running"].includes(job.status);
+  const reviewingAsr = job.results.some(row => row.asrReview?.pending);
+  const asrFallback = job.results.filter(row => row.asrReview?.fallback).length;
   const pidTimeout = job.taskType === "dialogue-voice" && job.progress?.phase === "pid_timeout";
   const audioBlocked = job.taskType === "dialogue-voice" && job.progress?.phase === "audio_enhancements_enabled";
   // Finished or cancelled (not demo): allow per-case rerun regardless of pass/fail.
@@ -281,7 +283,10 @@ export default async function RunDetailPage({ params, searchParams }: {
           <p className="text-xs text-muted-foreground">
             {dialogue ? "语音问答" : `${job.backend} 评判`} · {job.caseId ? `用例 ${job.caseId}` : "全表"}
             {job.status === "cancelled" ? " · 保留已完成用例" : ""}
+            {reviewingAsr && " · ASR 转写复核中，统计将自动更新"}
+            {asrFallback > 0 && ` · ${asrFallback} 个用例复核异常，按保守规则比对`}
           </p>
+          {reviewingAsr && !running && <RunAutoRefresh enabled />}
           {agentId ? (
             <p className="text-xs text-muted-foreground">测试设备 {agentName && agentName !== agentId ? <>{agentName} · </> : null}<span className="font-mono">{agentId}</span></p>
           ) : null}

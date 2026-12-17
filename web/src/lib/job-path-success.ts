@@ -56,12 +56,14 @@ async function readPathResults(jobs: JobMeta[]) {
   const waiting: Array<Promise<readonly [string, PathSuccessOutcome]>> = [];
   const missing: Array<{ job: JobMeta; key?: string }> = [];
   for (const job of jobs) {
-    const saved = readJobMetric<PathResults>(job, "path-success");
+    // Never publish a finished-job snapshot from provisional ASR comparisons.
+    const reviewing = job.results?.some(row => row.asrReview?.pending);
+    const saved = reviewing ? undefined : readJobMetric<PathResults>(job, "path-success");
     if (saved) {
       items[job.id] = saved;
       continue;
     }
-    const version = completedMetricKey(job, "path-success");
+    const version = reviewing ? undefined : completedMetricKey(job, "path-success");
     const key = version ? JSON.stringify([job.id, version]) : undefined;
     const previous = key ? pending.get(key) : active.get(job);
     if (previous) waiting.push(previous.then((outcome) => [job.id, outcome] as const));
@@ -79,7 +81,7 @@ async function readPathResults(jobs: JobMeta[]) {
         if (!value?.overall || !value.verdicts) {
           return { error: payload?.error || "路径成功率缺少统计结果", status: status === 200 ? 500 : status };
         }
-        saveJobMetric(job, "path-success", value);
+        if (key) saveJobMetric(job, "path-success", value);
         return { value };
       }).finally(() => {
         if (key) pending.delete(key);

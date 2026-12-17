@@ -8,6 +8,7 @@ import { claimAgentEnvCheck, finishAgentEnvCheck, interruptAgentEnvCheck, pendin
 import { connectAgentState, disconnectAgentState, getAgentState, reportedS50Ip, updateAgentState, type AgentState } from "@/lib/agent-state";
 import { endDeviceLive, liveAssignment, liveBusy } from "@/lib/live-session";
 import { isAgentBridgeRequest } from "@/lib/agent-bridge";
+import { prepareAsrReview } from "@/lib/asr-semantic";
 import { suspendStreams } from "@/lib/concurrency";
 import { beijingIsoTimestamp } from "@/lib/beijing-time";
 import { authenticateAgentBearer } from "@/lib/cloud-agent-config";
@@ -261,10 +262,12 @@ export async function POST(req: Request) {
       const audio = (settings.data as { models?: { audio_mos?: { api_key?: string; model_id?: string } } })?.models?.audio_mos;
       if (audio?.api_key) audioMosModel = audio.model_id;
     }
+    const agentParams = job.params && { ...job.params };
+    if (agentParams) delete agentParams.asr_semantic_enabled;
     return json({ job: {
       audioMosModel,
       ...(job.taskType === "dialogue-voice" ? {voiceCaseVideo: true} : {}),
-      id: job.id, taskType: job.taskType, datasetSha256: job.datasetSha256, caseId: job.caseId, caseIds: job.remote.caseIds, params: job.params,
+      id: job.id, taskType: job.taskType, datasetSha256: job.datasetSha256, caseId: job.caseId, caseIds: job.remote.caseIds, params: agentParams,
       backend: job.backend === "mock" ? "mock" : "vl", attempt: job.remote.attempt,
       claimId: job.remote.claimId,
       ...(resumableRun ? { resumableRun: true } : {}),
@@ -397,7 +400,8 @@ function mergeResults(job: JobMeta, incoming: JobCaseResult[]) {
     const { case_id, name, passed, error, started_at, finished_at, path_labels } = row;
     const evidence_warning = typeof row.evidence_warning === "string" ? row.evidence_warning.slice(0, 2000) : undefined;
     const run_dir = remapCase(job, case_id);
-    rows.set(case_id, { case_id, name, passed, error, evidence_warning, started_at, finished_at, path_labels, run_dir });
+    const result = { case_id, name, passed, error, evidence_warning, started_at, finished_at, path_labels, run_dir };
+    rows.set(case_id, { ...result, asrReview: prepareAsrReview(job, result) });
   }
   job.results = Array.from(rows.values());
   job.passed = job.results.filter((row) => row.passed === true).length;

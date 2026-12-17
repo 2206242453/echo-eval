@@ -29,7 +29,7 @@ test("whole-case review updates individual utterances and cached success and lat
   const {readReviewedCaseDetail} = await import("../src/lib/job-case-review.ts");
   const {readJobsPathSuccess} = await import("../src/lib/job-path-success.ts");
   const {readJobPathLatency} = await import("../src/lib/job-path-latency.ts");
-  const {saveJobMetric, readJobMetric} = await import("../src/lib/job-metric-snapshots.ts");
+  const {completedMetricKey, saveJobMetric, readJobMetric} = await import("../src/lib/job-metric-snapshots.ts");
   const id = "job_review";
   const folder = path.join(root, "artifacts", "web", "jobs", id);
   const dir = path.join(folder, "evidence");
@@ -75,7 +75,14 @@ test("whole-case review updates individual utterances and cached success and lat
     assert.equal(success.data.items[id].verdicts,undefined);
     return {job, metrics, detail, counts:success.data.items[id]};
   };
+  // A completed job may have a snapshot from before wake / failed-launch filtering.
+  const oldKey = JSON.parse(completedMetricKey(readJob(id), "path-success"));
+  oldKey[0] = 3;
+  await put(path.join(folder,"metrics-path-success.json"), {
+    key: JSON.stringify(oldKey), value: { overall: { passed: 99, count: 99 }, verdicts: {} },
+  });
   const auto = await snapshot();
+  assert.deepEqual(readJobMetric(auto.job, "path-success").overall, {passed:1, count:4});
   assert.deepEqual(auto.detail.utteranceVerdicts,["passed","failed","failed","failed"]);
   assert.deepEqual(auto.counts.fast,{passed:1,count:2});
   assert.equal(auto.metrics.control.endToEnd.slow.count,1);

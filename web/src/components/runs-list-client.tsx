@@ -14,6 +14,7 @@ import { evaluationLabels } from "@/lib/evaluation-label";
 import type { JobLatency } from "@/lib/job-path-latency";
 import { PathLatencyValues } from "@/components/path-latency-values";
 import type { JobPathSuccess } from "@/lib/job-path-success";
+import { utteranceSuccessRule } from "@/lib/job-case-status";
 import type { JobSummary } from "@/lib/jobs";
 
 const pathMetrics = [
@@ -23,7 +24,7 @@ const pathMetrics = [
 
 const successRateFormat = new Intl.NumberFormat("zh-CN", { style: "percent", maximumFractionDigits: 1 });
 const successRateMethod = "通过用例数 ÷（通过 + 失败 + 错误用例数）";
-const utteranceSuccessMethod = "已获得逐句评判或已记录执行错误的语料中，通过语料的比例。人工标注优先。";
+const utteranceSuccessMethod = `已获得逐句评判或已记录执行错误的语料中，通过语料的比例。人工标注优先。${utteranceSuccessRule}`;
 const pathSuccessMethod = `按语料分类统计。${utteranceSuccessMethod}`;
 type PathLatencyState = { status: "loading" | "error" } | { status: "ready"; items: Record<string, JobLatency> };
 type PathSuccessState = { status: "loading" | "error" } | { status: "ready"; items: Record<string, JobPathSuccess>; incomplete?: boolean };

@@ -16,6 +16,7 @@ export type RunParamOverrides = {
   max_retries?: number;
   step_settle_sec?: number;
   asr_enabled?: boolean;
+  asr_semantic_enabled?: boolean;
   asr_capture_mode?: string;
   asr_window_sec?: number;
   asr_interval_sec?: number;
@@ -47,6 +48,7 @@ export type RunParamDefaults = {
   max_retries: number;
   step_settle_sec: number;
   asr_enabled: boolean;
+  asr_semantic_enabled: boolean;
   asr_capture_mode: string;
   asr_window_sec: number;
   asr_interval_sec: number;
@@ -78,6 +80,7 @@ const FALLBACK_DEFAULTS: RunParamDefaults = {
   max_retries: 3,
   step_settle_sec: 1,
   asr_enabled: true,
+  asr_semantic_enabled: true,
   asr_capture_mode: "offline",
   asr_window_sec: 8,
   asr_interval_sec: 0.3,
@@ -137,6 +140,7 @@ export function readRunParamDefaults(): RunParamDefaults {
       max_retries: Math.max(1, Math.floor(Number(raw.max_retries ?? FALLBACK_DEFAULTS.max_retries))),
       step_settle_sec: Number(raw.step_settle_sec ?? FALLBACK_DEFAULTS.step_settle_sec),
       asr_enabled: raw.asr_enabled !== undefined ? Boolean(raw.asr_enabled) : FALLBACK_DEFAULTS.asr_enabled,
+      asr_semantic_enabled: FALLBACK_DEFAULTS.asr_semantic_enabled,
       asr_capture_mode:
         String(raw.asr_capture_mode ?? FALLBACK_DEFAULTS.asr_capture_mode) ||
         FALLBACK_DEFAULTS.asr_capture_mode,
@@ -182,6 +186,7 @@ export function sanitizeOverrides(input: RunParamOverrides | null | undefined): 
   if (typeof input.dialogue_case_video === "boolean") out.dialogue_case_video = input.dialogue_case_video;
   if (typeof input.dialogue_adb_wake === "boolean") out.dialogue_adb_wake = input.dialogue_adb_wake;
   if (typeof input.wake_check_enabled === "boolean") out.wake_check_enabled = input.wake_check_enabled;
+  if (typeof input.asr_semantic_enabled === "boolean") out.asr_semantic_enabled = input.asr_semantic_enabled;
   const quiet = input.dialogue_reply_quiet_sec;
   if (typeof quiet === "number" && Number.isSafeInteger(quiet) && quiet >= 1) out.dialogue_reply_quiet_sec = quiet;
   const threshold = input.judge_frame_change_threshold_pct;

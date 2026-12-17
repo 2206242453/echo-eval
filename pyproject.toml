@@ -14,8 +14,9 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+cloud = ["pypinyin>=0.53,<1"]
 yaml = ["PyYAML>=6.0"]
-dev = ["pytest>=7.0"]
+dev = ["pytest>=7.0", "pypinyin>=0.53,<1"]
 
 [project.scripts]
 echo-eval = "echo_eval.cli:main"
