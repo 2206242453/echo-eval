@@ -486,7 +486,13 @@ def independent_audio(directory, meta, events, result):
                     and all(numeric(x) for x in bounds+stamps) and 0 <= bounds[1]-bounds[0] <= 1000
                     and end >= max(stamps)-bounds[1]-100):
                 result["linked_clip_end_ms"] = end
+                # Measure from the verified phrase end only for a single near-gate
+                # 10 ms tick followed by at least 200 ms of quiet. Keep the last
+                # active frame for stronger, repeated or possibly cut-off sounds.
                 quiet_ms = (len(mic)-active[-1]-1)*10
+                trailing = [i for i in active if i*10 >= end]
+                if len(trailing) == 1 and mic[trailing[0]] <= 1.25*gate and quiet_ms >= 200:
+                    quiet_ms = len(mic)*10-end
                 if _followup_drain(meta, events, quiet_ms):
                     result["local_drain_quiet_ms"] = quiet_ms
 

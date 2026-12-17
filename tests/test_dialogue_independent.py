@@ -69,7 +69,7 @@ def test_independent_caption_rejects_replay_wake_and_conflicts():
     assert window_reply(dict(m,asr_turn="u"),[dict(bot,request_turn="u")],set())[0]
 
 
-def audio(d, voiced=True):
+def audio(d, voiced=True, *, tail=None):
     rng = random.Random(123)
     def noise(n):
         return [rng.randrange(-4000,4000) for _ in range(n*160)]
@@ -79,7 +79,8 @@ def audio(d, voiced=True):
             f.writeframes(array("h",data).tobytes())
     q = [0]*1600+noise(31)+[0]*4000+noise(46)+[0]*3200
     save("question.wav",q)
-    save("microphone.wav",[0]*8000+q+[0]*12800+(noise(60) if voiced else [0]*9600)+[0]*16000)
+    reply = noise(60) if voiced else [0]*9600
+    save("microphone.wav", [0]*8000 + q + [0]*12800 + reply + ([0]*16000 if tail is None else tail))
 
 
 def test_mic_only_and_no_reply(tmp_path):
@@ -260,3 +261,42 @@ def test_mos_separates_delayed_captions_by_verified_player_hash():
     assert mos_caption(m,[old,head,output],set(),[dict(late,interrupted=True)]) == "明天"
     assert not mos_caption(m,[old,output],set(),[late])
     assert not mos_caption(m,[old,head,dict(output,session_id="other")],set(),[late])
+
+
+def test_followup_silence_ignores_only_one_weak_isolated_frame(tmp_path):
+    from echo_eval.judge.dialogue_links import device_hash
+    from echo_eval.judge.dialogue_qa import decide
+
+    output = dict(event(1, "", "TTS_FIRST_OUTPUT"), request_turn="u", output_epoch=8,
+                  time="1970-01-01 00:00:03.000 +0000")
+    link = dict(output, source_turn=1, asr_turn="u", response_hash=device_hash("answer"), output_ms=3000)
+    state = dict(playback_estimated=True, playback="IDLE", reply_quiet_seconds=5.8, playedFrames="60800",
+                 acceptedMedia="48", observedMedia="48", generation="3", responseHash=link["response_hash"],
+                 epoch="8", device_ms=7000, cloudBotVoice="false")
+    meta = dict(row(), match_status="matched", asr_turn="u", outcome="reply_output_logged",
+                tts_first_output=True, recording_end_reason="follow_up_ready", followup_device_state=state,
+                mic_start_device_bounds_ms=[490, 510], playback_end_confirmed=False,
+                attribution=dict(status="window", asr_turns=["u"], outputs=[link]))
+    asr = dict(status="scored", text="问题", reference_units=2, errors=0)
+
+    def measure(frames, **changes):
+        audio(tmp_path, tail=[level for level in frames for _ in range(160)])
+        m = dict(meta, followup_device_state=dict(state, **changes))
+        timing = turn_timing(tmp_path, m, [output])
+        return timing, decide(m, asr, timing)
+
+    # Case 62: the only sound after the last phrase is a 10 ms tick just over the gate.
+    clean, verdict = measure([0]*608)
+    assert verdict == ("成功", "") and clean["local_drain_quiet_ms"] == 6080
+    tick = [0]*513 + [19] + [0]*94
+    actual, verdict = measure(tick)
+    assert verdict == ("成功", "")
+    for key in ("linked_clip_end_ms", "local_drain_quiet_ms", "first_audio_ms"):
+        assert actual[key] == clean[key]
+    assert measure([0]*105 + [19] + [0]*94)[1] == ("成功", "")  # exactly 2 s
+    for frames in ([0]*513 + [80] + [0]*94, [0]*513 + [19]*2 + [0]*93,
+                   [0]*513 + [120]*20 + [0]*75, [0]*104 + [19] + [0]*94,
+                   [0]*607 + [19]):
+        assert measure(frames)[1] == ("待确认", "播完未确认")
+    assert measure(tick, playback="PLAYING")[1] == ("待确认", "播完未确认")
+    assert measure(tick, responseHash="other")[1] == ("待确认", "播完未确认")
