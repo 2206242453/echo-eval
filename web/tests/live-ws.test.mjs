@@ -15,6 +15,28 @@ function call(op, args = {}) {
   return result;
 }
 
+test("live viewer behind a TLS proxy requires the exact public HTTPS origin and port", async (t) => {
+  const before = process.env.ECHO_EVAL_PUBLIC_ORIGIN;
+  const origin = "https://192.0.2.10:8780";
+  process.env.ECHO_EVAL_PUBLIC_ORIGIN = origin;
+  const server = createServer();
+  const gateway = createLiveGateway({ connected: () => false, scheduleState() {} });
+  t.after(() => {
+    gateway.close();
+    server.close();
+    if (before === undefined) delete process.env.ECHO_EVAL_PUBLIC_ORIGIN;
+    else process.env.ECHO_EVAL_PUBLIC_ORIGIN = before;
+  });
+  server.on("upgrade", gateway.upgrade);
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const url = "ws://127.0.0.1:" + server.address().port + "/ws/live-view";
+  const connect = (origin) => once(new WebSocket(url, { origin }), "open");
+  await assert.rejects(connect("http://192.0.2.10:8780"), /403/);
+  await assert.rejects(connect("https://192.0.2.10"), /403/);
+  await connect(origin);
+});
+
 test("private live preview gates speech on frames, serializes utterances and releases the device", {timeout: 12000}, async (t) => {
   const wakeDir = await mkdtemp(path.join(tmpdir(), "live-test-"));
   const server = createServer();

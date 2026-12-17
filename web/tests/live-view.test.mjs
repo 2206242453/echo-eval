@@ -98,7 +98,10 @@ test("only a decoded frame enables speech, and only the matching reply allows th
 
 test("live microphone waits for speaker, excludes TTS, guards backpressure and allows the next turn", async (t) => {
   const f = fixture(t);
+  window.location.href = "https://192.0.2.10:8780/live?agent=s50-1";
   await f.view.start("s50-1");
+  assert.equal(f.socket.url, "wss://192.0.2.10:8780/ws/live-view");
+  assert.equal(f.requests[0].url, "/api/live");
   f.socket.onopen();
   const start = {type:"mic-start", utteranceId:"m1"};
   f.frame();

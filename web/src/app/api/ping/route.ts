@@ -26,7 +26,8 @@ export async function GET() {
     hostname: os.hostname(),
     platform: process.platform,
     node: process.version,
-    portHint: Number(process.env.PORT || process.env.ECHO_EVAL_WEB_PORT || 59372),
+    // Behind Caddy, PORT is the private loopback listener.
+    portHint: Number(process.env.ECHO_EVAL_WEB_PORT || process.env.PORT || 59372),
     hostRole: cloudMode() ? "cloud_control_plane" : cloudLike ? "cloud_agent" : "local_pc",
     hostLabel: cloudMode() ? "云端控制台" : cloudLike
       ? "云端 Agent（不是你的 Windows 本机）"

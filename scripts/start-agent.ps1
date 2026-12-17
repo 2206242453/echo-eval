@@ -12,22 +12,38 @@ $settingsPath = Join-Path $settingsDirectory 'agent-settings.xml'
 $deviceConfig = Join-Path $root 'configs/device.yaml'
 
 function Get-CloudConnection([string]$Server) {
+    if ($Server -match '^[a-zA-Z0-9_][a-zA-Z0-9_.-]*@[a-zA-Z0-9][a-zA-Z0-9.-]*$') {
+        return @{ Url = 'ws://127.0.0.1:18780'; SshTarget = $Server }
+    }
+    $bare = $Server -notmatch '://'
+    if ($bare) {
+        $Server = $Server.TrimEnd('/')
+        $ip = $null
+        if (!$Server.StartsWith('[') -and [ipaddress]::TryParse($Server, [ref]$ip) -and
+            $ip.AddressFamily -eq [Net.Sockets.AddressFamily]::InterNetworkV6) {
+            $Server = "[$ip]"
+        }
+        if ($Server -notmatch ':\d+$') { $Server += ':8780' }
+        $Server = "wss://$Server"
+    }
     $url = $null
     if ([uri]::TryCreate($Server, [UriKind]::Absolute, [ref]$url) -and
         $url.Scheme -in @('ws', 'wss', 'http', 'https') -and $url.Host -and !$url.UserInfo -and
         $url.Port -ne 0 -and
         $url.AbsolutePath -eq '/' -and !$url.Query -and !$url.Fragment) {
         $origin = $url.GetLeftPart([UriPartial]::Authority) -replace '^https:', 'wss:' -replace '^http:', 'ws:'
+        if ($bare -and ($url.Host.TrimEnd('.') -eq 'localhost' -or
+            ($url.HostNameType -in @('IPv4', 'IPv6') -and $url.IsLoopback))) {
+            $origin = "ws://$($url.Host):$($url.Port)"
+        }
         return @{ Url = $origin; SshTarget = $null }
     }
-    if ($Server -match '^[a-zA-Z0-9_][a-zA-Z0-9_.-]*@[a-zA-Z0-9][a-zA-Z0-9.-]*$') {
-        return @{ Url = 'ws://127.0.0.1:18780'; SshTarget = $Server }
-    }
-    throw 'Enter the full cloud WebSocket address, for example ws://server-ip:8780.'
+    throw 'Enter a cloud IP or WebSocket address, for example wss://server-ip:8780.'
 }
 
 function New-AgentSettings {
-    $server = (Read-Host 'Cloud WebSocket address (for example ws://server-ip:8780)').Trim()
+    Write-Host 'For a private CA, set ECHO_EVAL_CA_FILE to a verified PEM root certificate before starting.'
+    $server = (Read-Host 'Cloud IP or WebSocket address (for example wss://server-ip:8780)').Trim()
     $connection = Get-CloudConnection $server
     $serverPort = 8780
     if ($connection.SshTarget) {

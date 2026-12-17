@@ -9,6 +9,7 @@ from datetime import datetime
 from pathlib import Path
 from uuid import uuid4
 
+from echo_eval.cloud_transport import CA_FILE_ENV
 from echo_eval.desktop_session import RUNTIME_ROOT_ENV, SESSION_ENV
 from echo_eval.desktop_settings import DesktopSettings, desktop_device_config, save_desktop_settings
 
@@ -50,6 +51,8 @@ class AgentController:
             "PYTHONUTF8": "1",
             "PYTHONUNBUFFERED": "1",
         }
+        if settings.ca_file:
+            env[CA_FILE_ENV] = settings.ca_file
         launch_args = [
             "--cloud", settings.cloud_address, "--config", str(config_path),
             "--work", str(self.work),

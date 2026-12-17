@@ -62,7 +62,9 @@ def command_service(root: Path, cwd: Path, executable: Path, args: list[str]) ->
             return "web"
     if program == invoked_as == "caddy" and len(args) == 6:
         if args[1:3] == ["run", "--config"] and args[4:] == ["--adapter", "caddyfile"]:
-            if command_path(args[3], cwd) == (root / "configs" / "Caddyfile.public-ip").resolve():
+            if command_path(args[3], cwd) in {
+                (root / "configs" / name).resolve() for name in ("Caddyfile.public-ip", "Caddyfile.https")
+            }:
                 return "proxy"
     return None
 

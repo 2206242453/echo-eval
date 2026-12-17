@@ -14,8 +14,9 @@ from pathlib import Path
 from typing import Callable
 
 from websockets.exceptions import ConnectionClosed, InvalidStatus, WebSocketException
-from websockets.sync.client import ClientConnection, connect
+from websockets.sync.client import ClientConnection
 
+from echo_eval.cloud_transport import AgentTLSError, connect
 from echo_eval.config import AppConfig, load_config
 from echo_eval.live_audio import PcmError, PcmStream, pcm_supported
 from echo_eval.live_capture import LiveCaptureError, snapshot_jpeg, stream_frames
@@ -303,6 +304,8 @@ class _Session:
 def _connection_error(exc: Exception) -> str:
     # HTTP responses, socket close reasons and exception text can contain
     # arbitrary remote data. Only log the type and numeric status.
+    if isinstance(exc, AgentTLSError):
+        return exc.reason
     if isinstance(exc, InvalidStatus):
         return f"HTTP {exc.response.status_code}"
     if isinstance(exc, ConnectionClosed):
@@ -333,7 +336,7 @@ def run_live_session(origin: str, agent_id: str, session: dict, config: Path,
             stage = "连接实时体验视频通道"
             log(f"正在{stage}（{attempt}/{_HANDSHAKE_ATTEMPTS}）。")
             try:
-                with connect(origin + "/ws/live-agent", additional_headers=headers, proxy=None, compression=None,
+                with connect(origin + "/ws/live-agent", additional_headers=headers,
                              max_size=4 * 1024 * 1024, open_timeout=min(3.5, remaining), close_timeout=0.5,
                              ping_interval=10, ping_timeout=10) as socket:
                     if stop.is_set():
@@ -358,7 +361,7 @@ def run_live_session(origin: str, agent_id: str, session: dict, config: Path,
                 delay = 0.4 * attempt
                 retry = (not accepted and attempt < _HANDSHAKE_ATTEMPTS and time.monotonic() + delay < deadline
                          and isinstance(exc, (OSError, WebSocketException)))
-                if isinstance(exc, InvalidStatus) and exc.response.status_code in (401, 403, 404):
+                if isinstance(exc, AgentTLSError) or (isinstance(exc, InvalidStatus) and exc.response.status_code in (401, 403, 404)):
                     retry = False
                 log(f"{stage}失败（{_connection_error(exc)}）。" + ("准备重试。" if retry else "请重新开始体验。"))
                 if not retry or stop.wait(delay):

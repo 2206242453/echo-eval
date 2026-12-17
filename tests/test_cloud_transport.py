@@ -1,5 +1,8 @@
 import hashlib
 import json
+import shutil
+import ssl
+import subprocess
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager
@@ -9,18 +12,20 @@ from urllib.request import ProxyHandler, Request, build_opener
 import pytest
 from websockets.sync.server import serve
 
+from echo_eval import cloud_transport, live_agent
 from echo_eval.cloud_agent import CloudClient
 from echo_eval.cloud_model_proxy import local_model_proxy
 from echo_eval.cloud_transport import CHUNK_BYTES, WebSocketRpc, agent_origin
 
 
 @contextmanager
-def local_cloud(handler):
-    with serve(handler, "127.0.0.1", 0) as server:
+def local_cloud(handler, tls=None):
+    with serve(handler, "127.0.0.1", 0, ssl=tls) as server:
         worker = threading.Thread(target=server.serve_forever, daemon=True)
         worker.start()
         try:
-            yield f"ws://127.0.0.1:{server.socket.getsockname()[1]}"
+            scheme = "wss" if tls else "ws"
+            yield f"{scheme}://127.0.0.1:{server.socket.getsockname()[1]}"
         finally:
             server.shutdown()
             worker.join(timeout=2)
@@ -246,10 +251,76 @@ def test_registration_close_preserves_error_and_safe_diagnostic(code, reason, ex
         assert details == [expected]
 
 @pytest.mark.parametrize(("source", "origin"), [
+    ("192.0.2.7", "wss://192.0.2.7:8780"),
+    ("192.0.2.7:8888", "wss://192.0.2.7:8888"),
+    ("cloud.example", "wss://cloud.example:8780"),
+    ("2001:db8::1", "wss://[2001:db8::1]:8780"),
+    ("127.0.0.2", "ws://127.0.0.2:8780"),
+    ("localhost:8780", "ws://localhost:8780"),
+    ("::1", "ws://[::1]:8780"),
+    ("[::1]:18780", "ws://[::1]:18780"),
+    ("ws://192.0.2.7:8780", "ws://192.0.2.7:8780"),
     ("http://192.0.2.7:8780/", "ws://192.0.2.7:8780"),
     ("https://example.invalid", "wss://example.invalid"),
     ("ws://127.0.0.1:18780", "ws://127.0.0.1:18780"),
     ("wss://[::1]:8780", "wss://[::1]:8780"),
 ])
-def test_agent_origin_preserves_saved_addresses(source, origin):
+def test_agent_origin_defaults_and_saved_addresses(source, origin):
     assert agent_origin(source) == origin
+
+
+def test_invalid_ca_stops_wss_before_connecting_and_does_not_affect_ws(monkeypatch, tmp_path):
+    attempts = []
+    monkeypatch.setattr(cloud_transport, "ws_connect", lambda url, **opts: attempts.append((url, opts["ssl"])))
+    monkeypatch.setenv("ECHO_EVAL_CA_FILE", str(tmp_path / "missing.crt"))
+    with pytest.raises(URLError, match="无法加载根证书"):
+        WebSocketRpc("192.0.2.7", {}).request("POST", "/api/agent")
+    cloud_transport.connect("ws://localhost:8780/ws/agent")
+    assert attempts == [("ws://localhost:8780/ws/agent", None)]
+
+
+def test_wss_verifies_private_ca_and_server_name_on_both_channels(tmp_path, monkeypatch):
+    openssl = shutil.which("openssl")
+    if not openssl:
+        pytest.skip("OpenSSL is required for a temporary test CA")
+
+    def generate(*args):
+        subprocess.run([openssl, *args], cwd=tmp_path, check=True, capture_output=True)
+
+    request = ("req", "-new", "-newkey", "rsa:2048", "-nodes")
+    generate(*request, "-x509", "-days", "1", "-subj", "/CN=Local Test Root",
+             "-addext", "basicConstraints=critical,CA:TRUE", "-addext", "keyUsage=critical,keyCertSign,cRLSign",
+             "-keyout", "root.key", "-out", "root.crt")
+    generate(*request, "-subj", "/CN=Local Test Server", "-keyout", "server.key", "-out", "server.csr")
+    (tmp_path / "extensions.cnf").write_text(
+        "subjectAltName=IP:127.0.0.1\nextendedKeyUsage=serverAuth\nauthorityKeyIdentifier=keyid\n", encoding="ascii")
+    generate("x509", "-req", "-in", "server.csr", "-CA", "root.crt", "-CAkey", "root.key", "-CAcreateserial",
+             "-days", "1", "-extfile", "extensions.cnf", "-out", "server.crt")
+    tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    tls.load_cert_chain(tmp_path / "server.crt", tmp_path / "server.key")
+    paths, logs = [], []
+
+    def gateway(socket):
+        paths.append(socket.request.path)
+        if socket.request.path == "/ws/agent":
+            reply(socket, json.loads(socket.recv(timeout=3)), body={"ok": True})
+        else:
+            socket.send('{"type":"ready"}')
+
+    config = tmp_path / "device.json"
+    config.write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(live_agent._Session, "run", lambda self: logs.append("started"))
+    monkeypatch.delenv("ECHO_EVAL_CA_FILE", raising=False)
+    with local_cloud(gateway, tls) as origin, closing(CloudClient(origin, "s50", "test-token")) as client:
+        with pytest.raises(URLError, match="证书校验失败"):
+            client.post("heartbeat")
+        monkeypatch.setenv("ECHO_EVAL_CA_FILE", str(tmp_path / "root.crt"))
+        mismatch = origin.replace("127.0.0.1", "localhost")
+        session = {"id": "test", "token": "private"}
+        live_agent.run_live_session(mismatch, "s50", session, config, threading.Event(), logs.append)
+        assert "证书校验失败" in "".join(logs) and "private" not in "".join(logs)
+        assert not paths
+        assert client.post("heartbeat") == {"ok": True}
+        live_agent.run_live_session(origin, "s50", session, config, threading.Event(), logs.append)
+        assert paths == ["/ws/agent", "/ws/live-agent"]
+        assert "started" in logs

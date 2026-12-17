@@ -2,7 +2,11 @@
 from __future__ import annotations
 
 from io import BytesIO
+import ipaddress
 import json
+import os
+import re
+import ssl
 import threading
 import time
 import uuid
@@ -11,25 +15,82 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit, urlunsplit
 
 from websockets.exceptions import ConnectionClosed, InvalidStatus, WebSocketException
-from websockets.sync.client import ClientConnection, connect
+from websockets.sync.client import ClientConnection, connect as ws_connect
 
 
 CHUNK_BYTES = 256 * 1024
 MAX_MESSAGE_BYTES = 32 * 1024 * 1024
+CA_FILE_ENV = "ECHO_EVAL_CA_FILE"
+
+
+def normalize_host(value: str) -> str:
+    try:
+        return str(ipaddress.ip_address(value))
+    except ValueError:
+        hostname = value.rstrip(".").encode("idna").decode("ascii").lower()
+        labels = hostname.split(".")
+        if len(hostname) > 253 or not all(re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", label) for label in labels):
+            raise ValueError("地址格式无效") from None
+        return hostname
+
+
+def _is_loopback(host: str) -> bool:
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return host == "localhost"
 
 
 def agent_origin(value: str) -> str:
-    """Treat a previously saved HTTP origin as the corresponding WS origin."""
+    """Use WSS on port 8780 for bare hosts, except for local loopback."""
+    address = value.strip()
+    explicit_scheme = "://" in address
     try:
-        url = urlsplit(value.strip())
+        if not address or any(char.isspace() for char in address):
+            raise ValueError
+        if not explicit_scheme:
+            if address.count(":") > 1 and not address.startswith("["):
+                address = f"[{ipaddress.IPv6Address(address)}]"
+            address = f"wss://{address}"
+        url = urlsplit(address)
+        scheme = {"http": "ws", "https": "wss", "ws": "ws", "wss": "wss"}.get(url.scheme)
         port = url.port
-    except ValueError as error:
-        raise ValueError("云端地址无效") from error
-    scheme = {"http": "ws", "https": "wss", "ws": "ws", "wss": "wss"}.get(url.scheme)
-    if (not scheme or not url.hostname or port == 0 or url.username is not None or
-            url.path not in ("", "/") or url.query or url.fragment):
-        raise ValueError("请输入云端 WebSocket 地址，例如 ws://服务器IP:8780")
-    return urlunsplit((scheme, url.netloc, "", "", ""))
+        if (not scheme or not url.hostname or port == 0 or url.username is not None or
+                url.path not in ("", "/") or url.query or url.fragment):
+            raise ValueError
+        host = normalize_host(url.hostname)
+        if not explicit_scheme:
+            port = port or 8780
+            if _is_loopback(host):
+                scheme = "ws"
+        netloc = f"[{host}]" if ":" in host else host
+        if port is not None:
+            netloc += f":{port}"
+        return urlunsplit((scheme, netloc, "", "", ""))
+    except ValueError:
+        raise ValueError("云端地址无效，请填写 IP、主机名或 WebSocket 地址（例如 wss://服务器IP:8780）。") from None
+
+
+class AgentTLSError(URLError):
+    """Safe local diagnostic for both control and live connections."""
+
+
+def connect(endpoint: str, **options: Any) -> ClientConnection:
+    context = None
+    if endpoint.startswith("wss://"):
+        context = ssl.create_default_context()
+        ca_file = os.environ.get(CA_FILE_ENV, "").strip()
+        if ca_file:
+            try:
+                context.load_verify_locations(cafile=ca_file)
+            except (OSError, ValueError) as error:
+                raise AgentTLSError(f"无法加载根证书，请检查 {CA_FILE_ENV} 或现场端选择的 PEM 文件。") from error
+    try:
+        return ws_connect(endpoint, ssl=context, proxy=None, compression=None, **options)
+    except ssl.SSLCertVerificationError as error:
+        raise AgentTLSError("云端证书校验失败，请核对根证书、有效期和证书中的 IP 或域名。") from error
+    except ssl.SSLError as error:
+        raise AgentTLSError("云端 TLS 握手失败，请检查该地址和端口是否已启用 HTTPS。") from error
 
 
 class CloudResponseError(HTTPError):
@@ -133,9 +194,10 @@ class WebSocketRpc:
         self._condition.wait_for(lambda: not self._disconnecting)
         if self._socket is None:
             try:
-                self._socket = connect(self.endpoint, additional_headers=self.headers, proxy=None,
-                                       compression=None, max_size=MAX_MESSAGE_BYTES,
+                self._socket = connect(self.endpoint, additional_headers=self.headers, max_size=MAX_MESSAGE_BYTES,
                                        ping_interval=15, ping_timeout=15, close_timeout=2)
+            except AgentTLSError:
+                raise
             except InvalidStatus as error:
                 raise CloudResponseError(self.endpoint, error.response.status_code, None) from error
             except (WebSocketException, OSError) as error:

@@ -66,11 +66,12 @@ def test_encrypt_and_load_settings_without_overwriting_original_config(tmp_path)
     original_bytes = baseline.read_bytes()
     inherited = load_desktop_settings(tmp_path)
     assert (inherited.device_host, inherited.device_port) == ("192.0.2.5", 12345)
-    settings = replace(SAMPLE, device_port=" 5556 ", adb_path=inherited.adb_path,
+    settings = replace(SAMPLE, device_port=" 5556 ", adb_path=inherited.adb_path, ca_file=" lab-root.crt ",
                        dialogue_case_video=False, dialogue_reply_quiet_sec=8,
                        ffmpeg_path=inherited.ffmpeg_path, scrcpy_path=inherited.scrcpy_path)
     normalized = save_desktop_settings(tmp_path, settings)
-    assert normalized.cloud_address == "ws://s50-cloud.example:8744"
+    assert normalized.cloud_address == "wss://s50-cloud.example:8744"
+    assert normalized.ca_file == "lab-root.crt"
     assert normalized.agent_id == "field-1"
     assert normalized.device_port == 5556
     assert load_desktop_settings(tmp_path) == normalized
@@ -90,6 +91,20 @@ def test_encrypt_and_load_settings_without_overwriting_original_config(tmp_path)
     assert derived.capture.ffmpeg_path == "ffmpeg-lab.exe"
     assert derived.capture.scrcpy_path == "scrcpy-lab.exe"
     assert baseline.read_bytes() == original_bytes
+
+
+def test_desktop_only_overrides_agent_ca_when_selected(tmp_path, monkeypatch):
+    monkeypatch.setenv("ECHO_EVAL_CA_FILE", "environment.crt")
+    monkeypatch.setattr(desktop_runtime, "save_desktop_settings", lambda _root, settings: settings)
+    monkeypatch.setattr(desktop_runtime, "desktop_device_config", lambda root: root / "device.json")
+    launch = Mock(return_value=SimpleNamespace(poll=lambda: 0))
+    monkeypatch.setattr(desktop_runtime.subprocess, "Popen", launch)
+    controller = desktop_runtime.AgentController(tmp_path)
+    controller.start(SAMPLE)
+    assert launch.call_args.kwargs["env"]["ECHO_EVAL_CA_FILE"] == "environment.crt"
+    controller.start(replace(SAMPLE, ca_file="chosen.crt"))
+    assert launch.call_args.kwargs["env"]["ECHO_EVAL_CA_FILE"] == "chosen.crt"
+    assert os.environ["ECHO_EVAL_CA_FILE"] == "environment.crt"
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Export-Clixml uses Windows DPAPI")

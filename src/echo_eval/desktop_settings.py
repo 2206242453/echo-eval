@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import base64
 import ctypes
-import ipaddress
 import json
 import os
 import re
@@ -12,9 +11,9 @@ import xml.etree.ElementTree as ET
 from ctypes import wintypes
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
-from urllib.parse import urlsplit, urlunsplit
+from urllib.parse import urlsplit
 
-from echo_eval.cloud_transport import agent_origin
+from echo_eval.cloud_transport import agent_origin, normalize_host
 from echo_eval.config import dialogue_quiet_seconds, dialogue_video_enabled, AppConfig, export_config_dict, load_config
 
 
@@ -30,6 +29,7 @@ class DesktopSettings:
     scrcpy_path: str = ""
     dialogue_case_video: bool = True
     dialogue_reply_quiet_sec: int = 5
+    ca_file: str = ""
 
 
 class _DataBlob(ctypes.Structure):
@@ -65,47 +65,12 @@ def _dpapi(data: bytes, *, protect: bool) -> bytes:
             kernel32.LocalFree(result.data)
 
 
-def _normalize_host(value: str) -> str:
-    try:
-        return str(ipaddress.ip_address(value))
-    except ValueError:
-        hostname = value.rstrip(".").encode("idna").decode("ascii").lower()
-        labels = hostname.split(".")
-        if len(hostname) > 253 or not all(re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", label) for label in labels):
-            raise ValueError("地址格式无效") from None
-        return hostname
-
-
-def _cloud_address(value: str) -> str:
-    address = value.strip()
-    explicit_scheme = "://" in address
-    try:
-        if not address or any(char.isspace() for char in address):
-            raise ValueError
-        if not explicit_scheme:
-            try:
-                if ipaddress.ip_address(address).version == 6:
-                    address = f"[{address}]"
-            except ValueError:
-                pass
-            address = f"ws://{address}"
-        url = urlsplit(agent_origin(address))
-        host = _normalize_host(url.hostname or "")
-        port = url.port if explicit_scheme else (url.port or 8780)
-        netloc = f"[{host}]" if ":" in host else host
-        if port is not None:
-            netloc += f":{port}"
-        return urlunsplit((url.scheme, netloc, "", "", ""))
-    except (ValueError, UnicodeError):
-        raise ValueError("云端地址无效，请填写 IP、主机名或 WebSocket 地址（例如 ws://服务器IP:8780）。") from None
-
-
 def _device_host(value: str) -> str:
     host = value.strip()
     if host.startswith("[") and host.endswith("]"):
         host = host[1:-1]
     try:
-        return _normalize_host(host)
+        return normalize_host(host)
     except (ValueError, UnicodeError):
         raise ValueError("S50 地址无效，请单独填写 IP 或主机名，并在端口栏填写端口。") from None
 
@@ -113,7 +78,7 @@ def _device_host(value: str) -> str:
 def _validate(settings: DesktopSettings) -> DesktopSettings:
     dialogue_quiet_seconds(settings.dialogue_reply_quiet_sec)
     dialogue_video_enabled(settings.dialogue_case_video)
-    cloud_address = _cloud_address(settings.cloud_address)
+    cloud_address = agent_origin(settings.cloud_address)
     agent_id = settings.agent_id.strip()
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}", agent_id):
         raise ValueError("Agent ID 无效，请填写云端生成的设备 ID。")
@@ -126,7 +91,7 @@ def _validate(settings: DesktopSettings) -> DesktopSettings:
         raise ValueError("S50 端口须为 1 到 65535 之间的整数。")
     return replace(settings, cloud_address=cloud_address, agent_id=agent_id, token=token, device_host=device_host,
                    device_port=int(port), adb_path=settings.adb_path.strip(), ffmpeg_path=settings.ffmpeg_path.strip(),
-                   scrcpy_path=settings.scrcpy_path.strip())
+                   scrcpy_path=settings.scrcpy_path.strip(), ca_file=settings.ca_file.strip())
 
 
 def _basis(root: Path) -> AppConfig | None:
@@ -177,7 +142,7 @@ def _legacy_connection(file: Path, settings: DesktopSettings) -> DesktopSettings
     except (ET.ParseError, OSError, ValueError):
         raise ValueError("无法读取旧版 Agent 配置，请重新填写云端地址和令牌。") from None
     try:
-        cloud_address = _cloud_address(server)
+        cloud_address = agent_origin(server)
     except ValueError:
         # An old SSH tunnel target is not a WebSocket address.
         cloud_address = ""

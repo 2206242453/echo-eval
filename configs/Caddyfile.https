@@ -1,0 +1,26 @@
+{
+	admin off
+	persist_config off
+	default_sni {$ECHO_EVAL_PUBLIC_IP}
+	auto_https {$ECHO_EVAL_TLS_AUTO:disable_redirects}
+	skip_install_trust
+	storage file_system {
+		root ../.runtime/caddy-data/echo-eval
+	}
+	servers {
+		protocols h1 h2
+	}
+}
+
+https://{$ECHO_EVAL_PUBLIC_IP}:{$ECHO_EVAL_WEB_PORT:8780} {
+	bind {$ECHO_EVAL_TLS_BIND:0.0.0.0}
+	tls {$ECHO_EVAL_TLS_SOURCE:internal}
+	request_body {
+		max_size 270000000
+	}
+	reverse_proxy 127.0.0.1:{$ECHO_EVAL_UPSTREAM_PORT:18780} {
+		transport http {
+			response_header_timeout 150s
+		}
+	}
+}

@@ -1,6 +1,6 @@
 # Echo Eval 上云部署指南
 
-当前代码支持单台 Linux 云主机和多台 Windows 现场笔记本。浏览器通过 HTTP 访问云端，笔记本 Agent 通过同端口的 WebSocket 接入。任务通知、暂停和停止、测试进度、模型评判请求和证据文件均在 WebSocket 上传输。在「开始测试」选择在线且已连接 S50 的设备，任务交给该设备的 Agent。云端同一时间执行一个测试任务。Agent 在现场通过局域网 ADB 控制 S50，负责语音外放、录屏、抽帧和读取 SecPerf。
+当前代码支持单台 Linux 云主机和多台 Windows 现场笔记本。浏览器通过 HTTPS 访问云端，笔记本 Agent 通过同端口的 WSS 接入。任务通知、暂停和停止、测试进度、模型评判请求和证据文件均在 WebSocket 上传输。在「开始测试」选择在线且已连接 S50 的设备，任务交给该设备的 Agent。云端同一时间执行一个测试任务。Agent 在现场通过局域网 ADB 控制 S50，负责语音外放、录屏、抽帧和读取 SecPerf。
 
 更新「探索式评测」时，先更新并重启云端，再更新现场 Agent。新版 Agent 会回传操作队列、模型阶段和人工复核所需的逐步结果。使用打包版的现场笔记本需替换新版 EchoEvalAgent.exe。
 
@@ -19,16 +19,20 @@
 
 - 云主机使用 Linux，准备 Python 3.9+ 和 pip。在 Huawei Cloud EulerOS 2.0 上运行 `dnf install -y python3-pip`。脚本优先使用系统的 Node.js 22+ 和 npm，否则在 x86_64 或 aarch64 上将校验过的 Node.js 官方发行包安装到项目的 `.runtime`。首次构建需要访问 Node.js 下载站、npm 和 PyPI。 [HCE 2.0 软件仓库](https://repo.huaweicloud.com/hce/2.0/os/x86_64/Packages/) · [Node.js v22.23.5 发行包](https://nodejs.org/download/release/v22.23.5/)
 - 服务器需能访问视觉模型网关。上传唤醒录音或在云端预合成语音时，服务器需安装 FFmpeg，预合成还需验证 Edge TTS 出网。
-- HTTP 直连使用 ECS 公网 IPv4。ECS 安全组仅向访问电脑的公网出口 IP 放行应用端口，S50 的无线 ADB 端口留在现场局域网。 [华为云安全组](https://support.huaweicloud.com/intl/zh-cn/urlredirects-ecs/ecs_mini_quick_guide_sec_group_link.html)
+- 本例使用 ECS 公网 IPv4。ECS 安全组仅向访问电脑的公网出口 IP 放行应用端口，S50 的无线 ADB 端口留在现场局域网。 [华为云安全组](https://support.huaweicloud.com/intl/zh-cn/urlredirects-ecs/ecs_mini_quick_guide_sec_group_link.html)
 - 云主机与现场笔记本从 `feat/cloud-deployment` 分支取代码。将部署用的 `.env`、配置与评测产物保存在各自的机器。评测集和真实唤醒录音通过云端页面上传。
 - 云端只运行一个 Web 实例。云端磁盘与现场工作目录都需容纳录屏，按一次代表性批跑的实际产物大小估算容量及保留期。
 
 ## 3. 启动云端
 
-在 ECS 安全组入方向为访问电脑的公网出口 IP 放行 TCP `8780`。在云主机的项目根目录用管理员权限运行启动脚本。
+### 在 8780 端口启用 HTTPS 和 WSS
+
+把示例中的 `124.71.69.102` 换成实际公网 IPv4。安全组仅向浏览器和现场笔记本的出口 IP 放行 TCP `8780`。单独的 Caddy 进程处理 TLS，转发网页、接口和 WebSocket 到 `127.0.0.1:18780`。保留 18780 仅本机访问。该模式无需开放 80 或 443，独立于同机其他站点。脚本优先使用兼容的系统 Caddy，否则需能下载并校验官方发行包。
+
+切换会断开旧会话，请先等测试任务结束。检查项目根目录 `.env` 中的 `ECHO_EVAL_WEB_PORT=8780`，已有登录账号会保留。公网使用前请将默认密码换成至少 16 位的独立密码。在项目根目录运行以下命令。
 
 ```bash
-./start-cloud.sh --background
+./start-cloud.sh --background --https 124.71.69.102
 journalctl -fu echo-eval-cloud.service
 ```
 
@@ -36,17 +40,37 @@ journalctl -fu echo-eval-cloud.service
 
 重复运行后台启动命令会先停止同一项目目录的旧服务，再构建并启动。目标端口若仍被其他服务占用，脚本会显示冲突并退出，可在 `.env` 修改 `ECHO_EVAL_WEB_PORT` 后再启动。
 
-未保存公网模式时，脚本可读取华为云 ECS 的弹性公网 IP，启动公网 HTTP，并打印浏览器地址 `http://ECS公网IP:8780` 和 Agent 地址 `ws://ECS公网IP:8780`。首次运行会生成 `.env`、安装项目依赖并构建前端。新部署默认使用 `admin / 123456` 登录。已有 `.env` 的部署沿用其中的账号和端口。公网 HTTP 会明文传输凭据和评测证据，安全组应限制访问来源。 [华为云 ECS 元数据](https://support.huaweicloud.com/intl/en-us/usermanual-ecs/ecs_03_0166.html)
+要让后续 `./start-cloud.sh --background` 也使用这个模式，在项目根目录的 `.env` 中保存以下配置。清除旧的 `ECHO_EVAL_CLOUD_LOCAL=1`、`ECHO_EVAL_PUBLIC_HTTP_IP` 和 `ECHO_EVAL_PUBLIC_HTTPS_IP`。单独设置 `ECHO_EVAL_PUBLIC_ORIGIN` 只声明网页来源。显式 `--https` 优先于旧模式配置。
+
+```dotenv
+ECHO_EVAL_TLS_IP=124.71.69.102
+ECHO_EVAL_WEB_PORT=8780
+ECHO_EVAL_UPSTREAM_PORT=18780
+```
+
+未指定模式的新部署会尝试从 [ECS 元数据](https://support.huaweicloud.com/intl/en-us/usermanual-ecs/ecs_03_0166.html)获取公网 IP，获取成功时启用 HTTPS。保留的旧公网 HTTP 配置仍按原模式运行。首次启动会生成缺失的 `.env`、安装依赖并构建前端。
+
+### 第一次信任证书
+
+**使用自动签发的测试证书。** 默认由[项目独立的 Caddy 内部 CA](https://caddyserver.com/docs/caddyfile/directives/tls#internal)签发和续签 IP 证书。首次启动后，日志会打印 `CA file SHA-256`。从可信的文件传输渠道只复制项目下 `.runtime/echo-eval-ca.crt` 到访问网页的电脑和运行 Agent 的笔记本。不要分发 `.runtime/caddy-data`、私钥或整个 `.runtime` 目录。妥善保护和保留 CA 数据，删除后重新签发会导致客户端重新信任。
+
+1. 在 Windows 的证书文件所在目录运行 `Get-FileHash -Algorithm SHA256 .\echo-eval-ca.crt`，对照可信的服务端日志核实文件哈希。不同就停止安装。
+2. **操作网页的电脑**需要信任签发方。根证书信任会影响当前用户的其他网站。经组织允许并核对无误后，在 PowerShell 执行 `certutil -user -addstore Root .\echo-eval-ca.crt`，重启浏览器。仅在专用测试环境信任此根证书。打开 [实时体验](https://124.71.69.102:8780/live)，确认没有证书警告，再授权使用麦克风。[Windows 证书工具](https://learn.microsoft.com/windows-server/administration/windows-commands/certutil#-addstore) · [浏览器麦克风权限](https://developer.mozilla.org/en-US/docs/Web/API/MediaDevices/getUserMedia)
+3. **仅运行 Agent 的笔记本**可以在新版 Agent 的「根证书（可选）」中选择已核对的 PEM 格式 `.crt` 文件，保留该文件。若系统已信任可留空。将保存的 `ws://` 地址改为 `wss://124.71.69.102:8780`，沿用设备 ID、令牌和 S50 地址。证书无效或 IP 不匹配会中止连接。
+
+**使用已有受信任的证书。** 如果团队已有受信任的签发方，可在启动前为本项目单独提供 `.runtime/https/fullchain.pem` 和 `.runtime/https/privkey.pem`，仅允许服务账号读取私钥。证书链以服务器证书开头，SAN 必须含访问用的 IP。脚本会检查日期、IP 和密钥匹配。两份文件都不存在时才使用自动签发模式。自备证书由维护方续签，更换后重启服务。客户端已信任该签发方时无需额外导入测试 CA。
+
+### 验证部署
 
 登录后进入「设备管理」，给每台笔记本登记独立的设备标识和名称。将生成的令牌复制到对应笔记本。Agent 在线并确认 S50 的 ADB 连接后会上报 S50 IP。已保存的旧版 Agent 标识和令牌会作为现有设备迁入。更换令牌后，在对应笔记本重新配置并启动 Agent。
 
 在「环境检查」选择在线的现场设备并点击「开始检查」。云端通过 WebSocket 将检查发给所选笔记本，页面显示它返回的 ADB、S50 和录屏工具等检查结果。S50 未连通时也可以检查。使用该功能需更新笔记本 Agent，执行测试的同一台设备需等任务结束后再检查。
 
-另开终端检查监听状态和登录。
+另开终端，在项目根目录通过本机代理验证证书、监听状态和登录。使用自备证书时改用对应签发方的 CA，若系统已信任则去掉 `--cacert .runtime/echo-eval-ca.crt`。
 
 ```bash
-curl -sS -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8780/api/ping
-curl -fsS -u admin http://127.0.0.1:8780/api/ping
+curl -sS -o /dev/null -w '%{http_code}\n' --cacert .runtime/echo-eval-ca.crt --connect-to 124.71.69.102:8780:127.0.0.1:8780 https://124.71.69.102:8780/api/ping
+curl -fsS -u admin --cacert .runtime/echo-eval-ca.crt --connect-to 124.71.69.102:8780:127.0.0.1:8780 https://124.71.69.102:8780/api/ping
 ```
 
 第一条 `curl` 预期返回 `401`。第二条会提示输入管理密码，预期返回 `ok: true` 和 `hostRole: cloud_control_plane`。可用以下命令查看或停止后台服务。
@@ -56,16 +80,19 @@ systemctl status echo-eval-cloud.service --no-pager
 systemctl stop echo-eval-cloud.service
 ```
 
-调试时，在停止后台服务后运行 `./start-cloud.sh` 可在前台启动。用 `Ctrl+C` 停止前台服务。查看后台任务事件和 WebSocket 连接日志可用 `journalctl -u echo-eval-cloud.service`，按任务 ID 对照排队、领取、进度和结束事件。
+调试时，在停止后台服务后运行 `./start-cloud.sh --https 124.71.69.102` 可在前台启动。用 `Ctrl+C` 停止前台服务。查看后台任务事件和 WebSocket 连接日志可用 `journalctl -u echo-eval-cloud.service`，按任务 ID 对照排队、领取、进度和结束事件。
 
 笔记本每次启动 Agent 都会新建 `artifacts/agent/desktop/<启动会话>/desktop.log`，窗口只显示本次启动的内容。任务进程的完整日志在 `artifacts/agent/<任务ID>/<执行次数>/run.log`，Agent 在启动任务时会打印文件路径。独立 EXE 的工作目录是 `%LOCALAPPDATA%\EchoEvalAgent`。
 
-### 保存 HTTP 启动配置
+### 临时回退到 HTTP 和 WS
+
+在隔离测试网络中运行 `./start-cloud.sh --background --public-http 124.71.69.102`，网页和 Agent 地址分别改回 `http://124.71.69.102:8780` 和 `ws://124.71.69.102:8780`。HTTP 和 WS 明文传输凭据、图像和语音。两种模式互斥，切换后旧地址会失效。
 
 如果脚本无法获取公网地址，可在云服务器项目根目录的 `.env` 中保存以下选项。将 `ECS公网IP` 替换为实际地址。此前保存过 HTTPS 模式时，清空 `ECHO_EVAL_PUBLIC_HTTPS_IP`。
 
 ```dotenv
 ECHO_EVAL_WEB_PORT=8780
+ECHO_EVAL_TLS_IP=
 ECHO_EVAL_PUBLIC_HTTP_IP=ECS公网IP
 ECHO_EVAL_PUBLIC_HTTPS_IP=
 ```
@@ -78,7 +105,7 @@ ECHO_EVAL_PUBLIC_HTTPS_IP=
 
 脚本读取 `.env`，监听 `0.0.0.0:8780` 并自动将浏览器来源设为 `http://ECS公网IP:8780`。也可用 `./start-cloud.sh --background --public-http ECS公网IP` 指定本次的地址。只需本机监听时，运行 `./start-cloud.sh --background --local`，或把 `ECHO_EVAL_CLOUD_LOCAL=1` 保存到 `.env`。
 
-### 通过公网 IP 使用 HTTPS
+### 其他部署方式 · 在 443 使用 ACME 自动签发
 
 确认 ECS 安全组为证书签发和续期验证放行公网 TCP `80`，并为访问方放行 TCP `443`。在项目根目录运行下面的命令，将 `ECS公网IP` 替换为云服务器的公网 IPv4。 [Let's Encrypt IP 证书](https://letsencrypt.org/2026/01/15/6day-and-ip-general-availability) · [华为云安全组](https://support.huaweicloud.com/intl/zh-cn/urlredirects-ecs/ecs_mini_quick_guide_sec_group_link.html)
 
@@ -125,7 +152,7 @@ curl -fsS -u admin https://echo-eval.example.com/api/ping
 
 ### 图形界面
 
-在 Windows x64 上双击 `EchoEvalAgent.exe`。填写云端地址、设备 ID、令牌、S50 IP 和 ADB 端口，再点击「启动 Agent」。云端地址可以填写 IP 或完整 WebSocket 地址，裸 IP 默认使用 `8780`。界面显示云端、S50 的连接状态和运行日志。
+在 Windows x64 上双击 `EchoEvalAgent.exe`。填写云端地址、设备 ID、令牌、S50 IP 和 ADB 端口，再点击「启动 Agent」。云端地址可以填写 IP 或完整 WebSocket 地址，裸公网 IP 默认使用 `wss://IP:8780`。界面显示云端、S50 的连接状态和运行日志。
 
 ADB、FFmpeg 和需要带声录屏时使用的 scrcpy 由笔记本提供。工具在系统 PATH 中时可直接使用，也可以在「显示工具路径」中选择对应的可执行文件。令牌按当前 Windows 账户加密保存。
 
@@ -147,7 +174,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\build-agent-exe.ps
 .\start-agent.cmd
 ```
 
-1. 连接地址填写 `ws://ECS公网IP:8780`。启动脚本会连接该地址的 `/ws/agent` 端点。需要更换旧配置时运行 `.\start-agent.cmd -Configure`。
+1. 连接地址填写 `wss://ECS公网IP:8780`。若仅为命令行 Agent 指定根证书，请先设 `$env:ECHO_EVAL_CA_FILE = (Resolve-Path .\echo-eval-ca.crt).Path`。仍采用旧 SSH 隧道时，远端转发端口应填回环服务的 `18780`。启动脚本会连接该地址的 `/ws/agent` 端点。需要更换旧配置时运行 `.\start-agent.cmd -Configure`。
 2. 输入「设备管理」中为这台笔记本创建的设备标识和令牌。令牌加密保存在当前 Windows 账户下，脚本自动创建 Python 虚拟环境并安装缺失依赖。
 3. 保留脚本窗口，在云端「设备管理」确认该笔记本在线、S50 已连接并查看上报的 S50 IP。按 `Ctrl+C` 停止。以后双击即可沿用配置。
 

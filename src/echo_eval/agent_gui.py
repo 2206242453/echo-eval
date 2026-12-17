@@ -31,7 +31,7 @@ class AgentDesktop:
         self.fields = {
             key: tk.StringVar(window, value=str(getattr(settings, key)))
             for key in (
-                "cloud_address", "agent_id", "token", "device_host", "device_port",
+                "cloud_address", "agent_id", "token", "ca_file", "device_host", "device_port",
                 "adb_path", "ffmpeg_path", "scrcpy_path", "dialogue_reply_quiet_sec",
             )
         }
@@ -42,7 +42,7 @@ class AgentDesktop:
         self.editors: list[ttk.Entry | ttk.Button | ttk.Checkbutton] = []
 
         window.title("Echo Eval 现场 Agent")
-        window.geometry("650x640" if self.show_settings.get() else "650x480")
+        window.geometry("650x670" if self.show_settings.get() else "650x480")
         window.minsize(580, 480)
         window.columnconfigure(0, weight=1)
         window.rowconfigure(0, weight=1)
@@ -59,7 +59,10 @@ class AgentDesktop:
         self._entry(cloud, "cloud_address", "云端地址", 0)
         self._entry(cloud, "agent_id", "Agent ID", 1)
         self._entry(cloud, "token", "令牌", 2, masked=True)
-        ttk.Label(cloud, text="例如 服务器IP:8780 或 wss://云端域名").grid(row=3, column=1, sticky="w", padx=(8, 0))
+        self._entry(cloud, "ca_file", "根证书（可选）", 3, browse=True)
+        ttk.Label(cloud, text="例如 wss://服务器IP:8780。仅选择已核对的 PEM 根证书。").grid(
+            row=4, column=1, columnspan=2, sticky="w", padx=(8, 0),
+        )
 
         device = ttk.LabelFrame(panel, text="S50 设备连接", padding=(12, 7))
         device.grid(row=0, column=0, sticky="ew", pady=(0, 8))
@@ -116,10 +119,12 @@ class AgentDesktop:
             self.editors.append(button)
 
     def _browse(self, key: str) -> None:
+        certificate = key == "ca_file"
         filename = filedialog.askopenfilename(
             parent=self.window,
-            title="选择可执行文件",
-            filetypes=(("可执行文件", "*.exe"), ("所有文件", "*.*")),
+            title="选择可信的 PEM 根证书" if certificate else "选择可执行文件",
+            filetypes=(("PEM 根证书", "*.crt *.pem *.cer") if certificate else ("可执行文件", "*.exe"),
+                       ("所有文件", "*.*")),
         )
         if filename:
             self.fields[key].set(filename)
@@ -131,7 +136,7 @@ class AgentDesktop:
                 group.grid()
             else:
                 group.grid_remove()
-        self.window.minsize(580, 620 if expanded else 440)
+        self.window.minsize(580, 650 if expanded else 440)
 
     def _read_inputs(self) -> DesktopSettings:
         values = {key: field.get() for key, field in self.fields.items() if key != "device_port"}

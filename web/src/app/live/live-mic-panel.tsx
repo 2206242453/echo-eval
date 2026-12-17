@@ -26,6 +26,7 @@ export function LiveMicPanel({ ready, canMic, paired, code, busy, phase, seconds
   const [failed, setFailed] = useState(false);
   // This panel opens on a user gesture, after hydration.
   const direct = typeof window !== "undefined" && window.isSecureContext && !!navigator.mediaDevices?.getUserMedia;
+  const https = typeof window !== "undefined" && window.location.protocol === "https:";
   const active = phase !== "idle";
   if (ready && !canMic) return (
     <p role="alert" className="rounded-lg bg-amber-50 p-4 text-sm leading-6 text-amber-900">
@@ -64,7 +65,10 @@ export function LiveMicPanel({ ready, canMic, paired, code, busy, phase, seconds
         </div>
       ) : (
         <div className="flex flex-col gap-3 text-sm leading-6">
-          <p>公网 HTTP 页面无法直接收音。请在说话的电脑上下载工具，用 Chrome 或 Edge 打开。</p>
+          <p>{https
+            ? "浏览器未提供麦克风功能。请确认网站证书受信任，再用 Chrome 或 Edge 打开此页。"
+            : "公网 HTTP 页面无法直接收音。请优先通过 HTTPS 访问实时体验。"}</p>
+          <p>也可以在说话的电脑上下载麦克风工具，用 Chrome 或 Edge 打开。</p>
           <Button asChild variant="outline">
             <a download href="/api/live/microphone"><Download className="size-4" aria-hidden />下载麦克风工具</a>
           </Button>
@@ -79,7 +83,7 @@ export function LiveMicPanel({ ready, canMic, paired, code, busy, phase, seconds
               {code ? "重新获取配对码" : "获取配对码"}
             </Button>
           </div>
-          <p className="text-xs text-amber-800">HTTP 和 WS 会明文传输声音，请仅在可信网络中使用。</p>
+          {!https && <p className="text-xs text-amber-800">HTTP 和 WS 会明文传输声音，请仅在可信网络中使用。</p>}
         </div>
       )}
       <p className="text-sm leading-6 text-muted-foreground">

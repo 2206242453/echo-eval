@@ -32,13 +32,16 @@ def test_web_command_requires_actual_script_argument(tmp_path, args, expected):
     assert cloud_process.command_service(tmp_path, cwd, Path("other"), args) is None
 
 
-def test_caddy_requires_launcher_command_and_environment(tmp_path):
+@pytest.mark.parametrize("config_name", ["Caddyfile.public-ip", "Caddyfile.https"])
+def test_caddy_requires_launcher_command_and_environment(tmp_path, config_name):
     cwd = tmp_path / "web"
-    config = tmp_path / "configs" / "Caddyfile.public-ip"
+    config = tmp_path / "configs" / config_name
     args = ["caddy", "run", "--config", str(config), "--adapter", "caddyfile"]
     assert cloud_process.command_service(tmp_path, cwd, Path("caddy"), args) == "proxy"
     assert cloud_process.command_service(tmp_path, cwd, Path("caddy"), ["caddy", "start", *args[2:]]) is None
     assert cloud_process.command_service(tmp_path, cwd, Path("caddy"), args + ["--resume"]) is None
+    other = ["caddy", "run", "--config", str(tmp_path / "other" / config_name), "--adapter", "caddyfile"]
+    assert cloud_process.command_service(tmp_path, cwd, Path("caddy"), other) is None
 
     env = b"\0".join((
         b"ECHO_EVAL_ROOT=" + os.fsencode(tmp_path),

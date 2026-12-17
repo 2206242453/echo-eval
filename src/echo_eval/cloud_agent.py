@@ -21,7 +21,7 @@ from urllib.parse import quote, urlencode, urlsplit
 
 from echo_eval.cloud_env_check import inspect_agent_environment
 from echo_eval.cloud_model_proxy import local_model_proxy
-from echo_eval.cloud_transport import WebSocketRpc, agent_origin
+from echo_eval.cloud_transport import AgentTLSError, WebSocketRpc, agent_origin
 from echo_eval.cloud_tts_proxy import local_tts_proxy
 from echo_eval.config import REPO_ROOT, apply_runtime_overrides, export_config_dict, load_config
 from echo_eval.desktop_session import SESSION_ENV, check_stop, publish_status, wait_for_change
@@ -1030,7 +1030,7 @@ def run_environment_check(client: CloudClient, config: Path, check_id: str) -> t
 def main() -> None:
     parser = argparse.ArgumentParser(description="Echo Eval 现场执行 Agent")
     parser.add_argument("--cloud", default=os.environ.get("ECHO_EVAL_CLOUD_URL", ""),
-                        help="云端 WebSocket 地址，例如 ws://服务器IP:8780")
+                        help="云端地址，例如 wss://服务器IP:8780。可用 ECHO_EVAL_CA_FILE 指定可信的 PEM 根证书。")
     parser.add_argument("--config", type=Path, default=REPO_ROOT / "configs" / "device.yaml")
     parser.add_argument("--work", type=Path, default=REPO_ROOT / "artifacts" / "agent")
     parser.add_argument("--recover-interrupted", action="store_true")
@@ -1179,7 +1179,7 @@ def main() -> None:
                     status = "等待原连接断开。"
                 else:
                     message = f"云端暂不可用，保留现场进度并重试（{detail}）。"
-                    status = "云端暂不可用，正在重试。"
+                    status = error.reason if isinstance(error, AgentTLSError) else "云端暂不可用，正在重试。"
                 if message != last_cloud_error:
                     agent_log(message, level="WARN")
                     last_cloud_error = message

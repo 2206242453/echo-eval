@@ -10,7 +10,8 @@ public_ip=
 background=0
 service_unit=echo-eval-cloud.service
 usage() {
-    printf '%s\n' 'Usage: ./start-cloud.sh [--background] [--local | --public-http PUBLIC_IPV4 | --public-https PUBLIC_IPV4]'
+    printf '%s\n' 'Use --https for HTTPS/WSS on the application port (default 8780). --public-https uses ACME on 80/443.'
+    printf '%s\n' 'Usage: ./start-cloud.sh [--background] [--https PUBLIC_IPV4 | --local | --public-http PUBLIC_IPV4 | --public-https PUBLIC_IPV4]'
 }
 if [ "${1:-}" = --background ]; then
     background=1
@@ -28,6 +29,7 @@ case "$#" in
     2)
         [ -n "$2" ] || { usage >&2; exit 2; }
         case "$1" in
+            --https) public_mode=tls ;;
             --public-http) public_mode=http ;;
             --public-https) public_mode=https ;;
             *) usage >&2; exit 2 ;;
@@ -108,62 +110,16 @@ if [ ! -f .env ]; then
     fi
 fi
 
-launch_config=$(node --env-file=.env -e '
-    const { isIPv4 } = require("node:net");
-    const port = process.env.ECHO_EVAL_WEB_PORT || "8780";
-    const httpsIp = process.env.ECHO_EVAL_PUBLIC_HTTPS_IP || "";
-    const httpIp = process.env.ECHO_EVAL_PUBLIC_HTTP_IP || "";
-    if (!/^\d+$/.test(port) || Number(port) < 1 || Number(port) > 65535) {
-        console.error("ECHO_EVAL_WEB_PORT must be between 1 and 65535.");
-        process.exit(1);
-    }
-    const user = process.env.ECHO_EVAL_WEB_USER || "";
-    const password = process.env.ECHO_EVAL_WEB_PASSWORD || "";
-    const defaultLogin = user === "admin" && password === "123456";
-    if (!user || (!defaultLogin && password.length < 16)) {
-        console.error("Set admin / 123456 or a custom account with a password of at least 16 characters in .env.");
-        process.exit(1);
-    }
-    const localOnly = process.env.ECHO_EVAL_CLOUD_LOCAL === "1";
-    let mode = process.argv[1] || (localOnly ? "local" : httpsIp ? "https" : httpIp ? "http" : "");
-    let publicIp = process.argv[2] || (mode === "https" ? httpsIp : mode === "http" ? httpIp : "");
-    if (mode && mode !== "local" && !isIPv4(publicIp)) {
-        console.error("Use an IPv4 address for public HTTP or HTTPS.");
-        process.exit(2);
-    }
-    const origin = process.env.ECHO_EVAL_PUBLIC_ORIGIN || "";
-    const defaultOrigin = !origin || /^http:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?\/?$/i.test(origin);
-    let directOriginIp = "";
-    if (!mode && !defaultOrigin) {
-        try {
-            const saved = new URL(origin);
-            if (saved.protocol === "http:" && isIPv4(saved.hostname) && Number(saved.port || 80) === Number(port)) {
-                directOriginIp = saved.hostname;
-            }
-        } catch { /* Leave an explicitly configured origin for the local listener. */ }
-    }
-    if (!mode && (defaultOrigin || directOriginIp)) {
-        try {
-            const metadataIp = require("node:child_process").execFileSync("curl", [
-                "-q", "--noproxy", "*", "--fail", "--silent", "--max-time", "2", "--max-filesize", "64",
-                "http://169.254.169.254/latest/meta-data/public-ipv4"
-            ], { encoding: "utf8", timeout: 3000, stdio: ["ignore", "pipe", "ignore"] }).trim();
-            if (isIPv4(metadataIp) && (!directOriginIp || directOriginIp === metadataIp)) {
-                mode = "http";
-                publicIp = metadataIp;
-            }
-        } catch { /* Explicit configuration can be used when metadata is disabled. */ }
-        if (!mode) {
-            console.error("Public IPv4 not detected for direct access. Listening locally. To enable direct public HTTP, set ECHO_EVAL_PUBLIC_HTTP_IP in .env.");
-        }
-    }
-    if (!mode) mode = "local";
-    process.stdout.write(`${mode}:${Number(port)}:${publicIp}`);
-' -- "$public_mode" "$public_ip")
+launch_config=$(node --env-file=.env scripts/cloud_launch.mjs "$public_mode" "$public_ip")
 public_mode=${launch_config%%:*}
 launch_config=${launch_config#*:}
 port=${launch_config%%:*}
-public_ip=${launch_config#*:}
+launch_config=${launch_config#*:}
+public_ip=${launch_config%%:*}
+launch_config=${launch_config#*:}
+upstream=${launch_config%%:*}
+identity=${launch_config#*:}
+export ECHO_EVAL_WEB_PORT="$port" ECHO_EVAL_UPSTREAM_PORT="$upstream"
 
 bind_host=127.0.0.1
 if [ "$public_mode" = http ]; then
@@ -173,13 +129,70 @@ if [ "$public_mode" = http ]; then
         public_origin="$public_origin:$port"
     fi
     export ECHO_EVAL_PUBLIC_ORIGIN="$public_origin"
+elif [ "$public_mode" = tls ]; then
+    public_origin="https://$public_ip"
+    if [ "$port" != 443 ]; then
+        public_origin="$public_origin:$port"
+    fi
+    export ECHO_EVAL_PUBLIC_ORIGIN="$public_origin"
+    export ECHO_EVAL_PUBLIC_IP="$public_ip" ECHO_EVAL_CADDY_ADMIN=off
+    export ECHO_EVAL_TLS_SOURCE=internal ECHO_EVAL_TLS_AUTO=disable_redirects
+    if [ "$identity" = pem ]; then
+        export ECHO_EVAL_TLS_SOURCE="../.runtime/https/fullchain.pem ../.runtime/https/privkey.pem"
+        export ECHO_EVAL_TLS_AUTO=off
+    fi
+    caddyfile="$project_root/configs/Caddyfile.https"
 elif [ "$public_mode" = https ]; then
+    caddyfile="$project_root/configs/Caddyfile.public-ip"
     if [ "$port" = 80 ] || [ "$port" = 443 ]; then
         printf '%s\n' 'Set ECHO_EVAL_WEB_PORT to a port other than 80 or 443 for public HTTPS.' >&2
         exit 2
     fi
     export ECHO_EVAL_PUBLIC_ORIGIN="https://$public_ip"
     export ECHO_EVAL_PUBLIC_IP="$public_ip" ECHO_EVAL_WEB_PORT="$port" ECHO_EVAL_CADDY_ADMIN=off
+fi
+
+# Check the proxy before replacing a working deployment. Relative paths in
+# Caddyfile.https resolve from web/, the same directory used by caddy run.
+if [ "$public_mode" = tls ] || [ "$public_mode" = https ]; then
+    mkdir -p "$project_root/.runtime"
+    export XDG_DATA_HOME="$project_root/.runtime/caddy-data"
+    if command -v caddy >/dev/null 2>&1 && caddy adapt --config "$caddyfile" --adapter caddyfile >/dev/null 2>&1; then
+        caddy_bin=$(command -v caddy)
+    else
+        caddy_version=2.11.9
+        case "$(uname -m)" in
+            x86_64)
+                caddy_arch=amd64
+                caddy_sha=5b8cb7faf8726a2028ad96a66e54e6e81e8f361bc6175e5d22bbd997cc5177fb
+                ;;
+            aarch64)
+                caddy_arch=arm64
+                caddy_sha=5e377cff994fc9362a6fcf695c53f226cfca3a3ef85bd3a3687cf252d6310165
+                ;;
+            *)
+                printf '%s\n' 'Install a Caddy release with ACME profile support for this architecture.' >&2
+                exit 1
+                ;;
+        esac
+        caddy_dir="$project_root/.runtime/caddy-$caddy_version-$caddy_arch"
+        caddy_bin="$caddy_dir/caddy"
+        if [ ! -x "$caddy_bin" ]; then
+            mkdir -p "$caddy_dir"
+            (
+                archive="caddy_${caddy_version}_linux_${caddy_arch}.tar.gz"
+                download_dir=$(mktemp -d "$caddy_dir/.download.XXXXXX")
+                trap 'rm -f -- "$download_dir/$archive" "$download_dir/caddy"; rmdir -- "$download_dir"' EXIT
+                cd "$download_dir"
+                curl -fsSL --retry 2 --connect-timeout 15 "https://github.com/caddyserver/caddy/releases/download/v$caddy_version/$archive" -o "$archive"
+                printf '%s  %s\n' "$caddy_sha" "$archive" | sha256sum -c -
+                tar -xzf "$archive" caddy
+                chmod 0755 caddy
+                mv -f -- caddy "$caddy_bin"
+            )
+        fi
+    fi
+    (cd web && "$caddy_bin" adapt --config "$caddyfile" --adapter caddyfile --validate >/dev/null)
 fi
 
 if [ "$background" = 1 ]; then
@@ -210,6 +223,7 @@ if [ "$background" = 1 ]; then
     deployment_id="$(date +%s%N)-$$"
     case "$public_mode" in
         local) set -- --local ;;
+        tls) set -- --https "$public_ip" ;;
         http|https) set -- "--public-$public_mode" "$public_ip" ;;
     esac
     systemd-run --collect --unit="$service_unit" \
@@ -217,8 +231,14 @@ if [ "$background" = 1 ]; then
         --property=Restart=always --property=RestartSec=10s \
         --property=StartLimitIntervalSec=300 --property=StartLimitBurst=3 \
         --setenv="PATH=$PATH" --setenv="ECHO_EVAL_WEB_PORT=$port" \
-        --setenv="ECHO_EVAL_CLOUD_DEPLOYMENT_ID=$deployment_id" \
+        --setenv="ECHO_EVAL_UPSTREAM_PORT=$upstream" --setenv="ECHO_EVAL_CLOUD_DEPLOYMENT_ID=$deployment_id" \
         -- "$project_root/start-cloud.sh" "$@"
+    if [ "$public_mode" = tls ]; then
+        printf 'Starting %s (Agent wss://%s).\n' "$ECHO_EVAL_PUBLIC_ORIGIN" "${ECHO_EVAL_PUBLIC_ORIGIN#https://}"
+        if [ "$identity" = internal ]; then
+            printf 'After startup copy only %s/.runtime/echo-eval-ca.crt to the client. Verify its SHA-256 in the service log.\n' "$project_root"
+        fi
+    fi
     printf 'Watch startup and exit logs with: journalctl -fu %s\n' "$service_unit"
     exit 0
 fi
@@ -250,17 +270,25 @@ if [ -f .runtime/aisf/profiles.json ] && ! "$ECHO_EVAL_PYTHON" -c 'import websoc
 fi
 
 python3 "$project_root/scripts/cloud_process.py" "$project_root" stop 9>&-
-node -e '
+check_port() {
+    node -e '
     const [host, port] = process.argv.slice(1);
     const probe = require("node:net").createServer();
     probe.once("error", (error) => {
         console.error(error.code === "EADDRINUSE"
-            ? `Port ${port} is still occupied. Check the service listening on ${host}:${port} or change ECHO_EVAL_WEB_PORT in .env.`
+            ? `Port ${port} is still occupied. Check the service listening on ${host}:${port} or change ${process.argv[3]} in .env.`
             : `Cannot listen on ${host}:${port}: ${error.message}`);
         process.exitCode = 1;
     });
     probe.listen(Number(port), host, () => probe.close());
-' -- "$bind_host" "$port" 9>&-
+' -- "$1" "$2" "$3" 9>&-
+}
+if [ "$public_mode" = tls ]; then
+    check_port "$bind_host" "$upstream" ECHO_EVAL_UPSTREAM_PORT
+    check_port 0.0.0.0 "$port" ECHO_EVAL_WEB_PORT
+else
+    check_port "$bind_host" "$port" ECHO_EVAL_WEB_PORT
+fi
 
 cd web
 deployment_id=${ECHO_EVAL_CLOUD_DEPLOYMENT_ID:-}
@@ -285,47 +313,10 @@ if [ "$public_mode" = http ]; then
     printf 'Public Agent WebSocket URL: ws://%s\n' "${ECHO_EVAL_PUBLIC_ORIGIN#http://}"
     printf '%s\n' 'Limit access to trusted source addresses because HTTP and WS are unencrypted.' >&2
 fi
-export ECHO_EVAL_MODE=cloud ECHO_EVAL_ROOT="$project_root" ECHO_EVAL_WEB_HOST="$bind_host" PORT="$port" PYTHONDONTWRITEBYTECODE=1
-if [ "$public_mode" != https ]; then
+export ECHO_EVAL_MODE=cloud ECHO_EVAL_ROOT="$project_root" ECHO_EVAL_WEB_HOST="$bind_host" PORT="$upstream" PYTHONDONTWRITEBYTECODE=1
+if [ "$public_mode" != https ] && [ "$public_mode" != tls ]; then
     export ECHO_EVAL_STARTUP_LOCK_FD=9
     exec node --env-file="$project_root/.env" cloud-server.mjs
-fi
-
-caddyfile="$project_root/configs/Caddyfile.public-ip"
-if command -v caddy >/dev/null 2>&1 && caddy adapt --config "$caddyfile" --adapter caddyfile >/dev/null 2>&1; then
-    caddy_bin=$(command -v caddy)
-else
-    caddy_version=2.11.9
-    case "$(uname -m)" in
-        x86_64)
-            caddy_arch=amd64
-            caddy_sha=5b8cb7faf8726a2028ad96a66e54e6e81e8f361bc6175e5d22bbd997cc5177fb
-            ;;
-        aarch64)
-            caddy_arch=arm64
-            caddy_sha=5e377cff994fc9362a6fcf695c53f226cfca3a3ef85bd3a3687cf252d6310165
-            ;;
-        *)
-            printf '%s\n' 'Install a Caddy release with ACME profile support for this architecture.' >&2
-            exit 1
-            ;;
-    esac
-    caddy_dir="$project_root/.runtime/caddy-$caddy_version-$caddy_arch"
-    caddy_bin="$caddy_dir/caddy"
-    if [ ! -x "$caddy_bin" ]; then
-        mkdir -p "$caddy_dir"
-        (
-            archive="caddy_${caddy_version}_linux_${caddy_arch}.tar.gz"
-            download_dir=$(mktemp -d "$caddy_dir/.download.XXXXXX")
-            trap 'rm -f -- "$download_dir/$archive" "$download_dir/caddy"; rmdir -- "$download_dir"' EXIT
-            cd "$download_dir"
-            curl -fsSL --retry 2 --connect-timeout 15 "https://github.com/caddyserver/caddy/releases/download/v$caddy_version/$archive" -o "$archive"
-            printf '%s  %s\n' "$caddy_sha" "$archive" | sha256sum -c -
-            tar -xzf "$archive" caddy
-            chmod 0755 caddy
-            mv -f -- caddy "$caddy_bin"
-        )
-    fi
 fi
 
 proxy_pid=
@@ -340,18 +331,26 @@ trap stop_services EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 trap 'exit 129' HUP
-printf 'Starting public HTTPS at %s. Allow TCP 80 for certificate validation and TCP 443 for clients.\n' "$ECHO_EVAL_PUBLIC_ORIGIN"
-XDG_DATA_HOME="$project_root/.runtime/caddy-data" "$caddy_bin" run --config "$caddyfile" --adapter caddyfile 9>&- &
+if [ "$public_mode" = tls ]; then
+    printf 'HTTPS: %s  Agent: wss://%s  Loopback: 127.0.0.1:%s\n' "$ECHO_EVAL_PUBLIC_ORIGIN" "${ECHO_EVAL_PUBLIC_ORIGIN#https://}" "$upstream"
+else
+    printf 'Starting public HTTPS at %s. Allow TCP 80 for certificate validation and TCP 443 for clients.\n' "$ECHO_EVAL_PUBLIC_ORIGIN"
+fi
+"$caddy_bin" run --config "$caddyfile" --adapter caddyfile 9>&- &
 proxy_pid=$!
 ECHO_EVAL_STARTUP_LOCK_FD=9 node --env-file="$project_root/.env" cloud-server.mjs &
 web_pid=$!
 exec 9>&-
 
+if [ "$public_mode" = tls ] && [ "$identity" = internal ]; then
+    node "$project_root/scripts/cloud_ca.mjs" "$project_root"
+fi
+
 while kill -0 "$web_pid" 2>/dev/null && kill -0 "$proxy_pid" 2>/dev/null; do
     sleep 1
 done
 if ! kill -0 "$proxy_pid" 2>/dev/null; then
-    printf '%s\n' 'Caddy exited. Check the log above and confirm ports 80 and 443 are available.' >&2
+    printf 'Caddy exited. Check the proxy and certificate logs for %s.\n' "$ECHO_EVAL_PUBLIC_ORIGIN" >&2
     exit 1
 fi
 wait "$web_pid"
