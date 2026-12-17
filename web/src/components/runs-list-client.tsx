@@ -421,7 +421,7 @@ function DialogueSummary({job}:{job:JobSummary}) {
     {[
       ["问答成功率",percent(data.success / data.planned),data.success+"/"+data.planned+" 轮"],
       ["ASR 准确率 · 全量",data.asr==null?"—":percent(data.asr)],
-      ["录音首音 · 成功轮",data.firstAudio==null?"—":data.firstAudio.toFixed(1)+" ms"],
+      ["端到端首音时延 (ms)","设备首播 "+(data.firstOutput?.toFixed(1) ?? "—"),"录音首音 "+(data.firstAudio?.toFixed(1) ?? "—")],
       ["完整播放",data.played+" / "+data.planned+" 轮"],
     ].map(([name,value,hint],i)=><div key={name} className={"min-w-0 px-3 py-2.5 "+(i?"bg-card":"bg-accent/60")}>
       <dt className="text-xs font-medium text-muted-foreground">{name}</dt>

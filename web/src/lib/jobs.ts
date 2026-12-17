@@ -929,7 +929,7 @@ export function listJobSummaries() {
       isDialogue,
       dialogue: dialogue && {
         planned: dialogue.planned, success: dialogue.success, played: dialogue.played,
-        asr: dialogue.asr.mean, firstAudio: dialogue.audio.mean,
+        asr: dialogue.asr.mean, firstAudio: dialogue.audio.mean, firstOutput: dialogue.segments.tail_to_output_ms.mean,
       },
       totalConcurrency: !job.demo && (job.taskType ?? evaluationLabel) === "sec-control"
         ? 1 + (job.background?.lanes.length ?? 0)

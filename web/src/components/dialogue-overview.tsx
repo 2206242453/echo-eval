@@ -108,14 +108,6 @@ export function DialogueOverview({ metrics: m }: { metrics: DialogueMetrics }) {
       color: "bg-violet-50 text-violet-700",
       extra: "P50 " + value(m.asrFirst.p50) + " · P90 " + value(m.asrFirst.p90),
     },
-    {
-      label: "端到端首音 · 录音",
-      text: value(m.audio.mean),
-      sub: "ms · " + m.audio.count + " 轮",
-      Icon: Waves,
-      color: "bg-cyan-50 text-cyan-800",
-      extra: "设备首播 " + value(m.segments.tail_to_output_ms.mean) + " ms",
-    },
   ];
   const quality = [
     { label: "文本回复质量", s: m.text, scale: 100, total: m.success + " 轮" },
@@ -146,6 +138,23 @@ export function DialogueOverview({ metrics: m }: { metrics: DialogueMetrics }) {
             )}
           </Card>
         ))}
+        <Card className="p-4">
+          <h3 className="flex items-center gap-2 text-sm font-medium">
+            <span className="grid size-7 shrink-0 place-items-center rounded-lg bg-cyan-50 text-cyan-800">
+              <Waves className="size-4" aria-hidden />
+            </span>
+            端到端首音时延
+            <span className="text-xs font-normal text-muted-foreground">ms</span>
+          </h3>
+          <dl className="mt-2 grid grid-cols-2 divide-x tabular-nums">
+            {([["设备首播", m.segments.tail_to_output_ms], ["录音首音", m.audio]] as const).map(([name, stat]) => (
+              <div key={name} className="min-w-0 first:pr-2 last:pl-3">
+                <dt className="text-xs text-muted-foreground">{name} · {stat.count} 轮</dt>
+                <dd className="mt-1 text-xl font-semibold tracking-tight">{value(stat.mean)}</dd>
+              </div>
+            ))}
+          </dl>
+        </Card>
       </div>
       <Card className="grid divide-y px-4 py-1 sm:grid-cols-3 sm:divide-x sm:divide-y-0 sm:px-0 sm:py-3">
         {quality.map(({ label, s, scale, total }) => (

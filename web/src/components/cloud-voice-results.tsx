@@ -2,7 +2,7 @@ import { AudioLines, Camera, FileText, ListChecks, MessageSquareText } from "luc
 import { Badge } from "@/components/ui/badge";
 import { Card } from "@/components/ui/card";
 import { DialogueOverview, TurnTimeline } from "@/components/dialogue-overview";
-import { readDialogueMetrics } from "@/lib/dialogue-metrics";
+import { readDialogueMetrics, segmentColumns } from "@/lib/dialogue-metrics";
 import fs from "node:fs";
 import path from "node:path";
 import { VoiceScoringProgress } from "./voice-scoring-progress";
@@ -235,9 +235,17 @@ export function CloudVoiceCaseResults({ job, caseId }: { job: JobMeta; caseId: s
                     </>
                   )}
                 </dl>
-                <dl className="grid grid-cols-2 gap-px overflow-hidden rounded-lg border bg-border/70 text-sm sm:grid-cols-5">
-                  {turnMetricNames.map((key, i) => (
-                    <div key={key} className="bg-card px-3 py-2.5 last:col-span-2 sm:last:col-span-1">
+                <dl className="grid grid-cols-2 gap-px overflow-hidden rounded-lg border bg-border/70 text-sm sm:grid-cols-6">
+                  {turnMetricNames.map((key, i) => i === 2 ? (
+                    <div key={key} className="col-span-2 bg-card px-3 py-2.5">
+                      <dt className="text-xs text-muted-foreground">端到端首音时延 (ms)</dt>
+                      <dd className="mt-1 flex flex-wrap gap-x-4 font-semibold tabular-nums">
+                        <span><span className="text-xs font-normal text-muted-foreground">设备首播 </span>{turn.score?.[segmentColumns.tail_to_output_ms] || "—"}</span>
+                        <span><span className="text-xs font-normal text-muted-foreground">录音首音 </span>{turn.score?.[key] || "—"}</span>
+                      </dd>
+                    </div>
+                  ) : (
+                    <div key={key} className="bg-card px-3 py-2.5">
                       <dt className="text-xs text-muted-foreground">
                         {
                           [
