@@ -1,6 +1,8 @@
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import type { JobMeta } from "./jobs";
+import { currentCaseDirectory, getJobCaseStatus, getManualCaseVerdict, type UtteranceVerdict } from "./job-case-status";
+import { readJobUtteranceVerdicts } from "./job-path-success";
 import { completedMetricKey, readJobMetric, saveJobMetric } from "./job-metric-snapshots";
 import { latencyStatistics } from "./latency-statistics";
 import { measuredPath, type MeasuredPath } from "./secperf-path";
@@ -15,6 +17,7 @@ export type JobPathLatency = Record<MeasuredPath, LatencyMetric>;
 type ControlSeries = "deviceVoice" | "deviceText" | "endToEnd";
 type ControlEndEvent = "action_start" | "action_end";
 export type JobLatency = JobPathLatency & {
+  verdictsUnavailable?: boolean;
   asrTail: LatencyMetric;
   asrTailByPath: JobPathLatency;
   wssFirstOutput: LatencyMetric & { statusOnlyCount: number };
@@ -121,7 +124,13 @@ function latencyMilliseconds(row: Latency, step: TimelineStep | undefined, summa
     : undefined;
 }
 
-async function readSamples(dir: string) {
+type Capture = {
+  dir: string;
+  verdicts?: UtteranceVerdict[];
+  passed: boolean;
+};
+
+async function readSamples({dir, verdicts, passed}: Capture) {
   const [timeline, savedSummary] = await Promise.all([
     readJson<{ steps?: TimelineStep[] }>(dir, "timeline.json"),
     readJson<LatencySummary>(dir, "latency_summary.json"),
@@ -158,13 +167,12 @@ async function readSamples(dir: string) {
     if (summary?.enabled === false) continue;
 
     const row = { ...step?.latency, ...recorded };
+    // Status-only replies are a diagnostic count, independent of the WSS sample.
+    if (actualPath === "slow" && row.cloud?.wss_output_status === "status_only") wss.statusOnlyCount++;
+    if (verdicts ? verdicts[index - 1] !== "passed" : !passed) continue;
     if (actualPath === "slow") {
       const { ms } = controlWssLatency(row);
-      if (ms !== undefined) {
-        wss.values.push(ms);
-      } else if (row.cloud?.wss_output_status === "status_only") {
-        wss.statusOnlyCount++;
-      }
+      if (ms !== undefined) wss.values.push(ms);
     }
     if (versioned) {
       const device = row.device_control_ms;
@@ -190,23 +198,30 @@ async function readSamples(dir: string) {
   return { paths, control, asrTail: asrTail.values(), asrTailByPath, controlEndEvent, wss };
 }
 
-function currentCaptures(job: JobMeta): string[] {
-  const captures = new Map<string, string>();
-  for (const result of job.results ?? []) {
-    if (result.run_dir) captures.set(result.case_id, result.run_dir);
+async function calculateLatency(job: JobMeta) {
+  const results = new Map((job.results ?? []).map(row => [row.case_id, row]));
+  const progress = new Map((job.progress?.cases ?? []).map(row => [row.case_id, row]));
+  const captures: Capture[] = [];
+  const byCase = await readJobUtteranceVerdicts(job);
+  for (const id of new Set([...results.keys(), ...progress.keys()])) {
+    const result = results.get(id);
+    const current = progress.get(id);
+    const dir = currentCaseDirectory(result, current);
+    if (!dir) continue;
+    const manual = getManualCaseVerdict(job, id);
+    // Older captures may have just a case verdict. Never infer a pass for
+    // an unjudged step when per-utterance results are available.
+    captures.push({
+      dir,
+      verdicts: manual ? undefined : byCase?.[id],
+      passed: manual ? manual === "passed" : !!byCase && getJobCaseStatus(result, current, job.status) === "passed",
+    });
   }
-  for (const current of job.progress?.cases ?? []) {
-    if (current.run_dir) {
-      captures.set(current.case_id, current.run_dir);
-    } else if (current.path_labels !== undefined || ["pending", "queued", "running", "skipped"].includes(current.status)) {
-      // A new attempt without a capture supersedes the old result.
-      captures.delete(current.case_id);
-    }
-  }
-  return [...captures.values()];
+  const metrics = await aggregate(captures);
+  return byCase ? metrics : { ...metrics, verdictsUnavailable: true };
 }
 
-async function aggregate(captures: string[]): Promise<JobLatency> {
+async function aggregate(captures: Capture[]): Promise<JobLatency> {
   const pathTotals = (): Record<MeasuredPath, number[]> => ({ fast: [], slow: [] });
   const legacyTotals = pathTotals();
   const tailTotals = pathTotals();
@@ -259,13 +274,13 @@ export async function readJobPathLatency(job: JobMeta): Promise<JobLatency> {
   const saved = readJobMetric<JobLatency>(job, "path-latency");
   if (saved) return saved;
   const version = completedMetricKey(job, "path-latency");
-  if (!version) return aggregate(currentCaptures(job));
+  if (!version) return calculateLatency(job);
 
   const key = JSON.stringify([job.id, version]);
   const previous = pending.get(key);
   if (previous) return previous;
-  const result = aggregate(currentCaptures(job)).then((value) => {
-    saveJobMetric(job, "path-latency", value);
+  const result = calculateLatency(job).then((value) => {
+    if (!value.verdictsUnavailable) saveJobMetric(job, "path-latency", value);
     return value;
   }).finally(() => pending.delete(key));
   pending.set(key, result);

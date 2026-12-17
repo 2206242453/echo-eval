@@ -4,6 +4,9 @@ import { registerHooks } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
+import { fileURLToPath } from "node:url";
+
+process.env.ECHO_EVAL_ROOT = fileURLToPath(new URL("../../", import.meta.url));
 
 // Resolve the same extensionless relative TypeScript imports as Next.js.
 const hook = registerHooks({
@@ -27,7 +30,7 @@ async function capture(t, caseId, files) {
     await rmdir(dir);
   });
   await Promise.all(Object.values(files).map((value, i) => writeFile(names[i], JSON.stringify(value))));
-  return { case_id: caseId, run_dir: dir };
+  return { case_id: caseId, run_dir: dir, passed: true };
 }
 
 const measured = (index, ms, actual_path = "slow") => ({

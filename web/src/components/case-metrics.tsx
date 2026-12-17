@@ -2,7 +2,8 @@
 
 import { Badge } from "@/components/ui/badge";
 import { AudioLines, Timer, Waves } from "lucide-react";
-import { CaseActualPaths } from "@/components/case-execution-details";
+import { CaseActualPaths, UtteranceVerdictBadge } from "@/components/case-execution-details";
+import type { UtteranceVerdict } from "@/lib/job-case-status";
 import { SecPerfCloudStatus, SecPerfRawLog } from "@/components/secperf-cloud-status";
 import { formatBeijingLog, formatBeijingTime, parseBeijingTimestamp } from "@/lib/beijing-time";
 import { controlWssLatency, type CloudSecperfEvidence, type SecPerfRawLogs } from "@/lib/secperf-cloud-types";
@@ -179,7 +180,10 @@ function UtteranceLogLink({ url }: { url: string }) {
   return <a href={url} target="_blank" rel="noreferrer" className="inline-block text-xs text-primary underline underline-offset-2">查看该句完整日志</a>;
 }
 
-function SecControlLatencyPanel({ latency, utteranceLogs }: { latency: LatencySummary; utteranceLogs: Record<number, string> }) {
+type VerdictProps = { utteranceVerdicts?: UtteranceVerdict[]; manual?: boolean };
+
+function SecControlLatencyPanel({ latency, utteranceLogs, utteranceVerdicts, manual }:
+  VerdictProps & { latency: LatencySummary; utteranceLogs: Record<number, string> }) {
   const voice = latency.input_mode === "voice";
   const fromIntent = latency.start_event === "text_intent_start";
   const fromAsrFinal = latency.device_control_start_event === "asr_final";
@@ -192,6 +196,7 @@ function SecControlLatencyPanel({ latency, utteranceLogs }: { latency: LatencySu
       <ul className="divide-y rounded-lg border">
         {(latency.utterances ?? []).map((row, index) => {
           const step = row.index ?? index + 1;
+          const verdict = utteranceVerdicts?.[step - 1];
           const tail = tailRows.get(step);
           const actualPath = measuredPath(row.actual_path, row.plan);
           const showWss = actualPath === "slow" && latency.enabled !== false;
@@ -202,6 +207,10 @@ function SecControlLatencyPanel({ latency, utteranceLogs }: { latency: LatencySu
               <div className="flex flex-wrap items-center gap-2">
                 <span className="font-medium">第 {step} 句 · {row.text}</span>
                 <CaseActualPaths paths={actualPath ? [actualPath] : []} />
+                {utteranceVerdicts && <UtteranceVerdictBadge verdict={verdict} manual={manual} />}
+                {utteranceVerdicts && verdict !== "passed" && (
+                  <span className="text-xs text-muted-foreground">不计入操控和 WSS 时延统计</span>
+                )}
                 {(row.match_source === "asr_window" || row.match_source === "asr_final_window") && (
                   <Badge variant="secondary">按时间窗口关联</Badge>
                 )}
@@ -266,13 +275,15 @@ function Stat({ label, value }: { label: string; value: string | number }) {
 }
 
 export function CaseMetricsPanels({
+  utteranceVerdicts,
+  manual,
   asr,
   latency,
   mos,
   asrFrames,
   mosAudios,
   utteranceLogs = {},
-}: {
+}: VerdictProps & {
   asr?: AsrSummary | null;
   latency?: LatencySummary | null;
   mos?: MosSummary | null;
@@ -309,7 +320,8 @@ export function CaseMetricsPanels({
   return (
     <div className="min-w-0 space-y-5">
       {asrTail?.length ? <AsrTailPanel utterances={asrTail} /> : null}
-      {showLat && combinedLatency && <SecControlLatencyPanel latency={latency} utteranceLogs={utteranceLogs} />}
+      {showLat && combinedLatency && <SecControlLatencyPanel latency={latency} utteranceLogs={utteranceLogs}
+        utteranceVerdicts={utteranceVerdicts} manual={manual} />}
       {showAsr ? (
         <section className="min-w-0 space-y-3 rounded-xl border bg-card p-4 shadow-sm sm:p-5">
           <div className="flex flex-wrap items-baseline justify-between gap-2">
@@ -376,7 +388,7 @@ export function CaseMetricsPanels({
           </div>
           <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
             <Stat
-              label="平均时延"
+              label="原始平均时延"
               value={
                 latency.mean_sec === null || latency.mean_sec === undefined
                   ? "—"
@@ -392,6 +404,7 @@ export function CaseMetricsPanels({
               <li key={i} className="px-1 py-2.5 text-sm [overflow-wrap:anywhere]">
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="font-medium">第 {u.index ?? i + 1} 句 {u.text || ""}</span>
+                  {utteranceVerdicts && <UtteranceVerdictBadge verdict={utteranceVerdicts[(u.index ?? i + 1) - 1]} manual={manual} />}
                   {fromSecperf ? <CaseActualPaths paths={u.actual_path ? [u.actual_path] : []} /> : null}
                   {u.status === "measured" ? (
                     <Badge variant="pass">{u.latency_sec != null ? `${u.latency_sec}s` : "已测"}</Badge>
@@ -512,7 +525,7 @@ export function MetricsChips({
     );
   }
   if (metrics.latency_mean_sec != null) {
-    parts.push(`时延 ${Number(metrics.latency_mean_sec).toFixed(metrics.actual_paths ? 3 : 1)}s`);
+    parts.push(`原始时延 ${Number(metrics.latency_mean_sec).toFixed(metrics.actual_paths ? 3 : 1)}s`);
   } else if ((metrics.latency_no_action ?? 0) > 0) {
     parts.push(metrics.actual_paths ? "时延 未见目标动作" : "时延 无操控");
   }

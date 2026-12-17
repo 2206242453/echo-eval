@@ -1,5 +1,5 @@
 import path from "node:path";
-import { getJobCaseStatus, getManualCaseVerdict } from "./job-case-status";
+import { currentCaseDirectory, getJobCaseStatus, getManualCaseVerdict, type UtteranceVerdict } from "./job-case-status";
 import { completedMetricKey, readJobMetric, saveJobMetric } from "./job-metric-snapshots";
 import { resolveJobDataset, type JobMeta } from "./jobs";
 import { repoRoot } from "./paths";
@@ -10,10 +10,12 @@ type PathSuccessCounts = Record<"overall" | "fast" | "medium" | "slow", {
   count: number;
 }>;
 export type JobPathSuccess = PathSuccessCounts & { asr_match: PathSuccessCounts };
+type PathResults = JobPathSuccess & { verdicts: Record<string, UtteranceVerdict[]> };
 
-type PathSuccessResponse = { items?: Record<string, JobPathSuccess>; error?: string };
-type PathSuccessOutcome = { value: JobPathSuccess } | { error: string; status: number };
+type PathSuccessResponse<T = JobPathSuccess> = { items?: Record<string, T>; error?: string };
+type PathSuccessOutcome = { value: PathResults } | { error: string; status: number };
 const pending = new Map<string, Promise<PathSuccessOutcome>>();
+const active = new WeakMap<JobMeta, Promise<PathSuccessOutcome>>();
 
 function prepareJob(job: JobMeta) {
   const results = new Map((job.results ?? []).map((row) => [row.case_id, row]));
@@ -26,8 +28,7 @@ function prepareJob(job: JobMeta) {
     const status = getJobCaseStatus(result, current, job.status, manualVerdict);
     if (status !== "passed" && status !== "failed" && status !== "error") continue;
 
-    // A recorded attempt without a capture must not reuse a previous judgment.
-    const runDir = current?.run_dir || (current?.path_labels === undefined ? result?.run_dir : undefined);
+    const runDir = currentCaseDirectory(result, current);
     cases.push({ case_id: caseId, status, manual_verdict: manualVerdict, run_dir: runDir });
   }
 
@@ -50,19 +51,19 @@ function calculate(jobs: JobMeta[]) {
   });
 }
 
-export async function readJobsPathSuccess(jobs: JobMeta[]): Promise<{ data: PathSuccessResponse; status: number }> {
-  const items: Record<string, JobPathSuccess> = {};
+async function readPathResults(jobs: JobMeta[]) {
+  const items: Record<string, PathResults> = {};
   const waiting: Array<Promise<readonly [string, PathSuccessOutcome]>> = [];
   const missing: Array<{ job: JobMeta; key?: string }> = [];
   for (const job of jobs) {
-    const saved = readJobMetric<JobPathSuccess>(job, "path-success");
+    const saved = readJobMetric<PathResults>(job, "path-success");
     if (saved) {
       items[job.id] = saved;
       continue;
     }
     const version = completedMetricKey(job, "path-success");
     const key = version ? JSON.stringify([job.id, version]) : undefined;
-    const previous = key ? pending.get(key) : undefined;
+    const previous = key ? pending.get(key) : active.get(job);
     if (previous) waiting.push(previous.then((outcome) => [job.id, outcome] as const));
     else missing.push({ job, key });
   }
@@ -73,15 +74,19 @@ export async function readJobsPathSuccess(jobs: JobMeta[]): Promise<{ data: Path
     }));
     for (const { job, key } of missing) {
       const promise = batch.then(({ data, status }): PathSuccessOutcome => {
-        const payload = data as PathSuccessResponse | null;
+        const payload = data as PathSuccessResponse<PathResults> | null;
         const value = status === 200 ? payload?.items?.[job.id] : undefined;
-        if (!value?.overall) {
+        if (!value?.overall || !value.verdicts) {
           return { error: payload?.error || "路径成功率缺少统计结果", status: status === 200 ? 500 : status };
         }
         saveJobMetric(job, "path-success", value);
         return { value };
-      }).finally(() => { if (key) pending.delete(key); });
+      }).finally(() => {
+        if (key) pending.delete(key);
+        else active.delete(job);
+      });
       if (key) pending.set(key, promise);
+      else active.set(job, promise);
       waiting.push(promise.then((outcome) => [job.id, outcome] as const));
     }
   }
@@ -91,7 +96,19 @@ export async function readJobsPathSuccess(jobs: JobMeta[]): Promise<{ data: Path
     if ("value" in outcome) items[id] = outcome.value;
     else failure ??= outcome;
   }
-  return failure && !Object.keys(items).length
-    ? { data: { error: failure.error }, status: failure.status }
-    : { data: { items, error: failure?.error }, status: 200 };
+  return { items, failure };
+}
+
+export async function readJobUtteranceVerdicts(job: JobMeta) {
+  const { items } = await readPathResults([job]);
+  return items[job.id]?.verdicts;
+}
+
+export async function readJobsPathSuccess(jobs: JobMeta[]): Promise<{ data: PathSuccessResponse; status: number }> {
+  const { items, failure } = await readPathResults(jobs);
+  if (failure && !Object.keys(items).length) return { data: { error: failure.error }, status: failure.status };
+  // The list endpoint needs counts only, not every utterance in every job.
+  const counts = Object.fromEntries(Object.entries(items).map(([id, {overall, fast, medium, slow, asr_match}]) =>
+    [id, {overall, fast, medium, slow, asr_match}]));
+  return { data: { items: counts, error: failure?.error }, status: 200 };
 }

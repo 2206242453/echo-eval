@@ -2,10 +2,19 @@ import type { JobCaseResult, JobMeta, JobProgressCase, JobStatus } from "./jobs"
 
 export type JobCaseStatus = "passed" | "failed" | "error" | "skipped" | "cancelled" | "pending" | "running";
 export type ManualCaseVerdict = "passed" | "failed";
+export type UtteranceVerdict = ManualCaseVerdict | "error" | null;
 
 export function getManualCaseVerdict(job: Pick<JobMeta, "manualVerdicts">, caseId: string): ManualCaseVerdict | undefined {
   const verdict = job.manualVerdicts?.[caseId];
   return verdict === "passed" || verdict === "failed" ? verdict : undefined;
+}
+
+/** A pending rerun or a recorded attempt without a capture supersedes older evidence. */
+export function currentCaseDirectory(result?: JobCaseResult, current?: JobProgressCase): string | undefined {
+  if (current?.run_dir) return current.run_dir;
+  if (current && (current.path_labels !== undefined ||
+      ["pending", "queued", "running", "skipped"].includes(current.status))) return undefined;
+  return result?.run_dir;
 }
 
 export function hasJobCaseStarted(result?: JobCaseResult, progress?: JobProgressCase): boolean {

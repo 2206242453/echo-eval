@@ -39,6 +39,7 @@ export function CaseVerdictControl({ jobId, caseId, verdict }: {
     <div className="space-y-1">
       <select
         aria-label={`${caseId} 手工标记`}
+        title="手工标记将覆盖本例全部语料，并重新统计成功率和时延"
         aria-busy={saving || refreshing}
         className="h-9 max-w-full cursor-pointer rounded-md border border-input bg-card px-2 text-sm font-medium hover:border-primary/30 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-default disabled:opacity-50"
         value={verdict ?? ""}
@@ -49,8 +50,8 @@ export function CaseVerdictControl({ jobId, caseId, verdict }: {
         }}
       >
         <option value="">{verdict ? "恢复自动判定" : "手工标记"}</option>
-        <option value="passed">标记通过</option>
-        <option value="failed">标记失败</option>
+        <option value="passed">整例通过</option>
+        <option value="failed">整例失败</option>
       </select>
       {error ? <p role="alert" className="max-w-[12rem] text-xs text-destructive">{error}</p> : null}
     </div>

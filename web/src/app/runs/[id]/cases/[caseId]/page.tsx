@@ -2,13 +2,13 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import { ArrowLeft, Camera, ClipboardCheck, FileText, ListChecks, Target } from "lucide-react";
 import { formatBeijingLog } from "@/lib/beijing-time";
-import { getCaseDetail, readJob } from "@/lib/jobs";
+import { readJob } from "@/lib/jobs";
+import { readReviewedCaseDetail } from "@/lib/job-case-review";
 import { loadJobPathLabels, loadJobUtterancePathLabels } from "@/lib/job-case-metadata";
-import { getJobCaseStatus, getManualCaseVerdict } from "@/lib/job-case-status";
 import { caseListHref, parseCaseListQuery, type CaseListQuery } from "@/lib/run-case-list-query";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent } from "@/components/ui/card";
-import { CaseExecutionError, CaseExecutionTimes, CasePathBadge, CasePathLabels } from "@/components/case-execution-details";
+import { CaseExecutionError, CaseExecutionTimes, CasePathBadge, CasePathLabels, UtteranceVerdictBadge } from "@/components/case-execution-details";
 import { CaseMedia } from "@/components/case-media";
 import { CloudVoiceCaseResults } from "@/components/cloud-voice-results";
 import { VoiceCaseRefresh } from "@/components/voice-case-refresh";
@@ -38,11 +38,10 @@ export default async function CaseDetailPage({
       <CloudVoiceCaseResults job={job} caseId={caseId} />
     </div>;
   }
-  const detail = getCaseDetail(id, caseId, job);
+  const detail = await readReviewedCaseDetail(id, caseId, job);
   if (!detail) notFound();
   const progress = detail.job.progress?.cases.find((row) => row.case_id === detail.result.case_id);
-  const automaticStatus = getJobCaseStatus(detail.result, progress, detail.job.status);
-  const manualVerdict = getManualCaseVerdict(detail.job, detail.result.case_id);
+  const { automaticStatus, manualVerdict, utteranceVerdicts } = detail;
   const status = manualVerdict ?? automaticStatus;
   const active = detail.job.status === "queued" || detail.job.status === "running";
   const canMark = !detail.job.demo && !active;
@@ -50,7 +49,7 @@ export default async function CaseDetailPage({
     ?? (await loadJobPathLabels(detail.job)).get(detail.result.case_id);
 
   const storedCase = detail.caseJson as {
-    steps?: { text: string; wait_sec: number }[];
+    steps?: { text: string; wait_sec?: number }[];
     rounds?: { utterances: string[]; category?: string | null }[];
     input_mode?: string;
     expected?: string;
@@ -68,7 +67,8 @@ export default async function CaseDetailPage({
     backend?: string;
     images?: string[];
   } | null;
-  const parsed = evaluation?.result_parsed || [];
+  const parsed = Array.isArray(evaluation?.result_parsed) ? evaluation.result_parsed : [];
+  const original = (detail.originalEvaluation as typeof evaluation)?.result_parsed;
   const mode = evaluation?.mode;
   const badgeLabel = mode === "adb_system_settings" ? "ADB" : mode === "adb_and_gui" ? "ADB / GUI" : "GUI";
 
@@ -110,7 +110,7 @@ export default async function CaseDetailPage({
         />
       </Card>
 
-      {automaticStatus === "error" ? <CaseExecutionError reason={progress?.error || detail.result.error} /> : null}
+      {automaticStatus === "error" && <CaseExecutionError reason={progress?.error || detail.result.error} original={!!manualVerdict} />}
       {detail.result.evidence_warning ? <p role="status" className="text-sm text-muted-foreground">{detail.result.evidence_warning}</p> : null}
 
       <Card>
@@ -136,13 +136,14 @@ export default async function CaseDetailPage({
                 {steps.map((s, i) => (
                   <li key={i} className="flex flex-wrap items-baseline gap-x-2 gap-y-1 px-3 py-2.5">
                     <span className="min-w-0 flex-1 font-medium [overflow-wrap:anywhere]">{i + 1}. {s.text}</span>
+                    <UtteranceVerdictBadge verdict={utteranceVerdicts[i]} manual={!!manualVerdict} />
                     {textMode ? (
                       <div className="shrink-0" title="评测集标注的路径">
                         <span className="sr-only">语料分类 </span>
                         {utterancePaths[i] ? <CasePathBadge label={utterancePaths[i]} /> : <span className="text-xs text-muted-foreground">未标注</span>}
                       </div>
                     ) : null}
-                    <span className="shrink-0 text-xs text-muted-foreground">等待 {s.wait_sec}s</span>
+                    {s.wait_sec != null && <span className="shrink-0 text-xs text-muted-foreground">等待 {s.wait_sec}s</span>}
                   </li>
                 ))}
               </ol>
@@ -160,8 +161,9 @@ export default async function CaseDetailPage({
       </div>
 
       <Card>
-        <h2 className="flex items-center gap-2 px-5 pb-3 pt-5 text-base font-semibold"><ClipboardCheck className="size-4 text-primary" aria-hidden="true" />{manualVerdict ? "原始 " : ""}{badgeLabel} 评判</h2>
+        <h2 className="flex items-center gap-2 px-5 pb-3 pt-5 text-base font-semibold"><ClipboardCheck className="size-4 text-primary" aria-hidden="true" />{badgeLabel} 评判</h2>
         <CardContent>
+          {manualVerdict && <p className="mb-2 text-sm">本例全部语料已手工标记为{manualVerdict === "passed" ? "通过" : "失败"}。恢复自动判定后将按原始结果重新统计。</p>}
           <ul className={parsed.length ? "divide-y rounded-lg border bg-muted/40" : undefined}>
             {parsed.length ? (
               parsed.map((p, i) => (
@@ -170,21 +172,32 @@ export default async function CaseDetailPage({
                     <span className="font-medium [overflow-wrap:anywhere]">{p.expectation || "预期结果"}</span>
                     {p.result ? (
                       <Badge variant={p.result === "success" ? "pass" : p.result === "failed" ? "fail" : "secondary"}>
+                        {manualVerdict && "手工"}
                         {p.result === "success" ? "通过" : p.result === "failed" ? "失败" : p.result === "needs_review" ? "需复核" : p.result}
                       </Badge>
                     ) : null}
                   </div>
-                  <div className="mt-1.5 text-muted-foreground [overflow-wrap:anywhere]">{p.reason}</div>
+                  {!manualVerdict && <div className="mt-1.5 text-muted-foreground [overflow-wrap:anywhere]">{p.reason}</div>}
                 </li>
               ))
             ) : (
-              <li className="text-sm text-muted-foreground">无解析结果</li>
+              !manualVerdict && <li className="text-sm text-muted-foreground">无解析结果</li>
             )}
           </ul>
+          {Array.isArray(original) && original.length > 0 && <details className="mt-3 text-sm text-muted-foreground">
+            <summary className="cursor-pointer">查看原始自动评判</summary>
+            {original.map((item, i) => (
+              <p key={i} className="mt-2 [overflow-wrap:anywhere]">
+                {item.expectation || "预期结果"} · {item.result === "success" ? "通过" : item.result === "failed" ? "失败" : item.result}　{item.reason}
+              </p>
+            ))}
+          </details>}
         </CardContent>
       </Card>
 
       <CaseMetricsPanels
+        utteranceVerdicts={utteranceVerdicts}
+        manual={!!manualVerdict}
         asr={detail.asr as never}
         latency={detail.latency as never}
         mos={detail.mos as never}

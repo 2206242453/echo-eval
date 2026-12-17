@@ -1,6 +1,13 @@
 import { Badge } from "@/components/ui/badge";
 import { formatBeijingLog, formatBeijingTime, parseBeijingTimestamp } from "@/lib/beijing-time";
 import { measuredPath, type MeasuredPath } from "@/lib/secperf-path";
+import type { UtteranceVerdict } from "@/lib/job-case-status";
+
+export function UtteranceVerdictBadge({ verdict, manual }: { verdict?: UtteranceVerdict; manual?: boolean }) {
+  if (!verdict) return <Badge variant="secondary">未判定</Badge>;
+  const label = verdict === "passed" ? "通过" : verdict === "failed" ? "失败" : "错误";
+  return <Badge variant={verdict === "passed" ? "pass" : "fail"}>{manual ? "手工" : ""}{label}</Badge>;
+}
 
 const pathBadgeColors = new Map([
   ["快路径", "border-emerald-200 bg-emerald-100 text-emerald-800"],
@@ -61,11 +68,17 @@ export function CaseExecutionTimes({
   );
 }
 
-export function CaseExecutionError({ reason }: { reason?: string }) {
-  return (
+export function CaseExecutionError({ reason, original }: { reason?: string; original?: boolean }) {
+  const error = (
     <div className="mt-2 rounded-md bg-rose-50 px-3 py-2 text-sm text-rose-900">
       <p className="font-medium">失败原因</p>
       <p className="mt-0.5 whitespace-pre-wrap [overflow-wrap:anywhere]">{reason?.trim() ? formatBeijingLog(reason.trim()) : "执行记录未提供错误详情。"}</p>
     </div>
   );
+  return original ? (
+    <details className="mt-2 text-xs text-muted-foreground">
+      <summary className="cursor-pointer">查看手工标记前的执行错误</summary>
+      {error}
+    </details>
+  ) : error;
 }

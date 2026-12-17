@@ -322,6 +322,7 @@ export default async function RunDetailPage({ params, searchParams }: {
               <RunPathSuccess job={job} showAsr={showAsrFilter} />
             </Suspense>
           )}
+          <p className="text-xs text-muted-foreground">时延按实测路径统计。端侧、端到端和 WSS 只统计通过且有有效打点的语料，ASR 尾字保留全部有效样本。</p>
           <Suspense fallback={<PathLatencyTiles />}>
             <RunPathLatency job={job} />
           </Suspense>

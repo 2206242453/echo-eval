@@ -33,6 +33,7 @@ export function PathLatencyValues({ metrics, path, loading = false, showWss = fa
 
   return (
     <div className="overflow-x-auto text-xs tabular-nums">
+      {metrics?.verdictsUnavailable && <p role="status" className="text-amber-800">逐句判定加载失败，操控和 WSS 时延统计不完整，请刷新重试。</p>}
       <table className="w-full text-right" aria-label={path === "fast" ? "实测快路径时延（秒）" : "实测慢路径时延（秒）"}>
         <thead className="text-muted-foreground">
           <tr>

@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { getCaseDetail } from "@/lib/jobs";
+import { readReviewedCaseDetail } from "@/lib/job-case-review";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -9,7 +9,7 @@ export async function GET(
   ctx: { params: Promise<{ id: string; caseId: string }> }
 ) {
   const { id, caseId } = await ctx.params;
-  const detail = getCaseDetail(id, caseId);
+  const detail = await readReviewedCaseDetail(id, caseId);
   if (!detail) return NextResponse.json({ error: "not found" }, { status: 404 });
   return NextResponse.json(detail);
 }

@@ -15,7 +15,7 @@ import { syncStreams } from "./concurrency";
 import { validateBackgroundPlan, type BackgroundPlan } from "./concurrency-config";
 import { getDataset, resolveDownload } from "./datasets";
 import { isEvaluationLabel, type EvaluationLabel } from "./evaluation-label";
-import { getJobCaseStatus, getManualCaseVerdict, hasJobCaseStarted, type ManualCaseVerdict } from "./job-case-status";
+import { currentCaseDirectory, getJobCaseStatus, getManualCaseVerdict, hasJobCaseStarted, type ManualCaseVerdict } from "./job-case-status";
 import { ensureDir, jobsRoot, repoRoot, safeId } from "./paths";
 import { pythonChildEnv } from "./python-env";
 import {
@@ -316,18 +316,15 @@ export function writeJob(job: JobMeta, confirmed = false): void {
   if (cloudMode()) notifyAgentGateway("job");
 }
 
-export function writeFinishedJob(job: JobMeta, verdictOnly = false): void {
+export function writeFinishedJob(job: JobMeta): void {
   writeJob(job);
   if (job.taskType === "agent-task") return;
   summarizeJobVerdicts(job);
   if (job.taskType === "dialogue-voice") return;
-  const tasks: Promise<unknown>[] = [
+  void Promise.all([
     import("./job-path-success").then(({ readJobsPathSuccess }) => readJobsPathSuccess([job])),
-  ];
-  if (!verdictOnly) {
-    tasks.push(import("./job-path-latency").then(({ readJobPathLatency }) => readJobPathLatency(job)));
-  }
-  void Promise.all(tasks).catch((error) => console.warn("无法刷新任务指标", job.id, error));
+    import("./job-path-latency").then(({ readJobPathLatency }) => readJobPathLatency(job)),
+  ]).catch((error) => console.warn("无法刷新任务指标", job.id, error));
 }
 
 function readProgress(id: string): JobProgress | undefined {
@@ -818,7 +815,7 @@ export function setJobCaseVerdict(id: string, caseId: string, verdict: ManualCas
     job.manualVerdicts = { ...job.manualVerdicts, [caseId]: verdict };
   }
   job.progress = progress;
-  writeFinishedJob(job, true);
+  writeFinishedJob(job);
   return true;
 }
 
@@ -1870,12 +1867,11 @@ export function getCaseDetail(jobId: string, caseId: string, job = readJob(jobId
   if (!job) return null;
   let row = job.results.find((r) => r.case_id === caseId);
   const progress = job.progress?.cases?.find((c) => c.case_id === caseId);
-  let runDir = (row?.run_dir || "").trim();
+  let runDir = (currentCaseDirectory(row, progress) || "").trim();
   if (!runDir || !fs.existsSync(runDir)) {
-    const recorded = (progress?.run_dir || "").trim();
-    if (recorded && fs.existsSync(recorded)) runDir = recorded;
-    else if (job.remote || progress?.path_labels !== undefined || row?.path_labels !== undefined) return null;
-    else runDir = findCaseRunDir(caseId, job.startedAt || job.createdAt);
+    if (job.remote || progress?.path_labels !== undefined || row?.path_labels !== undefined ||
+        (progress && !runDir && row?.run_dir)) return null;
+    runDir = findCaseRunDir(caseId, job.startedAt || job.createdAt);
   }
   if (!runDir || !fs.existsSync(runDir)) return null;
   if (!row) {

@@ -41,7 +41,9 @@ export async function GET(request: Request) {
       latencies.push(...await Promise.all(completed.slice(offset, offset + 3).map(({ job }) => readJobPathLatency(job))));
     }
     const response = await successRequest;
-    if (response.status !== 200 || response.data.error) warning = "部分路径成功率加载失败，请刷新重试。";
+    if (response.status !== 200 || response.data.error || latencies.some(row => row.verdictsUnavailable)) {
+      warning = "部分任务的逐句判定加载失败，成功率和操控时延统计不完整，请刷新重试。";
+    }
     for (const [index, entry] of completed.entries()) {
       const metrics: DashboardMetrics = {};
       const counts = response.data.items?.[entry.job.id];

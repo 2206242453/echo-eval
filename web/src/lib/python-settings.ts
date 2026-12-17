@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
-import { repoRoot } from "@/lib/paths";
-import { pythonChildEnv } from "@/lib/python-env";
+import { repoRoot } from "./paths";
+import { pythonChildEnv } from "./python-env";
 
 export function runPythonModule(module: string, label: string, { args = [], body, timeoutMs = 10_000 }: {
   args?: string[];

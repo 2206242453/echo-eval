@@ -177,13 +177,14 @@ def _judged_commands(case: EvalCase, evaluation: dict, status: str) -> Iterator[
             yield row, outcome
 
 
-def job_path_success(jobs: dict[str, dict], artifacts_root: Path) -> dict[str, dict]:
+def job_path_success(jobs: dict[str, dict], artifacts_root: Path, *, include_verdicts: bool = False) -> dict[str, dict]:
     root = artifacts_root.resolve()
     source_cache: dict[str | None, dict[str, EvalCase]] = {}
     results = {}
     for job_id, job in jobs.items():
         counts = {path: {"passed": 0, "count": 0} for path in _COUNT_KEYS}
         asr_match_counts = {path: {"passed": 0, "count": 0} for path in _COUNT_KEYS}
+        verdicts: dict[str, list[str | None]] = {}
         source = job.get("source")
         for result in job["cases"]:
             status = result.get("status")
@@ -219,18 +220,27 @@ def job_path_success(jobs: dict[str, dict], artifacts_root: Path) -> dict[str, d
                 evaluation = _evaluation(folder, root) if folder else {}
                 commands = _judged_commands(case, evaluation, status)
             matching_asr = _matching_asr_indices(case, folder, root) if folder else set()
+            if include_verdicts:
+                # Step indices are 1-based. Keep gaps, including the unexecuted
+                # tail of a case that stopped after a device error.
+                verdicts[case_id] = [None] * sum(len(row.utterances) for row in case.rounds)
             for index, (row, passed) in enumerate(commands, 1):
                 if passed is None:
                     continue
+                if include_verdicts:
+                    failure = "error" if status == "error" and not manual else "failed"
+                    verdicts[case_id][index - 1] = "passed" if passed else failure
                 _tally(counts, row, passed)
                 if index in matching_asr:
                     _tally(asr_match_counts, row, passed)
         results[job_id] = {**counts, "asr_match": asr_match_counts}
+        if include_verdicts:
+            results[job_id]["verdicts"] = verdicts
     return results
 
 
 if __name__ == "__main__":
     jobs = json.load(sys.stdin.buffer)
     with redirect_stdout(sys.stderr):  # Dataset parser warnings cannot corrupt the JSON response.
-        items = job_path_success(jobs, Path(sys.argv[1]))
+        items = job_path_success(jobs, Path(sys.argv[1]), include_verdicts=True)
     print(json.dumps({"items": items}))

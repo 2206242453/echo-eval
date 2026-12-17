@@ -69,7 +69,7 @@ export function RunCaseRow({ jobId, row, detailSearch, canRerun, statusLabel, vo
             <dt className="text-muted-foreground">设备</dt>
             <dd className="[overflow-wrap:anywhere]">{row.device_label || "—"}</dd>
             <dt className="text-muted-foreground">{voice ? "评测" : "GUI"}</dt>
-            <dd className="[overflow-wrap:anywhere]">{row.judge_label || "—"}</dd>
+            <dd className="[overflow-wrap:anywhere]">{row.manualVerdict ? badgeLabel : row.judge_label || "—"}</dd>
           </dl>
           {!voice && row.metrics ? <div className="mt-1.5"><MetricsChips metrics={row.metrics} /></div> : null}
         </div>
@@ -86,7 +86,7 @@ export function RunCaseRow({ jobId, row, detailSearch, canRerun, statusLabel, vo
           ) : null}
         </div>
       </div>
-      {row.executionError ? <CaseExecutionError reason={row.error} /> : null}
+      {row.executionError && <CaseExecutionError reason={row.error} original={!!row.manualVerdict} />}
     </li>
   );
 }

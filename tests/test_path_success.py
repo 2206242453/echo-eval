@@ -46,6 +46,14 @@ def test_counts_each_mixed_path_round_by_its_own_judgment(tmp_path):
         }
         assert counts[verdict] == {**expected, "asr_match": EMPTY_ASR_MATCH}
 
+    evidence = job_path_success({
+        key: {"cases": [{**result, "manual_verdict": value}]}
+        for key, value in (("auto", None), ("pass", "passed"), ("fail", "failed"))
+    }, tmp_path, include_verdicts=True)
+    assert evidence["auto"]["verdicts"]["MIX"] == ["passed", "failed", None, None]
+    assert evidence["pass"]["verdicts"]["MIX"] == ["passed"] * 4
+    assert evidence["fail"]["verdicts"]["MIX"] == ["failed"] * 4
+
 
 def test_resolves_legacy_categories_and_keeps_unclassified_utterances_in_overall(tmp_path):
     source = tmp_path / "snapshot.csv"
@@ -211,7 +219,8 @@ def test_matching_asr_execution_errors_require_a_confirmed_utterance(tmp_path):
     ]}}})
     counts = job_path_success({"job": {"cases": [
         {"case_id": "PARTIAL", "status": "error", "run_dir": str(capture)},
-    ]}}, tmp_path)["job"]
+    ]}}, tmp_path, include_verdicts=True)["job"]
 
+    assert counts["verdicts"]["PARTIAL"] == ["error", None]
     assert counts["asr_match"]["fast"] == {"passed": 0, "count": 1}
     assert counts["asr_match"]["slow"] == {"passed": 0, "count": 0}

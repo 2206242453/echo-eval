@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { Readable } from "node:stream";
 import { NextResponse } from "next/server";
-import { getJobCaseStatus, getManualCaseVerdict } from "@/lib/job-case-status";
+import { currentCaseDirectory, getJobCaseStatus, getManualCaseVerdict } from "@/lib/job-case-status";
 import { readJob, resolveJobDataset, type JobMeta } from "@/lib/jobs";
 import { repoRoot } from "@/lib/paths";
 import { pythonChildEnv } from "@/lib/python-env";
@@ -30,7 +30,7 @@ function generateExport(job: JobMeta, source: string, output: string): Promise<v
       case_id: caseId,
       status: getJobCaseStatus(result, step, job.status, manualVerdict),
       manual_verdict: manualVerdict,
-      run_dir: result?.run_dir || step?.run_dir,
+      run_dir: currentCaseDirectory(result, step),
       error: result?.error || step?.error,
     };
   });
