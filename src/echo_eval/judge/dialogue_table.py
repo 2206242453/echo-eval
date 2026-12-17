@@ -13,6 +13,7 @@ from echo_eval.judge.dialogue_wer import edit_distance
 METRICS = ("ASR 字符准确率", "端到端首音时延（ms）", "文本回复质量（百分制）",
            "端到端 MOS（每场一次，5 分制）", "TTS 播报 MOS（5 分制）", "ASR 首字时延（ms）")
 HEADERS = ("用例 ID", "轮次", *METRICS, "ASR 评分原文", "备注")
+SDK_INTERVALS = {"sdk_asr_ms": "上行首包到识别首字", "sdk_output_ms": "首次终稿到首个播放输出"}
 
 
 def character_counts(record):
@@ -32,6 +33,9 @@ def character_counts(record):
 def note_for(record):
     asr, mos, text, timing = (record[name] for name in ("asr", "mos", "text", "timing"))
     notes = []
+    for key, label in SDK_INTERVALS.items():
+        if timing.get(key) is not None:
+            notes.append(f"端侧日志 {label} {timing[key]} ms")
     if asr.get("status")=="scored":
         notes.append("ASR 推定归属" if asr.get("ownership") else "ASR 正文终稿")
     if record.get("reply_basis"):
@@ -118,12 +122,14 @@ def write_table(out, records, summary):
     rows = [cells(record, pair) for record, pair in zip(records, counts)]
     with open_report(out / "turns.csv", encoding="utf-8-sig", newline="") as tmp:
         writer = csv.writer(tmp)
-        writer.writerow([*HEADERS, "参考问句", "已归属回复原文", "ASR 中间文本（未评分）", "ASR 归属", "回复归属", "首音定位", "播报切分"])
+        writer.writerow([*HEADERS, "参考问句", "已归属回复原文", "ASR 中间文本（未评分）", "ASR 归属", "回复归属", "首音定位", "播报切分",
+                         *(f"端侧日志 {label}（ms）" for label in SDK_INTERVALS.values())])
         for row, record in zip(rows, records):
             asr = record["asr"]
             basis = ("推定·"+asr["ownership"]["basis"] if asr.get("ownership") else "本轮正文终稿") if asr["status"]=="scored" else ""
             writer.writerow([*row, record.get("question"), record.get("reply"), asr.get("interim_text"), basis,
-                             record.get("reply_basis"),record["timing"].get("audio_source"),record["mos"].get("end_basis")])
+                             record.get("reply_basis"),record["timing"].get("audio_source"),record["mos"].get("end_basis"),
+                             *(record["timing"].get(key) for key in SDK_INTERVALS)])
 
     def html_row(values, tag="td", row_id=None):
         anchor = f' id="{escape(row_id, quote=True)}"' if row_id else ""
@@ -147,12 +153,19 @@ def write_table(out, records, summary):
         footer += html_row(["时延 " + suffix.upper(), "", "",
                             f"{first_audio:.1f}" if first_audio is not None else None, "", "", "",
                             f"{asr_first:.1f}" if asr_first is not None else None, "", ""])
+    diagnostics = []
+    for key, label in SDK_INTERVALS.items():
+        samples = [r["timing"][key] for r in records if r["timing"].get(key) is not None]
+        if samples:
+            diagnostics.append(f"{label}平均 {sum(samples)/len(samples):.1f} ms（{len(samples)} 轮）")
+    sdk = ("<p>端侧日志校验通过的样本中，" + "，".join(diagnostics)
+           + "。首次终稿可能早于后续修订，播放输出时间也可能早于实际可听首音。</p>") if diagnostics else ""
     page = """<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>S50 主对话逐轮评测</title><style>body{font:15px/1.55 system-ui,'Microsoft YaHei',sans-serif;color:#20313b;margin:2rem 3vw}section{overflow:auto}
 table{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums}th,td{padding:.65em;border-bottom:1px solid #d5dfe3;text-align:left}
 th,tfoot{background:#eef4f5}td:first-child{overflow-wrap:anywhere;max-width:17em}td:last-child{min-width:11em}th{min-width:5em}h1{font-size:1.5rem}</style>
 <h1>S50 主对话逐轮评测</h1><p>端到端首音时延从录音中的问句尾字算到回复首音。ASR 首字时延从问句首字算到首个可见正文 ASR 文本。</p>
-<p><a href="ASR待复核.csv">下载 ASR 待复核清单</a></p><section><table><thead>""" + html_row(HEADERS, "th") + "</thead><tbody>" + "".join(
+""" + sdk + """<p><a href="ASR待复核.csv">下载 ASR 待复核清单</a></p><section><table><thead>""" + html_row(HEADERS, "th") + "</thead><tbody>" + "".join(
         html_row(row, row_id=f"case-{row[0]}" if i == 0 or rows[i-1][0] != row[0] else None)
         for i, row in enumerate(rows)) + "</tbody><tfoot>"+footer+"</tfoot></table></section></html>"
     with open_report(out / "turns.html") as tmp:

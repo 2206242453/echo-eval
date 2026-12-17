@@ -857,3 +857,36 @@ def test_local_idle_with_pending_reply(monkeypatch, epoch, state, drain, expecte
     monkeypatch.setattr(voice, "shell_bytes", shell)
     positions = voice.local_output_positions(object(), 51, require_capture=True, output_epoch=7, generation=3)
     assert bool(positions) is expected
+
+
+def test_explicit_output_uses_latest_cumulative_revision_without_changing_raw_segments():
+    wake = dict(request_id="r", session_id="s", generation=7, run="a")
+    first = dict(wake, event="ASR_FINAL", turn="u", complete=True, utterance=6, text_id=18,
+                 record_seq=51, revision="10", text="怎么选？")
+    last = dict(first, text_id=19, record_seq=52, revision="11", text="怎么选？适合什么口味？")
+    out = dict(wake, event="TTS_FIRST_OUTPUT", request_turn="u", record_seq=56, utterance=6)
+    expected = last["text"]
+    events = [last, first, out]
+    row = voice.evidence(events, expected, wake, True)
+    assert row["tts_first_output"] and row["asr_text"] == expected and not row["reply_text"]
+    row["wake_event"] = wake
+    voice.record_window_asr(row, events, 0, expected)
+    assert len(row["asr_segments"]) == 2 and row["asr_text"] == expected
+    for changes in (dict(text="另一个问句"), dict(utterance=7), dict(record_seq=57), dict(revision="10"),
+                    dict(revision=None), dict(gap=True), dict(interrupted=True)):
+        assert not voice.evidence([first, dict(last, **changes), out], expected, wake, True)["tts_first_output"]
+    assert not voice.evidence([first, last, dict(out, request_turn=None)], expected, wake, True)["tts_first_output"]
+
+
+def test_mistranscribed_wake_is_not_the_body_first_text():
+    from echo_eval.judge.dialogue_timing import first_text
+    wake = dict(request_id="r", generation=1, session_id="s")
+    stamp = "2026-12-17 12:23:53.549 +0800"
+    events = [dict(wake, event="ASR_FIRST_TEXT", turn="w", time=stamp, text="小"),
+              dict(wake, event="ASR_FINAL", turn="w", time=stamp, text="小玉管家。"),
+              dict(wake, event="ASR_FINAL", turn="u", time="2026-12-17 12:23:56.984 +0800", text="喝什么？")]
+    row = voice.evidence(events, "喝什么？", wake, True)
+    row.update(wake_event=wake, expected_text="喝什么？", question_event_index=0)
+    voice.record_window_asr(row, events, 0, "喝什么？")
+    assert row["asr_text"] == "喝什么？"
+    assert first_text(row, events, 0)[2] == "ASR_FINAL"

@@ -27,7 +27,8 @@ def test_six_metrics_agree_across_summary_html_and_csv(tmp_path):
         headers, first, second, third = csv.reader(stream)
     assert headers == ["用例 ID", "轮次", "ASR 字符准确率", "端到端首音时延（ms）", "文本回复质量（百分制）",
                        "端到端 MOS（每场一次，5 分制）", "TTS 播报 MOS（5 分制）", "ASR 首字时延（ms）", "ASR 评分原文", "备注",
-                       "参考问句", "已归属回复原文", "ASR 中间文本（未评分）", "ASR 归属", "回复归属", "首音定位", "播报切分"]
+                       "参考问句", "已归属回复原文", "ASR 中间文本（未评分）", "ASR 归属", "回复归属", "首音定位", "播报切分",
+                       "端侧日志 上行首包到识别首字（ms）", "端侧日志 首次终稿到首个播放输出（ms）"]
     assert list(metrics) == headers[2:8]
     assert first[2:8] == ["100.00%", "1200", "80", "3.5", "4", "0"]
     assert first[10:12] == ["你好", chinese["reply"]] and third[11] == ""
@@ -59,3 +60,36 @@ def test_dialogue_timing_percentiles_use_valid_rounds_per_metric(tmp_path):
     single = publish(tmp_path, rows[1:2], 3, "running")
     assert single["asr_first_ms_p50"] == single["asr_first_ms_p90"] == 60
     assert single["first_audio_ms_p50"] is single["first_audio_ms_p90"] is None
+
+
+def test_scoped_device_intervals_are_distinct_from_acoustic_metrics(tmp_path):
+    from echo_eval.judge.dialogue_timing import turn_timing
+    wake = dict(request_id="request", generation=2, session_id="session", run="run")
+    meta = dict(wake_event=wake, question_event_index=1, match_status="matched", asr_turn="u",
+                question_playback_completed=True, asr_text="问题", expected_text="问题")
+    def event(name, ms, **kw):
+        return dict(wake, event=name, time=f"2026-12-17 12:28:2{ms//1000}.{ms%1000:03d} +0800", **kw)
+    sent = event("AUDIO_FIRST_SENT", 0)
+    text = event("ASR_FIRST_TEXT", 700, turn="u", latency_ms=699.6, status="measured",
+                 basis="first_audio_sent_to_first_asr_text", text="问")
+    first = event("ASR_FINAL", 1500, complete=True, turn="u", text="问")
+    final = event("ASR_FINAL", 2500, complete=True, turn="u", text="问题")
+    out = event("TTS_FIRST_OUTPUT", 4000, request_turn="u", latency_ms=2500.3, status="measured",
+                basis="asr_final_to_first_output")
+    events = [sent, text, first, final, out]
+    timing = turn_timing(tmp_path, meta, events)
+    assert timing["sdk_asr_ms"] == 699.6 and timing["sdk_output_ms"] == 2500.3
+    assert timing["asr_first_ms"] is timing["first_audio_ms"] is None
+    for change in (dict(request_turn="other"), dict(session_id="other"), dict(status="unknown"),
+                   dict(latency_ms=1500), dict(gap=True), dict(time="invalid")):
+        assert "sdk_output_ms" not in turn_timing(tmp_path, meta, [*events[:-1], dict(out, **change)])
+    for change in (dict(match_status="ambiguous"), dict(attribution=dict(asr_turns=["other", "u"])),
+                   dict(asr_ownership=dict(inferred=True))):
+        assert "sdk_asr_ms" not in turn_timing(tmp_path, dict(meta, **change), events)
+    row = dict(case_id="145", turn=1, question="问题", asr=asr_score(dict(meta,language="zh"),events),
+               text=dict(status="skipped"), mos=dict(status="skipped"), timing=timing)
+    publish(tmp_path, [row], 1, "completed")
+    with (tmp_path/"turns.csv").open(encoding="utf-8-sig") as stream:
+        header, result = csv.reader(stream)
+    assert result[-2:] == ["699.6", "2500.3"] and result[3] == result[7] == ""
+    assert "首次终稿到首个播放输出平均 2500.3 ms（1 轮）" in (tmp_path/"turns.html").read_text(encoding="utf8")

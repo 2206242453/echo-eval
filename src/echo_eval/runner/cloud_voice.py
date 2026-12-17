@@ -6,7 +6,7 @@ from pathlib import Path
 from echo_eval.config import REPO_ROOT, load_config
 from echo_eval.judge.dialogue_quality import default_config
 from echo_eval.judge.model_config import find_model_config_path
-from echo_eval.runner.dialogue_voice import run
+from echo_eval.runner.dialogue_voice import TURN_WAIT_SECONDS, run
 from echo_eval.runner.pc2_local import voice_serial_lock
 
 
@@ -45,6 +45,9 @@ def main():
     args.wake_timeout, args.observe = 10, 35
     args.playback_timeout, args.ready_timeout = 180, 210
     args.recover_ready_timeout = True
+    # Single-turn jobs also need the device clock and the drained-track check.
+    # The assistant can keep its audio player started after the last frame.
+    args.turn_wait_seconds = TURN_WAIT_SECONDS
     args.wait_for_quality = True
     args.quality_model_config = find_model_config_path() or default_config()
     with voice_serial_lock(args.serial):

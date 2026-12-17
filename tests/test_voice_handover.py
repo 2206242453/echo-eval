@@ -132,3 +132,21 @@ def test_batch_keeps_failed_case_and_advances_after_natural_recovery(monkeypatch
     assert summary["executed"] == 2 and not summary["stop_reason"]
     assert summary["failed"] == summary["passed"] == 1
     assert summary["results"][0]["wake_handover"]["recovery"] == "inactive_listening"
+
+
+def test_v84_listening_precedes_last_inactive_snapshot_only_after_matching_finish():
+    finish = dict(event="round_finished", device_pid=PID, attempt=5, log_time="t")
+    reusable = interaction(mic="READY")
+    before = BOUND + [finish, service("STARTING"), LISTENING, interaction(reusable="false")]
+    assert readiness(before, WAKE)["status"] != "已就绪"
+    assert readiness(before + [reusable], WAKE)["recovery"] == "listening_reusable"
+    assert readiness(BOUND + [finish, reusable, service("STARTING"), LISTENING], WAKE)["status"] == "已就绪"
+    assert readiness(BOUND + [finish, reusable, service("STOPPING"), service("STARTING"), LISTENING], WAKE)["status"] != "已就绪"
+    for wrong in [dict(finish, attempt=6), dict(finish, device_pid=9)]:
+        assert readiness(BOUND + [wrong, LISTENING, reusable], WAKE)["status"] != "已就绪"
+    for invalid in [service("FAULTED"), interaction(generation="2"), interaction(lifecycle="ACTIVE"),
+                    dict(WAKE, request_id="new"), dict(WAKE, event="WAKE_DETECTED")]:
+        assert readiness(before + [invalid, reusable], WAKE)["status"] != "已就绪"
+        assert readiness(before + [reusable, invalid], WAKE)["status"] != "已就绪"
+    for incomplete in [interaction(), interaction(mic="READY", reusable="false"), interaction(mic="BUSY")]:
+        assert readiness(before + [incomplete], WAKE)["status"] != "已就绪"

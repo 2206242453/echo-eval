@@ -33,7 +33,7 @@ from echo_eval.runner.voice_followup import DialogueMonitor, drained_tracks, fol
 ASSISTANT_PACKAGE = "com.huawei.aisf.voiceassistant"
 WAKE_SERVICE = ASSISTANT_PACKAGE + "/.wake.BackgroundWakeService"
 WAKE_FORMS = ("小翼管家", "小艺管家", "小管家")
-CONFIRMED_WAKE_TRANSCRIPTS = ("小鸡我到家",)
+CONFIRMED_WAKE_TRANSCRIPTS = ("小鸡我到家", "小玉管家")
 
 
 class PidQueryTimeout(RuntimeError):
@@ -322,6 +322,33 @@ def only_backchannel_finals(events):
     return bool(finals) and all(e.get("complete") is True and e.get("suppressed") == "backchannel" for e in finals)
 
 
+def cumulative_finals(candidates, outputs):
+    """Collapse only complete, increasing revisions of one explicitly answered utterance."""
+    if len(candidates) < 2:
+        return candidates
+    first = candidates[0][0]
+    keys = ("run", "request_id", "generation", "session_id", "turn", "utterance")
+    if (not first.get("turn") or not first.get("session_id") or not first.get("request_id")
+            or first.get("utterance") is None or not outputs):
+        return candidates
+    if any(not o.get("request_turn") or not same_reply(first, o) or type(o.get("record_seq")) is not int
+           for o in outputs):
+        return candidates
+    limit = min(o["record_seq"] for o in outputs)
+    revisions = []
+    for event, text in candidates:
+        if (any(event.get(k) != first.get(k) for k in keys) or event.get("complete") is not True
+                or event.get("gap") or event.get("interrupted") or type(event.get("record_seq")) is not int
+                or event["record_seq"] >= limit or not re.fullmatch(r"[0-9]{1,12}", str(event.get("revision")))):
+            return candidates
+        revisions.append((int(event["revision"]), event["record_seq"], normalized(text), event, text))
+    revisions.sort(key=lambda item: item[0])
+    for prev, curr in zip(revisions, revisions[1:]):
+        if curr[0] <= prev[0] or curr[1] <= prev[1] or not curr[2].startswith(prev[2]):
+            return candidates
+    return [revisions[-1][3:]]
+
+
 def evidence(events, expected, wake=None, require_identity=False, playback_owner=None):
     result = dict(asr_text=None, sentence_match=None, reply_text=None, tts_first_output=False,
                   suspected_wake_prefix=None, wake_only_output=False)
@@ -355,6 +382,8 @@ def evidence(events, expected, wake=None, require_identity=False, playback_owner
         if clean in WAKE_FORMS + CONFIRMED_WAKE_TRANSCRIPTS and clean != reference:
             continue
         candidates.append((final, text))
+    if not incomplete:
+        candidates = cumulative_finals(candidates, outputs)
     # Prefer an explicit request_turn; a reused utterance alone cannot override it.
     linked = [(f, t) for f, t in candidates if any(same_reply(f, o) and o.get("request_turn") for o in outputs)]
     if not linked:
@@ -2551,8 +2580,9 @@ def run(args):
                     previous["wake_handover"] = dict(proof, waited_seconds=round(time.monotonic() - wait_start, 2))
                     print("下一条唤醒前状态：" + proof["status"], flush=True)
                     if proof["status"] in allowed and proof.get("recovery"):
-                        print("收尾恢复依据：" + ("原会话 INACTIVE → LISTENING" if proof["recovery"] == "inactive_listening"
-                                            else "服务 STARTING → LISTEN_READY → LISTENING"), flush=True)
+                        basis = {"inactive_listening": "原会话 INACTIVE → LISTENING",
+                                 "listening_reusable": "ROUND_FINISHED → LISTENING → 同代 INACTIVE 且可复用"}
+                        print("收尾恢复依据：" + basis.get(proof["recovery"], "服务 STARTING → LISTEN_READY → LISTENING"), flush=True)
                     if proof["status"] not in allowed:
                         stopped = "未确认上一轮已退出并恢复待唤醒：" + proof["status"]
                         break

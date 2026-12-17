@@ -58,6 +58,8 @@ def readiness(events, wake):
     identity = wake_identity(wake or {})
     attempt = pid = None
     bound = False
+    listening_after_finish = None
+    reusable_after_finish = None
     proof = dict(status="未关联到上一轮" if wake else "未观察到新会话", attempt=None)
     for e in events:
         if "device_pid" not in e:
@@ -97,25 +99,39 @@ def readiness(events, wake):
             return dict(proof, status="已检测到其他唤醒")
         if name == "interaction" and wake:
             fields = e.get("fields") or {}
+            # v84 can publish LISTENING before the final reusable snapshot.
+            # Only the matching attempt's finish can anchor this reverse order.
+            inactive = (fields.get("stage") == "interaction" and fields.get("lifecycle") == "INACTIVE"
+                        and wake.get("generation") is not None
+                        and str(fields.get("generation")) == str(wake["generation"])
+                        and fields.get("admitted") != "true" and fields.get("playback", "IDLE") == "IDLE")
+            if not inactive:
+                listening_after_finish = None
+            reusable_after_finish = (e["log_time"] if inactive and proof.get("finished_at")
+                                     and fields.get("reusable") == "true" and fields.get("mic") == "READY"
+                                     and fields.get("admitted") == "false" and fields.get("playback") == "IDLE"
+                                     else None)
             # Bind the fallback to the admitted generation, never an old idle snapshot.
-            if (fields.get("stage") == "interaction" and fields.get("lifecycle") == "INACTIVE"
-                    and wake.get("generation") is not None
-                    and str(fields.get("generation")) == str(wake["generation"])
-                    and fields.get("admitted") != "true" and fields.get("playback", "IDLE") == "IDLE"
-                    and fields.get("reusable") != "false"):
+            if (inactive and fields.get("reusable") != "false"
+                    and (proof.get("recovery") != "listening_reusable" or reusable_after_finish)):
                 proof["inactive_at"] = e["log_time"]
+                if listening_after_finish and reusable_after_finish and not proof.get("listen_ready_at"):
+                    proof.update(status="已就绪", listening_at=listening_after_finish, recovery="listening_reusable")
             else:
                 proof.pop("inactive_at", None)
-                if proof.get("recovery") == "inactive_listening":
+                if proof.get("recovery") in ("inactive_listening", "listening_reusable"):
                     proof.pop("recovery")
                     proof.pop("listening_at", None)
                     proof["status"] = "未见完整就绪信号"
         elif name == "round_finished" and (e["attempt"] == attempt or (not wake and attempt is None)):
+            listening_after_finish = None
+            reusable_after_finish = None
             proof["finished_at"] = e["log_time"]
             proof["attempt"] = e["attempt"]
         elif name == "listen_ready" and proof.get("finished_at"):
             proof["listen_ready_at"] = e["log_time"]
         elif name == "service_state":
+            listening_after_finish = e["log_time"] if e["state"] == "LISTENING" and proof.get("finished_at") else None
             if e["state"] == "LISTENING" and proof.get("listen_ready_at"):
                 proof.update(status="已就绪", listening_at=e["log_time"])
             elif e["state"] == "LISTENING" and proof.get("inactive_at"):
@@ -127,7 +143,11 @@ def readiness(events, wake):
                 proof.pop("listen_ready_at", None)
                 proof.pop("listening_at", None)
                 if e["state"] != "STARTING":
+                    reusable_after_finish = None
                     proof.pop("finished_at", None)
+                elif reusable_after_finish:
+                    # STARTING is also emitted while re-arming the same foreground service.
+                    proof["inactive_at"] = reusable_after_finish
     return proof
 
 

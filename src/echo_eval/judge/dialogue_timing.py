@@ -412,8 +412,53 @@ def independent_audio(directory, meta, events, result):
                 result["linked_clip_end_ms"] = end
 
 
+def device_intervals(meta, events):
+    """Verify the SDK's reported intervals on its own clock, independent of the PC microphone."""
+    from echo_eval.judge.dialogue_independent import window
+    from echo_eval.judge.dialogue_links import device_ms, scope
+    owner = meta.get("attribution") or {}
+    if (meta.get("match_status") != "matched" or owner.get("status") == "uncertain"
+            or owner.get("reply_reassigned") or owner.get("reply_source_turns")
+            or (meta.get("asr_ownership") or {}).get("inferred")):
+        return {}
+    turns = set(owner.get("asr_turns") or [])
+    if meta.get("asr_turn"):
+        turns.add(meta["asr_turn"])
+    if len(turns) != 1:
+        return {}
+    turn = turns.pop()
+    rows = window(meta, events)
+    finals = [e for e in rows if e.get("event") == "ASR_FINAL" and e.get("turn") == turn
+              and e.get("complete") and not e.get("capture_source") and e.get("text")]
+    if not finals or any(device_ms(e) is None for e in finals):
+        return {}
+    first = min(finals, key=device_ms)
+    key = scope(first)
+    if not turn or not first.get("session_id") or not first.get("request_id") or any(scope(e) != key for e in finals):
+        return {}
+    result = {}
+
+    def verify(name, start, end, basis):
+        elapsed = end.get("latency_ms")
+        a, b = device_ms(start), device_ms(end)
+        if (end.get("basis") == basis and end.get("status") == "measured" and numeric(elapsed)
+                and a is not None and b is not None and 0 <= elapsed and b >= a and abs(b-a-elapsed) <= 1):
+            result[name] = round(elapsed, 1)
+
+    sent = [e for e in events if e.get("event") == "AUDIO_FIRST_SENT" and scope(e) == key]
+    texts = [e for e in rows if e.get("event") == "ASR_FIRST_TEXT" and e.get("turn") == turn and scope(e) == key]
+    if len(sent) == len(texts) == 1:
+        verify("sdk_asr_ms", sent[0], texts[0], "first_audio_sent_to_first_asr_text")
+    outputs = [e for e in rows if e.get("event") == "TTS_FIRST_OUTPUT" and e.get("request_turn") == turn
+               and scope(e) == key]
+    if len(outputs) == 1:
+        verify("sdk_output_ms", first, outputs[0], "asr_final_to_first_output")
+    return result
+
+
 def turn_timing(directory, meta, events):
     result = _linked_timing(directory,meta,events)
+    result.update(device_intervals(meta, events))
     if result.get("first_audio_ms") is not None:
         result.setdefault("audio_source",result.get("source") or "日志辅助录音定位")
     # Preserve a human mark or a digest-verified offline measurement only.

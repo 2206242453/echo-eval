@@ -262,6 +262,7 @@ def test_cloud_capture_enables_live_scoring(tmp_path, monkeypatch, video):
     monkeypatch.setattr(cloud_voice, "find_model_config_path", lambda: tmp_path / "model.yaml")
     def capture(args):
         assert args.case_video is video and args.reply_quiet_seconds == 9
+        assert args.turn_wait_seconds == cloud_voice.TURN_WAIT_SECONDS
         assert args.auto_disable_mic_effects is (not video)
         assert interrupt.call_count == int(video)
         assert args.case_id == "12" and args.wait_for_quality and args.wake.is_file()
