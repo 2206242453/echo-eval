@@ -26,7 +26,7 @@ from echo_eval.judge.dialogue_mos_gateway import environment_profile, submit_aud
 from echo_eval.judge.dialogue_timing import turn_timing
 from echo_eval.judge import dialogue_session_mos as session_mos
 from echo_eval.judge.dialogue_reply_tail import mos_input
-from echo_eval.judge import dialogue_qa
+from echo_eval.judge import dialogue_qa, dialogue_mos_result as speech_mos
 from echo_eval.judge.dialogue_table import open_report, write_table, character_counts
 from echo_eval.judge.dialogue_evidence import late_captions, drained_caption, interrupted_caption, recovered_reply
 from echo_eval.judge.dialogue_wer import late_asr_note
@@ -53,8 +53,10 @@ AUDIO_PROMPT = """听本轮助手实际播出的录音，结合参考字幕，�
 PROMPTS = {"mos": AUDIO_PROMPT, "e2e_mos": session_mos.PROMPT, "text": TEXT_PROMPT}
 
 
-def request_score(model, kind, data, audio=None):
+def request_score(model, kind, data, audio=None, *, retry_format=False):
     prompt = PROMPTS[kind]
+    if retry_format:
+        prompt += "\n" + speech_mos.FORMAT_REMINDER
     content = json.dumps(data, ensure_ascii=False)
     if audio is not None and model.get("api_format") == "dashscope":
         text = submit_audio(model, prompt + "\n" + content, audio)
@@ -64,10 +66,12 @@ def request_score(model, kind, data, audio=None):
                 "format":"wav","data":base64.b64encode(audio).decode("ascii")}}]
         text = chat_vision(model, [{"role":"system", "content":prompt}, {"role":"user", "content":content}],
                            timeout_sec=float(model.get("timeout_sec") or model.get("timeout") or 120))
+    if kind == "mos":
+        return speech_mos.parse(text)
     value = json.loads(re.sub(r"^\s*```(?:json)?\s*|\s*```\s*$", "", text.strip(), flags=re.I))
     if not isinstance(value,dict) or not isinstance(value.get("reason"), str) or not value["reason"].strip():
         raise ValueError("评分结果缺少依据")
-    fields = {"mos": ("score",), "e2e_mos": session_mos.DIMENSIONS, "text": DIMENSIONS}[kind]
+    fields = {"e2e_mos": session_mos.DIMENSIONS, "text": DIMENSIONS}[kind]
     lower = 0 if kind == "text" else 1
     for field in fields:
         num = value.get(field)
@@ -76,9 +80,7 @@ def request_score(model, kind, data, audio=None):
         if kind == "e2e_mos" and num*2 != round(num*2):
             raise ValueError("会话 MOS 分项需以 0.5 分为步长")
     result = dict(status="scored",reason=value["reason"].strip()[:800])
-    if kind == "mos":
-        result["score"] = value["score"]
-    elif kind == "e2e_mos":
+    if kind == "e2e_mos":
         result["dimensions"] = {k:value[k] for k in fields}
         result["score"] = round(sum(result["dimensions"].values())/3, 2)
         result["passed"] = value["overall"] >= 3 and min(result["dimensions"].values()) > 2
@@ -118,12 +120,19 @@ def evaluate(kind, model, data, old, audio=None):
     if audio is not None and model.get("_audio_rejected"):
         return dict(status="unsupported_audio", reason="网关明确拒绝该模型的音频输入", model=model["model_id"])
     attempts = 0
+    format_retry = None
     try:
         while True:
             attempts += 1
             try:
-                result = request_score(model, kind, data, audio)
+                result = request_score(model, kind, data, audio, retry_format=bool(format_retry))
                 break
+            except speech_mos.MosResponseError as exc:
+                if (audio is None or format_retry or attempts >= 3
+                        or exc.code not in speech_mos.RETRYABLE):
+                    result = dict(status="error", reason=str(exc), error_code=exc.code)
+                    break
+                format_retry = exc.code
             except JudgeClientError as exc:
                 code = re.search(r"(?:HTTP\s+|Error code:\s*)(\d{3})", str(exc), re.I)
                 transient = (int(code[1]) in {408, 429, 500, 502, 503, 504} if code else
@@ -147,6 +156,8 @@ def evaluate(kind, model, data, old, audio=None):
             result = dict(status="error",reason=reason)
     except (ValueError, TypeError, IndexError, KeyError):
         result = dict(status="error", reason="模型未返回可解析的有效评分或评分依据")
+    if format_retry:
+        result["format_retry"] = format_retry
     return dict(result, model=model["model_id"], fingerprint=key, attempts=attempts)
 
 

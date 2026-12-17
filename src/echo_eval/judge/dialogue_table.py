@@ -6,7 +6,7 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 
 from echo_eval.file_access import retry_windows_file_access
-from echo_eval.judge import dialogue_qa
+from echo_eval.judge import dialogue_qa, dialogue_mos_result as speech_mos
 from echo_eval.judge.dialogue_evidence import units
 from echo_eval.judge.dialogue_wer import edit_distance
 
@@ -57,11 +57,14 @@ def note_for(record):
         notes.append(asr.get("note") or asr["reason"])
     if needs_cer_review(asr):
         notes.append("CER 超过 100%，保留实测值，见 ASR待复核.csv")
+    retry = speech_mos.MESSAGES.get(mos.get("format_retry"))
+    if retry:
+        notes.append(f"播报 MOS 首次返回异常（{retry}），已补试" + ("并取得评分" if mos.get("status") == "scored" else ""))
     if mos.get("status") == "unsupported_audio":
         notes.append("MOS 待补评（模型不支持音频）")
     elif mos.get("status") != "scored":
         notes.append("MOS " + {
-            "configuration_error": "缺模型配置", "error": "评分失败",
+            "configuration_error": "缺模型配置", "error": speech_mos.MESSAGES.get(mos.get("error_code"), "评分失败"),
         }.get(mos.get("status"), mos.get("reason") or "待评"))
     if text.get("status") != "scored":
         if mos.get("status") == "skipped" and "字幕" in (mos.get("reason") or "") and "完整回复" in (text.get("reason") or ""):

@@ -34,7 +34,12 @@ def response_text(payload):
     if payload.get("code"):
         raise JudgeClientError("百炼模型返回评审错误")
     content = payload["output"]["choices"][0]["message"]["content"]
-    return "".join(block.get("text", "") for block in content if isinstance(block, dict))
+    if isinstance(content, str):
+        return content
+    if content is None:
+        return ""
+    return "".join(block["text"] for block in content
+                   if isinstance(block, dict) and isinstance(block.get("text"), str))
 
 
 def audio_item(wav):
