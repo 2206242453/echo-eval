@@ -9,7 +9,7 @@ export const controlLatencyKeys = {
 type ControlLatencyKeys = typeof controlLatencyKeys;
 type ControlMetric = ControlLatencyKeys[keyof ControlLatencyKeys][keyof ControlLatencyKeys["endToEnd"]];
 export type DashboardMetric = "fastSuccess" | "slowSuccess" | "fastLatency" | "slowLatency"
-  | "asrTail" | "asrAccuracy" | "replyQuality" | "firstAudio" | "asrFirst" | "ttsMos" | "dialogueMos" | ControlMetric;
+  | "qaSuccess" | "successAsr" | "firstOutput" | "asrTail" | "asrAccuracy" | "replyQuality" | "firstAudio" | "asrFirst" | "ttsMos" | "dialogueMos" | ControlMetric;
 
 export type DashboardSample = { value: number; samples: string; p50?: number | null; p90?: number | null };
 export type DashboardMetrics = Partial<Record<DashboardMetric, DashboardSample>>;

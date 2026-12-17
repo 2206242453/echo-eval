@@ -44,8 +44,12 @@ const charts: Record<DashboardKind, TrendConfig[]> = {
     ] },
   ],
   "dialogue-voice": [
-    { title: "ASR 字符准确率", description: "按跨语言字符准确率统计", unit: "%", series: [
-      { key: "asrAccuracy", label: "字符准确率", color: "#059669" },
+    { title: "问答成功率", description: "成功轮数 ÷ 计划轮数", unit: "%", ticks: [0, 25, 50, 75, 100], series: [
+      { key: "qaSuccess", label: "问答成功率", color: "#059669" },
+    ] },
+    { title: "ASR 准确率", description: "按参考字符数加权", unit: "%", series: [
+      { key: "asrAccuracy", label: "全量", color: "#0369a1" },
+      { key: "successAsr", label: "成功轮", color: "#059669" },
     ] },
     { title: "文本回复质量", description: "按已评分轮次计算均值", unit: "分", ticks: [0, 25, 50, 75, 100], series: [
       { key: "replyQuality", label: "回复质量", color: "#7c3aed" },
@@ -53,6 +57,10 @@ const charts: Record<DashboardKind, TrendConfig[]> = {
     { title: "平均响应时延", description: "按各指标的有效轮次计算均值", unit: "ms", series: [
       { key: "asrFirst", label: "ASR 首字", color: "#0369a1" },
       { key: "firstAudio", label: "端到端首音", color: "#d2661d" },
+    ] },
+    { title: "首播与首音", description: "成功轮 · 从问句尾音算起", unit: "ms", optional:true, series: [
+      { key: "firstOutput", label: "设备首播", color: "#7c3aed" },
+      { key: "firstAudio", label: "录音首音", color: "#d2661d" },
     ] },
     { title: "平均语音质量", description: "播报 MOS 按轮，端到端 MOS 按场", unit: "分", ticks: [0, 1, 2, 3, 4, 5], series: [
       { key: "ttsMos", label: "TTS 播报 MOS", color: "#0369a1" },
@@ -378,7 +386,7 @@ function HistoryTable({ runs, configs }: { runs: DashboardRun[]; configs: TrendC
   const columns = configs.flatMap(({ title, series, unit, includeTitleInColumns }) => series.map((item) => ({
     ...item, unit, heading: includeTitleInColumns || (series.length > 1 && unit !== "ms" && title !== "平均语音质量")
       ? title + " · " + item.label : item.label,
-  })));
+  }))).filter((column,i,all)=>all.findIndex(c=>c.key===column.key)===i);
   const showAttempt = runs.some((run) => run.attempt !== undefined);
   return (
     <Card className="overflow-hidden">
@@ -456,7 +464,7 @@ export function EvaluationDashboard() {
   }
 
   return (
-    <section className="space-y-4" aria-label="评测趋势">
+    <section className="space-y-4" aria-label="评测趋势" data-dialogue-view={kind==="dialogue-voice" || undefined}>
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <div role="group" aria-label="评测类型" className="inline-flex rounded-lg border bg-card p-0.5">
@@ -490,6 +498,7 @@ export function EvaluationDashboard() {
       {message || response?.warning ? <p role="alert" className="text-sm text-destructive">{message || response?.warning}</p> : null}
       {runs.length ? (
         <>
+          {kind==="dialogue-voice" && <p className="text-xs text-muted-foreground">首字、首音、文本和外放 MOS 按成功轮统计。无问答成功率的历史任务按原报告展示。</p>}
           <div className="grid gap-4 xl:grid-cols-2">
             {configs.map((config) => (
               <Trend key={config.title} runs={runs} config={config} activeIndex={activeIndex}

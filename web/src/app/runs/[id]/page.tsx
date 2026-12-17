@@ -145,8 +145,11 @@ export default async function RunDetailPage({ params, searchParams }: {
   const agentId = job.remote?.targetAgentId ?? job.remote?.agentId;
   const agentName = agentId ? getCloudAgent(agentId)?.name : undefined;
 
-  const { result: activeResult, category: activeCategory, actualPath, asr, pageSize, page: requestedPage, q } = parseCaseListQuery(query);
-  const showAsrFilter = job.taskType !== "dialogue-voice" && job.params?.use_text_interface !== true;
+  const { result: activeResult, category, actualPath: pathFilter, asr, pageSize, page: requestedPage, q } = parseCaseListQuery(query);
+  const dialogue = job.taskType === "dialogue-voice";
+  const activeCategory = dialogue ? "all" : category;
+  const actualPath = dialogue ? "all" : pathFilter;
+  const showAsrFilter = !dialogue && job.params?.use_text_interface !== true;
   const activeAsr = showAsrFilter ? asr : "all";
   const agg = aggregateJobMetrics(job.results || []);
   const progressCases = job.progress?.cases || [];
@@ -260,10 +263,10 @@ export default async function RunDetailPage({ params, searchParams }: {
 
   const hasQualityMetrics = Boolean(agg.asr_n || agg.mos_n);
   return (
-    <div className="animate-rise space-y-6">
+    <div className="animate-rise space-y-6" data-dialogue-view={dialogue || undefined}>
       <PageHeading
         icon={ClipboardList}
-        title="任务详情"
+        title={dialogue ? "主对话任务详情" : "任务详情"}
         description={job.id}
         actions={<RunStatusBadge status={job.status} completed={job.completed} pauseState={job.pauseState} recoveryState={job.recoveryState} />}
       >
@@ -276,7 +279,7 @@ export default async function RunDetailPage({ params, searchParams }: {
         <div className="min-w-0 space-y-1 [overflow-wrap:anywhere]">
           <p className="text-sm font-semibold">{job.datasetName}</p>
           <p className="text-xs text-muted-foreground">
-            {job.backend} 评判 · {job.caseId ? `用例 ${job.caseId}` : "全表"}
+            {dialogue ? "语音问答" : `${job.backend} 评判`} · {job.caseId ? `用例 ${job.caseId}` : "全表"}
             {job.status === "cancelled" ? " · 保留已完成用例" : ""}
           </p>
           {agentId ? (
@@ -348,7 +351,7 @@ export default async function RunDetailPage({ params, searchParams }: {
       {cases.length ? (
         <Card id="case-results" className="scroll-mt-20 px-4 py-4 sm:px-5">
           <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-            <h2 className="flex items-center gap-2 text-base font-semibold"><ListFilter className="size-4 text-primary" aria-hidden="true" />用例结果</h2>
+            <h2 className="flex items-center gap-2 text-base font-semibold"><ListFilter className="size-4 text-primary" aria-hidden="true" />{dialogue ? "用例执行记录" : "用例结果"}</h2>
             <p className="text-xs tabular-nums text-muted-foreground">
               {visibleRows.length ? `第 ${offset + 1}–${offset + visibleRows.length} 条，共 ${filteredCases.length} 条` : "当前筛选没有匹配的用例。"}
             </p>
@@ -386,7 +389,7 @@ export default async function RunDetailPage({ params, searchParams }: {
                 </Link>
               ))}
             </CaseFilterRow>
-            {([
+            {!dialogue && ([
               ["category", "语料路径", categoryLabels],
               ["actualPath", "实测路径", actualPathLabels],
             ] as const).map(([field, name, labels]) => (

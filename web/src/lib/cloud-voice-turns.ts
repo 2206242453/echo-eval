@@ -77,10 +77,12 @@ export function readVoiceCase(attemptDir: string, caseId: string) {
     const row = recorded.get(n);
     const captureReply = !meta?.match_status || meta.match_status === "matched" ? meta?.reply_text : undefined;
     const reply = score?.["已归属回复原文"] ?? captureReply;
+    const interruptedCaption = !reply ? score?.["中断时字幕（仅复核）"] : undefined;
+    const inferredCaption = Boolean(reply && score?.["回复归属"]?.includes("推定"));
     const capturedAsr = meta?.asr_text || row?.["ASR原文"];
     return {
       n, question: score?.["参考问句"] || meta?.expected_text || row?.["参考问句"], capturedAsr, scoredAsr: score?.["ASR 评分原文"],
-      reply, captions: !reply && turnDir && typeof meta?.question_event_index === "number" && meta?.question_playback_completed !== false
+      reply, interruptedCaption, inferredCaption, captions: !reply && !interruptedCaption && turnDir && typeof meta?.question_event_index === "number" && meta?.question_playback_completed !== false
         ? finalWindowCaption(turnDir, meta.question_event_index) : "",
       score, note: score?.["备注"] || row?.["说明"] || meta?.note,
       status: row?.["执行状态"], audio: turnDir && fs.existsSync(path.join(turnDir, "steps", "microphone.wav")) ? folder : undefined,

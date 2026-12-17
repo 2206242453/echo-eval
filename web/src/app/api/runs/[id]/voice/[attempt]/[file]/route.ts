@@ -20,10 +20,10 @@ export async function GET(req:Request, ctx:{params:Promise<{id:string;attempt:st
   } else return new Response(null,{status:404});
   const stat=await fs.promises.stat(target).catch(()=>null);
   if(!stat?.isFile()) return new Response(null,{status:404});
-  if (file === "capture.mp4") {
+  if (file === "capture.mp4" || file === "microphone.wav") {
     const requested = req.headers.get("range");
     const range = parseRange(requested, stat.size);
-    const headers = new Headers({"Content-Type":"video/mp4","Cache-Control":"private, no-store",
+    const headers = new Headers({"Content-Type":file === "microphone.wav" ? "audio/wav" : "video/mp4","Cache-Control":"private, no-store",
       "X-Content-Type-Options":"nosniff","Accept-Ranges":"bytes"});
     if (requested && !range) {
       headers.set("Content-Range", "bytes */" + stat.size);
@@ -34,11 +34,11 @@ export async function GET(req:Request, ctx:{params:Promise<{id:string;attempt:st
     const stream = fs.createReadStream(target,range || undefined);
     return new Response(Readable.toWeb(stream) as ReadableStream,{status:range ? 206 : 200,headers});
   }
-  const audio=file==="microphone.wav", html=file==="turns.html";
+  const html=file==="turns.html";
   return new Response(Readable.toWeb(fs.createReadStream(target)) as ReadableStream,{headers:{
-    "Content-Type":audio?"audio/wav":html?"text/html; charset=utf-8":"text/csv; charset=utf-8",
+    "Content-Type":html?"text/html; charset=utf-8":"text/csv; charset=utf-8",
     "Content-Length":String(stat.size),"Cache-Control":"private, no-store","X-Content-Type-Options":"nosniff",
-    "Content-Disposition":(audio||html?"inline":"attachment")+"; filename*=UTF-8''"+encodeURIComponent(file),
+    "Content-Disposition":(html?"inline":"attachment")+"; filename*=UTF-8''"+encodeURIComponent(file),
     "Content-Security-Policy":"sandbox allow-downloads; default-src 'none'; style-src 'unsafe-inline'",
   }});
 }

@@ -456,7 +456,8 @@ def evidence(events, expected, wake=None, require_identity=False, playback_owner
     texts = [e for e in events if e["event"] == "TTS_TEXT" and same_reply(final, e)
              and (e.get("request_turn") or len(siblings) == 1)]
     result["tts_text_events"] = len(texts)
-    completed = [e for e in texts if e.get("complete") is True]
+    completed = [e for e in texts if e.get("complete") is True
+                 and not any(e.get(k) for k in ("interrupted","gap","suppressed"))]
     if completed:
         last = completed[-1]
         result["reply_text"] = joined_parts([e for e in completed if
@@ -942,6 +943,7 @@ def capture_case(args, case, index, directory, seen_wakes, require_identity, bef
         result["stage_timings_ms"] = timings
     result["language"] = row.metadata.get("language") or "zh"
     result["speech_onset_ms"] = row.metadata.get("speechOnsetMs")
+    result["speech_annotation_method"] = row.metadata.get("speechAnnotationMethod")
     result["expected_answer"] = row.metadata.get("expected_answer") or None
     result["transcript_reliable"] = str(row.metadata.get("transcript_reliable", True)).lower() not in ("false", "no", "0")
     def action(name):
@@ -2521,7 +2523,13 @@ def run(args):
             monitor_context = monitor_type(connected_adb(args), state_dir)
         with monitor_context as monitor:
             previous_start = None
-            allowed = ("已就绪", "未观察到新会话")
+            from echo_eval.runner.voice_state import can_request_new_admission
+            allowed = ("已就绪", "未观察到新会话", "仅可请求新会话")
+
+            def check_admission(events, previous, proof):
+                if getattr(args, "wake_mode", "auto") == "adb" and can_request_new_admission(events,previous,proof):
+                    return dict(proof,status="仅可请求新会话",recovery="fresh_adb_admission")
+                return proof
 
             def before_wake():
                 nonlocal previous_start
@@ -2543,6 +2551,7 @@ def run(args):
                         proof = restart_proof(monitor.items[handover["recovery_index"]:end], handover["device_pid"])
                     else:
                         proof = readiness(events, previous.get("wake_event"))
+                    proof = check_admission(events,previous,proof)
                     handover.update(proof)
                     close = previous.get("session_close")
                     require_admission = bool(handover.get("recovery") or (close and not close["ok"]))
@@ -2576,11 +2585,14 @@ def run(args):
                         print("原语音助手进程已退出，下一用例重新检查服务并唤醒", flush=True)
                     if (getattr(args, "recover_ready_timeout", False) and previous.get("wake_event")
                             and proof["status"] == "未见完整就绪信号"):
-                        proof = recover_handover(monitor, previous_start, previous)
+                        proof = check_admission(monitor.items[previous_start:],previous,proof)
+                        if proof["status"] == "未见完整就绪信号":
+                            proof = recover_handover(monitor, previous_start, previous)
                     previous["wake_handover"] = dict(proof, waited_seconds=round(time.monotonic() - wait_start, 2))
                     print("下一条唤醒前状态：" + proof["status"], flush=True)
                     if proof["status"] in allowed and proof.get("recovery"):
-                        basis = {"inactive_listening": "原会话 INACTIVE → LISTENING",
+                        basis = {"fresh_adb_admission": "旧轮已结束且不可复用，须验证全新 ADB 会话",
+                                 "inactive_listening": "原会话 INACTIVE → LISTENING",
                                  "listening_reusable": "ROUND_FINISHED → LISTENING → 同代 INACTIVE 且可复用"}
                         print("收尾恢复依据：" + basis.get(proof["recovery"], "服务 STARTING → LISTEN_READY → LISTENING"), flush=True)
                     if proof["status"] not in allowed:

@@ -214,3 +214,45 @@ class CaseTimingStream(WakeMonitor):
     @staticmethod
     def parse_event(line):
         return state_event(line) or timing_event(line)
+
+
+def can_request_new_admission(events, previous, proof):
+    """v84 STOP_NOT_CONFIRMED: allow only the ADB handshake, never reuse a stale admission."""
+    from echo_eval.judge.dialogue_links import device_hash
+    wake = previous.get("wake_event") or {}
+    close = previous.get("session_close") or {}
+    receipt = close.get("receipt") or {}
+    if (previous.get("wake_mode") != "adb" or proof.get("status") != "未见完整就绪信号"
+            or not proof.get("finished_at") or not proof.get("attempt")
+            or close.get("ok") is not False or receipt.get("error") != "STOP_NOT_CONFIRMED"
+            or wake.get("event") != "WAKE_ACCEPTED" or not wake.get("request_id")
+            or wake.get("generation") is None or not proof.get("device_pid")
+            or proof["device_pid"] != wake.get("device_pid")):
+        return False
+    finished = listening = inactive = False
+    for event in events:
+        name = event["event"]
+        if name == "round_finished":
+            if finished:
+                return False
+            finished = (event.get("attempt") == proof["attempt"] and event.get("device_pid") == proof["device_pid"]
+                        and event.get("log_time") == proof["finished_at"])
+        if not finished:
+            continue
+        if event.get("device_pid",proof["device_pid"]) != proof["device_pid"]:
+            return False
+        if name in ("WAKE_REQUESTED","WAKE_ACCEPTED","WAKE_DETECTED","wake_attempt","TTS_FIRST_OUTPUT"):
+            return False
+        if name == "service_state":
+            if event.get("state") not in ("STARTING","LISTENING"):
+                return False
+            listening = event["state"] == "LISTENING"
+            inactive = False
+        if name == "interaction":
+            f = event.get("fields") or {}
+            if (f.get("stage") != "interaction" or f.get("lifecycle") != "INACTIVE"
+                    or f.get("generation") != str(wake["generation"]) or f.get("admitted") != "false"
+                    or f.get("requestHash") != device_hash(wake["request_id"]) or f.get("playback") != "IDLE"):
+                return False
+            inactive = listening and f.get("mic") == "READY" and f.get("reusable") == "false"
+    return finished and listening and inactive

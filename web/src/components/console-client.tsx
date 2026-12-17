@@ -1345,7 +1345,7 @@ export function ConsoleClient({ section, cloud = false }: { section: ConsoleSect
       "flex flex-1 flex-col gap-6": section === "datasets",
       "space-y-6": section !== "run" && section !== "datasets",
     })}>
-      <div className={section === "run" ? "space-y-3 xl:col-span-2" : undefined}>
+      <div data-dialogue-view={(section==="run" && voiceSelected) || undefined} className={section === "run" ? "space-y-3 xl:col-span-2" : undefined}>
         <PageHeading
           title={pageTitle}
           description={pageDesc}
@@ -2354,7 +2354,7 @@ export function ConsoleClient({ section, cloud = false }: { section: ConsoleSect
             </div>
             <CardDescription>
               {active
-                ? `${active.datasetName} · ${active.backend}${active.demo ? " · 演示数据" : ""}`
+                ? `${active.datasetName} · ${active.taskType === "dialogue-voice" ? "主对话" : active.backend}${active.demo ? " · 演示数据" : ""}`
                 : "启动后在此查看进度与用例入口"}
             </CardDescription>
             {activeAgentId ? (
@@ -2412,7 +2412,7 @@ export function ConsoleClient({ section, cloud = false }: { section: ConsoleSect
                     <div className="space-y-1.5">
                       <div className="flex flex-wrap items-baseline justify-between gap-2 text-sm">
                         <span className="font-medium">
-                          评判 {active.progress.judge_done ?? 0}/{active.progress.total}
+                          {active.taskType==="dialogue-voice" ? "记录" : "评判"} {active.progress.judge_done ?? 0}/{active.progress.total}
                         </span>
                         <span className="text-xs text-muted-foreground">
                           {active.progress.judge_phase_label ||
@@ -2442,7 +2442,7 @@ export function ConsoleClient({ section, cloud = false }: { section: ConsoleSect
                 ) : ["running", "queued"].includes(active.status) ? (
                   <p className="text-sm text-muted-foreground">正在启动用例，稍后显示进度…</p>
                 ) : null}
-                <div className="grid grid-cols-3 gap-2 text-center text-sm">
+                {active.taskType !== "dialogue-voice" && <div className="grid grid-cols-3 gap-2 text-center text-sm">
                   <div className="rounded-lg border border-emerald-100 bg-emerald-50/70 px-2 py-3 text-emerald-900">
                     <div className="text-xs text-muted-foreground">GUI 通过</div>
                     <div className="text-lg font-semibold">{active.passed ?? "—"}</div>
@@ -2455,7 +2455,7 @@ export function ConsoleClient({ section, cloud = false }: { section: ConsoleSect
                     <div className="text-xs text-muted-foreground">错误</div>
                     <div className="text-lg font-semibold">{active.errors ?? "—"}</div>
                   </div>
-                </div>
+                </div>}
                 {(() => {
                   if (active.taskType === "dialogue-voice") {
                     return <>
@@ -2559,11 +2559,11 @@ export function ConsoleClient({ section, cloud = false }: { section: ConsoleSect
                           <span className="mt-0.5 block text-xs text-muted-foreground">
                             设备：{row.device_label || "—"}
                             <span className="mx-1.5 opacity-40">|</span>
-                            GUI：{row.judge_label || "—"}
+                            {active.taskType === "dialogue-voice" ? "评测" : "GUI"}：{row.judge_label || "—"}
                           </span>
-                          <span className="mt-0.5 block">
+                          {active.taskType !== "dialogue-voice" && <span className="mt-0.5 block">
                             <MetricsChips metrics={row.metrics} />
-                          </span>
+                          </span>}
                         </span>
                         {progressBadge(row.status)}
                       </>

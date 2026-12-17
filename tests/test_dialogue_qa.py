@@ -1,0 +1,127 @@
+"""Regression cases for the S50 main-dialogue v2 report and v84 close sequence."""
+import json
+
+import pytest
+
+from echo_eval.judge import dialogue_qa as qa
+from echo_eval.judge.dialogue_evidence import (
+    asr_score, caption_index, drained_caption, late_captions, units,
+)
+from echo_eval.judge.dialogue_links import device_hash
+from echo_eval.judge.dialogue_table import character_counts
+from echo_eval.judge.dialogue_timing import question_bounds, reference_tail
+from echo_eval.runner.voice_state import can_request_new_admission
+
+
+def evidence():
+    scope = dict(session_id="session", request_id="request", generation=1, run="run", version=2)
+    output = dict(scope, event="TTS_FIRST_OUTPUT", record_seq=2, utterance=2, request_turn="user",
+                  time="1970-01-01 00:00:03.000 +0000", output_epoch=8)
+    link = dict(record_seq=2, output_ms=3000, session_id="session", output_epoch=8,
+                source_turn=1, asr_turn="user", response_hash=device_hash("answer"))
+    meta = dict(turn=1, asr_turn="user", local_output_epoch=8, match_status="matched",
+                question_playback_completed=True, playback_end_confirmed=True, tts_first_output=True,
+                recording_end_reason="local_playback_drained", outcome="reply_output_logged",
+                mic_start_device_bounds_ms=[90, 110], attribution=dict(outputs=[link]))
+    final = dict(scope, event="ASR_FINAL", record_seq=1, turn="user", text="你好", complete=True,
+                 time="1970-01-01 00:00:01.000 +0000")
+    caption = dict(scope, event="TTS_TEXT", record_seq=3, utterance=2, turn="answer",
+                   revision=2, text_id="a", complete=False, text="回答。")
+    return meta, final, output, caption
+
+
+def test_numeric_normalization_and_qa_boundary():
+    meta, *_ = evidence()
+    assert units("第十二，Ａ。", "zh") == units("第12a", "zh")
+    meta.update(expected_text="今天天气好", asr_text="今天天气差")
+    score = asr_score(meta, [])
+    timing = dict(first_audio_ms=100)
+    assert qa.decide(meta, score, timing)[0] == "失败"  # exactly 80%
+    meta.update(expected_text="今天天气好吗", asr_text="今天天气差吗")
+    score = asr_score(meta, [])
+    assert qa.decide(meta, score, timing) == ("成功", "")
+    assert qa.decide(meta, score, {})[0] == "待确认"
+    assert qa.decide(dict(meta, playback_end_confirmed=False), score, timing)[0] == "待确认"
+    assert qa.decide(dict(meta, question_playback_completed=False, outcome="wake_unconfirmed"), score, {})[0] == "失败"
+
+
+def test_weighted_accuracy_includes_failures_and_missing_rounds_only_affect_qa():
+    meta, *_ = evidence()
+    rows = []
+    for ref, hyp in [("今天天气好吗", "今天天气差吗"), ("天气", "雨天")]:
+        record = dict(played=True, timing=dict(first_audio_ms=234),
+                      asr=asr_score(dict(meta, expected_text=ref, asr_text=hyp), []))
+        qa.annotate(record, meta, [])
+        rows.append(record)
+    summary = dict(planned_rounds=3, state="completed")
+    valid = qa.aggregate(summary, rows, character_counts, lambda v, p: v[0] if v else None)
+    assert valid == rows[:1]
+    stats = summary["qa"]
+    assert (stats["planned"], stats["success"], stats["not_run"]) == (3, 1, 1)
+    assert stats["asr_accuracy"] == 1 - 3/8
+    assert stats["asr_success_accuracy"] == 1 - 1/6
+    assert summary["latency_segments"]["tail_to_audio_ms"]["count"] == 1
+
+
+def test_signed_segments_exclude_other_sessions_and_uncertain_clock():
+    meta, final, output, _ = evidence()
+    timing = dict(first_audio_ms=1800, question_tail_ms=1500)
+    events = [final, dict(final, session_id="other", time=output["time"]), output]
+    qa.segments(meta, events, timing)
+    assert timing["tail_to_final_ms"] == -600
+    assert timing["tail_to_output_ms"] == 1400
+    assert timing["final_to_output_ms"] == 2000
+    assert timing["output_to_audio_ms"] == 400
+    t = dict(question_tail_ms=1500)
+    qa.segments(dict(meta, mic_start_device_bounds_ms=[0, 1001]), events, t)
+    assert "tail_to_output_ms" not in t
+
+
+def test_late_v2_captions_require_owned_drained_complete_revision(tmp_path):
+    meta, _, output, caption = evidence()
+    lines = [caption, dict(caption, record_seq=4, run="other"), caption]
+    (tmp_path/"s50-timing.log").write_text("".join("AISF_VOICE_TIMING: "+json.dumps(e)+"\n" for e in lines))
+    late = late_captions(tmp_path, [output])
+    assert late == [caption]
+    assert drained_caption(meta, [output, *late]) == "回答。"
+    assert not caption_index([late])
+    for bad in [dict(parts=2), dict(interrupted=True), dict(gap=True), dict(request_turn="other"),
+                dict(turn="other"), dict(utterance=3), dict(text="回"), dict(version=1)]:
+        assert not drained_caption(meta, [output, dict(caption, **bad)])
+    assert not drained_caption(dict(meta, playback_end_confirmed=False), [output, caption])
+    assert not caption_index([[dict(caption, complete=True, interrupted=True)]])
+
+
+def test_qwen_projection_not_retrimmed():
+    meta = dict(speech_onset_ms="30", speech_offset_ms="903", speech_annotation_method="qwen_forced_aligner")
+    marks = question_bounds(meta, [100]*100, 1000, 0, 99, 510)
+    assert marks == (540, 1413, "Qwen 强制对齐")
+    with pytest.raises(ValueError):
+        reference_tail([10]*125, [], 0, 99, 510, marks[1], dict(mark_source=marks[2]))
+    assert question_bounds(dict(meta, speech_offset_ms=2000), [100]*100, 1000, 0, 99, 510)[2] == "录音对齐估算"
+
+
+def test_v84_stop_receipt_only_allows_new_admission_in_adb_mode():
+    old = dict(wake_mode="adb", session_close=dict(ok=False, receipt=dict(error="STOP_NOT_CONFIRMED")),
+               wake_event=dict(event="WAKE_ACCEPTED", request_id="old", generation=2, device_pid=100))
+    proof = dict(status="未见完整就绪信号", attempt=26, device_pid=100, finished_at="now")
+    fields = dict(stage="interaction", lifecycle="INACTIVE", admitted="false", generation="2",
+                  requestHash=device_hash("old"), playback="IDLE", mic="READY", reusable="false")
+    events = [dict(event="round_finished", attempt=26, device_pid=100, log_time="now"),
+              dict(event="service_state", state="LISTENING"), dict(event="interaction", fields=fields)]
+    assert can_request_new_admission(events, old, proof)
+    assert not can_request_new_admission(events, dict(old, wake_mode="voice"), proof)
+    assert not can_request_new_admission(events[1:], old, proof)
+    assert not can_request_new_admission(events+[dict(event="WAKE_ACCEPTED")], old, proof)
+    for change in [dict(playback="PLAYING"), dict(requestHash="unknown"), dict(mic="OFF")]:
+        assert not can_request_new_admission(events[:-1]+[dict(event="interaction", fields=dict(fields, **change))], old, proof)
+
+
+def test_empty_final_is_zero_but_missing_log_is_unscored():
+    meta, *_ = evidence()
+    meta.update(expected_text="问题", attribution={"status": "empty_in_window"})
+    assert asr_score(meta, [])["status"] == "skipped"
+    meta["missing_asr_kind"] = "empty_final"
+    asr = asr_score(meta, [])
+    assert asr["accuracy"] == 0
+    assert qa.decide(meta, asr, {}) == ("失败", "空识别")

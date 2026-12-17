@@ -1,5 +1,5 @@
 export type VoiceScoringSignal = { played: number | null; interrupted: boolean };
-export type VoiceScoringStatus = VoiceScoringSignal & { processed: number | null };
+export type VoiceScoringStatus = VoiceScoringSignal & { processed: number | null; planned?: number };
 
 function count(value: unknown): number | null {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : null;
@@ -16,11 +16,14 @@ export function scoringSignal(value: unknown, previous?: VoiceScoringSignal): Vo
 
 export function scoringStatus(signal: VoiceScoringSignal | undefined, summary: {
   state?: string;
+  planned_rounds?: number;
+  qa?: {played?:number};
   processed_played_rounds?: number;
   coverage?: { asr?: { total?: number } };
   text_status?: { pending?: number };
 } | undefined, finalPlayed?: unknown): VoiceScoringStatus | undefined {
-  const played = count(signal?.played) ?? count(finalPlayed);
+  const played = count(signal?.played) ?? count(finalPlayed) ?? count(summary?.qa?.played);
+  const planned = count(summary?.planned_rounds);
   const total = count(summary?.coverage?.asr?.total);
   const pending = count(summary?.text_status?.pending) ?? 0;
   // Older reports include the live preview row and can also contain unplayed turns.
@@ -29,5 +32,5 @@ export function scoringStatus(signal: VoiceScoringSignal | undefined, summary: {
   const interrupted = summary?.state === "interrupted" ||
     (summary?.state !== "completed" && signal?.interrupted === true);
   if (!interrupted && played === null && processed === null) return;
-  return { played, processed, interrupted };
+  return { played, processed, interrupted, ...(planned ? {planned} : {}) };
 }

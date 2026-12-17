@@ -73,7 +73,7 @@ export function AppShell({ children, cloud }: { children: React.ReactNode; cloud
   const closeMenu = () => setMobileOpen(false);
 
   return (
-    <div className={cn("flex min-h-dvh bg-background text-foreground", agentWorkspace && "h-dvh overflow-hidden")}>
+    <div className={cn("group/workspace flex min-h-dvh bg-background text-foreground", agentWorkspace && "h-dvh overflow-hidden")}>
       {mobileOpen ? (
         <button type="button" className="fixed inset-0 z-40 bg-slate-950/45 lg:hidden" aria-label="关闭菜单" onClick={closeMenu} />
       ) : null}
@@ -92,7 +92,10 @@ export function AppShell({ children, cloud }: { children: React.ReactNode; cloud
               <AudioLines className="size-5" />
             </span>
             <span className="min-w-0">
-              <span className="block truncate text-sm font-bold text-white">秒控测试平台</span>
+              <span className="block truncate text-sm font-bold text-white">
+                <span className="group-has-[[data-dialogue-view]]/workspace:hidden">秒控测试平台</span>
+                <span className="hidden group-has-[[data-dialogue-view]]/workspace:inline">主对话测试平台</span>
+              </span>
               <span className="block text-[11px] text-sidebar-foreground">S50 语音评测</span>
             </span>
           </Link>

@@ -5,6 +5,7 @@ import { jobsRoot } from "./paths";
 import { scoringStatus, type VoiceScoringSignal } from "./voice-scoring";
 import type { DashboardMetric, DashboardMetrics } from "./evaluation-dashboard-types";
 import { latencyStatistics } from "./latency-statistics";
+import { parseDialogueMetrics, readDialogueMetrics } from "./dialogue-metrics";
 import { voiceReportRows } from "./voice-report-csv";
 
 export const voiceReports: Record<string,string> = {
@@ -103,13 +104,19 @@ export function readDisplayMetrics(dir: string): [string, string, string?][] {
   try {
     const file = path.join(dir, "batch", "quality", "summary.json");
     const report = JSON.parse(fs.readFileSync(file, "utf8"));
-    return Object.entries(report.display_metrics ?? {}).filter((row): row is [string, string] => typeof row[1] === "string")
+    const current: [string, string, string?][] = Object.entries(report.display_metrics ?? {}).filter((row): row is [string, string] => typeof row[1] === "string")
       .map(([label, value]) => {
         const timing = timings.find(item => item.label === label);
         if (!timing) return [label, value];
         const {p50, p90} = percentiles(dir, report, timing.name);
         return [label, "平均 " + value, `P50 ${p50?.toFixed(1) ?? "—"} · P90 ${p90?.toFixed(1) ?? "—"}`];
       });
+    const m = parseDialogueMetrics(report);
+    if (m) {
+      current.unshift(["本批问答成功率", (m.success/m.planned*100).toFixed(2)+"%（"+m.success+"/"+m.planned+" 轮）"],
+        ["ASR 字符准确率 · 成功轮", (m.successAsr.mean == null ? "—" : (m.successAsr.mean*100).toFixed(2)+"%")+"（"+m.successAsr.count+" 轮）"]);
+    }
+    return current;
   } catch {
     return [];
   }
@@ -127,6 +134,20 @@ export function readDialogueDashboardMetrics(dir: string): DashboardMetrics {
       metrics[key] = { value, samples: `${count} ${unit}${inferred}` };
     }
 
+    const m = readDialogueMetrics(dir);
+    if (m) {
+      metrics.qaSuccess = {value:m.success/m.planned*100,samples:m.success+"/"+m.planned+" 轮"};
+      if (m.asr.mean!=null) add("asrAccuracy",100*m.asr.mean,m.asr.count,"轮");
+      if (m.successAsr.mean!=null) add("successAsr",100*m.successAsr.mean,m.successAsr.count,"轮");
+      for (const [key,s] of [["asrFirst",m.asrFirst],["firstAudio",m.audio],["firstOutput",m.segments.tail_to_output_ms]] as const) {
+        if (s.mean!=null) metrics[key]={value:s.mean,samples:s.count+" 轮",p50:s.p50,p90:s.p90};
+      }
+      add("ttsMos",m.mos.mean,m.mos.count,"轮");
+      add("replyQuality",m.text.mean,m.text.count,"轮");
+      add("dialogueMos",m.session.mean,m.session.count,"场");
+      return metrics;
+    }
+    if (report?.qa) return metrics; // An incomplete rerun cannot stand in for a full task.
     // The per-language numeric summaries mix character and word error rates.
     // The display metric applies the existing character-based report definition to all languages.
     const display = report?.display_metrics?.["ASR 字符准确率"];

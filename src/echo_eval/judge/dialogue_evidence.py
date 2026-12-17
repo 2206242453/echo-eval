@@ -10,6 +10,7 @@ import unicodedata
 import wave
 
 from echo_eval.judge.dialogue_wer import edit_distance
+from echo_eval.judge.asr_numbers import normalize_numbers
 from echo_eval.judge.voice_first_sound import align_question, quantile, read_levels, speech_bounds
 from echo_eval.runner.dialogue_voice import joined_parts, record_window_asr, same_reply
 from echo_eval.runner.voice_capture import timing_event
@@ -26,6 +27,8 @@ def turn_directories(case):
 
 
 def units(text, language):
+    if language == "zh":
+        text = normalize_numbers(text)
     text = unicodedata.normalize("NFKC", text).casefold()
     if language not in ("en", "ar"):
         return "".join(c for c in text if c.isalnum())
@@ -45,7 +48,9 @@ def asr_score(meta, events):
         if ownership["status"] != "corrected":
             return dict(info,status="skipped",reason="ASR 文本归属待复核："+ownership["basis"])
     review = meta.get("attribution") or {}
-    if review.get("status")=="empty_in_window" or (review.get("status")=="uncertain" and not ownership.get("inferred")):
+    confirmed_empty = meta.get("missing_asr_kind") == "empty_final" and not meta.get("asr_text")
+    if ((review.get("status") == "empty_in_window" and not confirmed_empty)
+            or (review.get("status") == "uncertain" and not ownership.get("inferred"))):
         return dict(info,status="skipped",reason=meta.get("wer_note") or meta.get("note") or "ASR 归属待确认")
     if not meta.get("question_playback_completed") or not units(ref, language) or not meta.get("transcript_reliable", True):
         return dict(info, status="skipped", reason="未完整播放或无可靠参考转写")
@@ -73,7 +78,7 @@ def caption_key(e):
 def caption_index(timelines, directories=()):
     index = defaultdict(lambda: defaultdict(list))
     def add(e):
-        if e and e.get("event") == "TTS_TEXT" and e.get("complete") is True and not e.get("suppressed"):
+        if e and e.get("event") == "TTS_TEXT" and e.get("complete") is True and not any(e.get(k) for k in ("suppressed","interrupted","gap")):
             index[caption_key(e)][(str(e.get("revision") or 0), e.get("text_id"))].append(e)
     for events in timelines:
         for event in events:
@@ -241,3 +246,84 @@ def scored_clip(directory, meta, timing):
         dst.setparams((1,2,rate,0,"NONE",""))
         dst.writeframes(raw)
     return buf.getvalue(),dict(start_ms=start,end_ms=end,source="microphone.wav",end_basis=basis)
+
+
+def late_captions(directory, events):
+    """Read v2 captions emitted after the per-turn marker without extending the ASR window."""
+    from echo_eval.judge.dialogue_links import scope
+    outputs = {(scope(e), e.get("utterance")) for e in events if e.get("event") == "TTS_FIRST_OUTPUT"
+               and e.get("utterance") is not None and None not in scope(e)}
+    if not outputs:
+        return []
+    seen = {(e.get("run"), e.get("record_seq")) for e in events}
+    extra = []
+    for name in ("s50-timing.log", "aisf-timing.log"):
+        path = directory / name
+        if not path.is_file():
+            continue
+        with path.open(encoding="utf-8-sig", errors="replace") as stream:
+            for line in stream:
+                if "TTS_TEXT" not in line:
+                    continue
+                event = timing_event(line)
+                if not event or event.get("event") != "TTS_TEXT" or (scope(event),event.get("utterance")) not in outputs:
+                    continue
+                key = event.get("run"), event.get("record_seq")
+                if key not in seen and type(key[1]) is int:
+                    seen.add(key)
+                    extra.append(event)
+    return extra
+
+
+def drained_caption(meta, events):
+    """A settled, punctuated v2 revision is inferred evidence, never a protocol final."""
+    from echo_eval.judge.dialogue_links import device_hash, scope
+    owner = meta.get("attribution") or {}
+    links = owner.get("outputs") or []
+    if (meta.get("match_status") != "matched" or not meta.get("question_playback_completed")
+            or not meta.get("playback_end_confirmed") or meta.get("recording_end_reason") != "local_playback_drained"
+            or len(links) != 1 or owner.get("reply_reassigned") or owner.get("reply_source_turns")
+            or owner.get("status") == "uncertain" or (meta.get("asr_ownership") or {}).get("inferred")):
+        return ""
+    link = links[0]
+    outputs = [e for e in events if e.get("event") == "TTS_FIRST_OUTPUT"
+               and e.get("record_seq") == link.get("record_seq") and e.get("request_turn") == meta.get("asr_turn")
+               and e.get("session_id") == link.get("session_id") and e.get("output_epoch") == meta.get("local_output_epoch")]
+    if len(outputs) != 1 or link.get("source_turn") != meta.get("turn"):
+        return ""
+    output = outputs[0]
+    if (output.get("version") != 2 or None in scope(output) or output.get("utterance") is None
+            or output.get("output_epoch") is None or not output.get("request_turn")
+            or type(output.get("record_seq")) is not int):
+        return ""
+    rows = [e for e in events if e.get("event") == "TTS_TEXT" and scope(e) == scope(output)
+            and e.get("utterance") == output["utterance"]]
+    if (not rows or len({e.get("turn") for e in rows}) != 1 or not rows[0].get("turn")
+            or any(e.get("version") != 2 or e.get("request_turn") not in (None, "", output["request_turn"]) for e in rows)
+            or any(e.get("complete") is not False or e.get("suppressed") or e.get("interrupted") or e.get("gap")
+                   or type(e.get("record_seq")) is not int for e in rows)):
+        return ""
+    if link.get("response_hash") and device_hash(rows[0]["turn"]) != link["response_hash"]:
+        return ""
+    last = max(rows, key=lambda e:e["record_seq"])
+    if not last.get("text_id") or last.get("revision") is None or last["record_seq"] < output["record_seq"]:
+        return ""
+    parts = [e for e in rows if (e.get("revision"),e.get("text_id")) == (last["revision"],last["text_id"])]
+    text = (joined_parts(parts) or "").strip()
+    return text if text.endswith(("。","！","？",".","!","?")) else ""
+
+
+def interrupted_caption(meta, captions):
+    """Expose terminal interrupts for review without treating them as a delivered answer."""
+    from echo_eval.judge.dialogue_links import device_hash
+    outputs = (meta.get("attribution") or {}).get("outputs") or []
+    if len(outputs) != 1 or not outputs[0].get("response_hash"):
+        return ""
+    wake = meta.get("wake_event") or {}
+    output = outputs[0]
+    key = (wake.get("run"),wake.get("request_id"),wake.get("generation"),output.get("session_id"))
+    if None in key:
+        return ""
+    parts = [e for e in captions if e.get("complete") and e.get("interrupted") and not e.get("suppressed")
+             and e.get("turn") and caption_key(e)[:4] == key and device_hash(e["turn"]) == output["response_hash"]]
+    return (joined_parts(parts) or "") if parts else ""

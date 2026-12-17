@@ -6,6 +6,7 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 
 from echo_eval.file_access import retry_windows_file_access
+from echo_eval.judge import dialogue_qa
 from echo_eval.judge.dialogue_evidence import units
 from echo_eval.judge.dialogue_wer import edit_distance
 
@@ -118,17 +119,20 @@ def write_asr_review(out, records):
 
 def write_table(out, records, summary):
     write_asr_review(out, records)
+    qa = summary.get("qa")
     counts = [character_counts(record) for record in records]
     rows = [cells(record, pair) for record, pair in zip(records, counts)]
     with open_report(out / "turns.csv", encoding="utf-8-sig", newline="") as tmp:
         writer = csv.writer(tmp)
         writer.writerow([*HEADERS, "参考问句", "已归属回复原文", "ASR 中间文本（未评分）", "ASR 归属", "回复归属", "首音定位", "播报切分",
+                         *(dialogue_qa.COLUMNS if qa else ()),
                          *(f"端侧日志 {label}（ms）" for label in SDK_INTERVALS.values())])
-        for row, record in zip(rows, records):
+        for row, record, pair in zip(rows, records, counts):
             asr = record["asr"]
             basis = ("推定·"+asr["ownership"]["basis"] if asr.get("ownership") else "本轮正文终稿") if asr["status"]=="scored" else ""
             writer.writerow([*row, record.get("question"), record.get("reply"), asr.get("interim_text"), basis,
                              record.get("reply_basis"),record["timing"].get("audio_source"),record["mos"].get("end_basis"),
+                             *(dialogue_qa.csv_cells(record,pair) if qa else ()),
                              *(record["timing"].get(key) for key in SDK_INTERVALS)])
 
     def html_row(values, tag="td", row_id=None):
@@ -146,7 +150,7 @@ def write_table(out, records, summary):
     values = [f"{accuracy}（{sum(size > 0 for _, size in counts)} 轮）", average("first_audio_ms",1),
               average("text"), average("e2e_mos"), average("mos"), average("asr_first_ms",1)]
     footer = html_row(["批次汇总", f'{len(rows)}/{summary["planned_rounds"]}', *values, "",
-                       f'ASR 首字时延含 {summary["asr_final_proxy_count"]} 轮取最早可见终稿'])
+                       f'终稿代理 {summary["asr_final_proxy_count"]} 轮，未计入成功轮首字均值' if qa else f'ASR 首字时延含 {summary["asr_final_proxy_count"]} 轮取最早可见终稿'])
     for suffix in ("p50", "p90"):
         first_audio = summary.get("first_audio_ms_" + suffix)
         asr_first = summary.get("asr_first_ms_" + suffix)
@@ -160,6 +164,13 @@ def write_table(out, records, summary):
             diagnostics.append(f"{label}平均 {sum(samples)/len(samples):.1f} ms（{len(samples)} 轮）")
     sdk = ("<p>端侧日志校验通过的样本中，" + "，".join(diagnostics)
            + "。首次终稿可能早于后续修订，播放输出时间也可能早于实际可听首音。</p>") if diagnostics else ""
+    if qa:
+        for row, record in zip(rows, records):
+            row[9] = "；".join(filter(None,(record["qa"]["status"],record["qa"]["reason"],row[9])))
+        ratio = f'{qa["success"]/qa["planned"]:.2%}' if qa["planned"] else "—"
+        acc = f'{qa["asr_success_accuracy"]:.2%}' if qa["asr_success_count"] else "—"
+        sdk = (f'<p>问答成功率 {ratio}（{qa["success"]}/{qa["planned"]} 轮） · 成功轮 ASR {acc}。'
+               '主时延、文本与播报 MOS 按成功轮汇总。全量 ASR、整场 MOS 和诊断信息保留失败样本。</p>') + sdk
     page = """<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>S50 主对话逐轮评测</title><style>body{font:15px/1.55 system-ui,'Microsoft YaHei',sans-serif;color:#20313b;margin:2rem 3vw}section{overflow:auto}
 table{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums}th,td{padding:.65em;border-bottom:1px solid #d5dfe3;text-align:left}

@@ -39,7 +39,7 @@ export function RunCaseRow({ jobId, row, detailSearch, canRerun, statusLabel, vo
     : row.status === "failed" || row.status === "error" ? "fail"
     : row.status === "running" ? "running" : "secondary";
   const badgeLabel = row.manualVerdict ? `手工${statusLabel}`
-    : voice ? statusLabel : row.status === "passed" ? "GUI PASS" : row.status === "failed" ? "GUI FAIL" : statusLabel;
+    : voice ? (["passed","failed"].includes(row.status) ? `执行${statusLabel}` : statusLabel) : row.status === "passed" ? "GUI PASS" : row.status === "failed" ? "GUI FAIL" : statusLabel;
 
   return (
     <li className="min-w-0 px-4 py-4 transition-colors hover:bg-muted/40 sm:px-5">
@@ -80,7 +80,7 @@ export function RunCaseRow({ jobId, row, detailSearch, canRerun, statusLabel, vo
           <Badge variant={badgeVariant}>{badgeLabel}</Badge>
           {canRerun ? (
             <div className="flex max-w-full flex-wrap items-start gap-2 sm:justify-end">
-              <CaseVerdictControl jobId={jobId} caseId={row.case_id} verdict={row.manualVerdict} />
+              <CaseVerdictControl voice={voice} jobId={jobId} caseId={row.case_id} verdict={row.manualVerdict} />
               <RunRerunControls jobId={jobId} caseId={row.case_id} />
             </div>
           ) : null}

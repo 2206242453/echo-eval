@@ -4,10 +4,11 @@ import { useRouter } from "next/navigation";
 import { useState, useTransition } from "react";
 import type { ManualCaseVerdict } from "@/lib/job-case-status";
 
-export function CaseVerdictControl({ jobId, caseId, verdict }: {
+export function CaseVerdictControl({ jobId, caseId, verdict, voice }: {
   jobId: string;
   caseId: string;
   verdict?: ManualCaseVerdict;
+  voice?: boolean;
 }) {
   const router = useRouter();
   const [saving, setSaving] = useState(false);
@@ -39,7 +40,7 @@ export function CaseVerdictControl({ jobId, caseId, verdict }: {
     <div className="space-y-1">
       <select
         aria-label={`${caseId} 手工标记`}
-        title="手工标记将覆盖本例全部语料，并重新统计成功率和时延"
+        title={voice ? "手工标记仅调整用例执行状态，逐轮问答指标仍按原始证据计算" : "手工标记将覆盖本例全部语料，并重新统计成功率和时延"}
         aria-busy={saving || refreshing}
         className="h-9 max-w-full cursor-pointer rounded-md border border-input bg-card px-2 text-sm font-medium hover:border-primary/30 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-default disabled:opacity-50"
         value={verdict ?? ""}

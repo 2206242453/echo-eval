@@ -32,8 +32,12 @@ export default async function CaseDetailPage({
   const returnHref = `${caseListHref(id, parseCaseListQuery(query))}#case-results`;
   if (job.taskType === "dialogue-voice") {
     if (!job.results.some(r => r.case_id === caseId) && !job.progress?.cases?.some(r => r.case_id === caseId)) notFound();
-    return <div className="space-y-6"><Link href={returnHref}>返回用例列表</Link>
-      <h1 className="text-xl font-semibold">用例 {caseId}</h1>
+    return <div className="animate-rise space-y-6" data-dialogue-view>
+      <PageHeading icon={ClipboardCheck} title={`主对话 · 用例 ${caseId}`} description={job.datasetName}>
+        <Link href={returnHref} className="inline-flex items-center gap-2 text-sm font-medium text-muted-foreground hover:text-primary">
+          <ArrowLeft className="size-4" aria-hidden/>返回用例列表
+        </Link>
+      </PageHeading>
       {["queued", "running"].includes(job.status) && <VoiceCaseRefresh/>}
       <CloudVoiceCaseResults job={job} caseId={caseId} />
     </div>;

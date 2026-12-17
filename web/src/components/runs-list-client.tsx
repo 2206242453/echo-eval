@@ -60,6 +60,7 @@ export function RunsListClient({ initialJobs }: { initialJobs: JobSummary[] }) {
   const operationsBusy = batchBusy || busyJob !== null;
   const hasJobs = jobs.length > 0;
   const visibleJobs = labelFilter === "all" ? jobs : jobs.filter((job) => job.evaluationLabel === labelFilter);
+  const showPaths = visibleJobs.some(job=>!job.isDialogue);
   const emptySuccess = pathSuccess.status === "loading" ? "…" : pathSuccess.status === "error" ? "待重试" : "—";
 
   const refresh = useCallback(async () => {
@@ -243,13 +244,13 @@ export function RunsListClient({ initialJobs }: { initialJobs: JobSummary[] }) {
         </div>
       </div>
       {msg ? <p role="status" className="border-b bg-accent/50 px-4 py-3 text-sm text-muted-foreground [overflow-wrap:anywhere] sm:px-6">{msg}</p> : null}
-      {hasJobs && pathLatency.status === "error" ? (
+      {showPaths && pathLatency.status === "error" ? (
         <div role="status" className="flex flex-wrap items-center gap-2 border-b bg-muted/40 px-4 py-2.5 text-sm text-muted-foreground sm:px-6">
           路径时延加载失败。
           <Button type="button" size="sm" variant="outline" onClick={() => setLatencyRefresh((revision) => revision + 1)}>重试</Button>
         </div>
       ) : null}
-      {hasJobs && (pathSuccess.status === "error" || (pathSuccess.status === "ready" && pathSuccess.incomplete)) ? (
+      {showPaths && (pathSuccess.status === "error" || (pathSuccess.status === "ready" && pathSuccess.incomplete)) ? (
         <div role="status" className="flex flex-wrap items-center gap-2 border-b bg-muted/40 px-4 py-2.5 text-sm text-muted-foreground sm:px-6">
           {pathSuccess.status === "error" ? "语料成功率加载失败。" : "部分任务的语料成功率尚未加载。"}
           <Button type="button" size="sm" variant="outline" onClick={() => setSuccessRefresh((revision) => revision + 1)}>重试</Button>
@@ -266,7 +267,7 @@ export function RunsListClient({ initialJobs }: { initialJobs: JobSummary[] }) {
           {hasJobs ? "暂无符合筛选条件的任务" : "暂无任务记录"}
         </p>
       ) : null}
-      <ul className="divide-y">
+      <ul className="divide-y" data-dialogue-view={labelFilter==="dialogue-voice" || undefined}>
         {visibleJobs.map((j) => {
           const active = j.status === "running" || j.status === "queued";
           const deletable = !j.demo && ["passed", "failed", "error", "cancelled"].includes(j.status);
@@ -324,11 +325,11 @@ export function RunsListClient({ initialJobs }: { initialJobs: JobSummary[] }) {
                 </dl>
               </div>
               <div className="flex min-w-0 flex-wrap items-center gap-3 xl:justify-end">
-                <div className="inline-flex flex-wrap gap-2.5 rounded-lg border bg-muted/50 px-3 py-2 text-xs tabular-nums">
+                {!j.isDialogue && <div className="inline-flex flex-wrap gap-2.5 rounded-lg border bg-muted/50 px-3 py-2 text-xs tabular-nums">
                   <span className="text-emerald-700">通过 <strong>{j.passed ?? 0}</strong></span>
                   <span className="text-rose-700">失败 <strong>{j.failed ?? 0}</strong></span>
                   <span className="text-amber-800">错误 <strong>{j.errors ?? 0}</strong></span>
-                </div>
+                </div>}
                 <div className="flex flex-wrap items-center gap-2">
                 <Button
                   type="button"
@@ -360,7 +361,7 @@ export function RunsListClient({ initialJobs }: { initialJobs: JobSummary[] }) {
                 ) : null}
                 </div>
               </div>
-              <div
+              {j.isDialogue ? <DialogueSummary job={j}/> : <div
                 role="group"
                 aria-label="整体用例成功率、整体语料成功率、路径成功率和时延统计"
                 className="grid grid-cols-2 gap-px overflow-hidden rounded-lg border bg-border/70 text-sm tabular-nums xl:col-span-2 xl:grid-cols-[1fr_1fr_2fr_2fr]"
@@ -401,11 +402,32 @@ export function RunsListClient({ initialJobs }: { initialJobs: JobSummary[] }) {
                     </div>
                   );
                 })}
-              </div>
+              </div>}
             </li>
           );
         })}
       </ul>
     </Card>
   );
+}
+
+function DialogueSummary({job}:{job:JobSummary}) {
+  const data=job.dialogue;
+  const percent=(n:number)=>(100*n).toFixed(2)+"%";
+  if (!data) return <p className="text-xs text-muted-foreground xl:col-span-2">
+    {job.status==="running"||job.status==="queued"?"等待主对话评分":"暂无按轮汇总的问答指标，进入任务查看原始报告。"}
+  </p>;
+  return <dl aria-label="主对话指标" className="grid grid-cols-2 gap-px overflow-hidden rounded-lg border bg-border/70 text-sm tabular-nums sm:grid-cols-4 xl:col-span-2">
+    {[
+      ["问答成功率",percent(data.success / data.planned),data.success+"/"+data.planned+" 轮"],
+      ["ASR 准确率 · 全量",data.asr==null?"—":percent(data.asr)],
+      ["录音首音 · 成功轮",data.firstAudio==null?"—":data.firstAudio.toFixed(1)+" ms"],
+      ["完整播放",data.played+" / "+data.planned+" 轮"],
+    ].map(([name,value,hint],i)=><div key={name} className={"min-w-0 px-3 py-2.5 "+(i?"bg-card":"bg-accent/60")}>
+      <dt className="text-xs font-medium text-muted-foreground">{name}</dt>
+      <dd className={"mt-1 flex flex-wrap items-baseline gap-x-2 font-semibold "+(i?"":"text-primary")}>{value}
+        {hint && <span className="text-[11px] font-normal text-muted-foreground">{hint}</span>}
+      </dd>
+    </div>)}
+  </dl>;
 }

@@ -3,6 +3,7 @@ import fs from "fs";
 import path from "path";
 import { randomUUID } from "node:crypto";
 import { notifyAgentGateway } from "./agent-bridge";
+import { readDialogueMetrics } from "./dialogue-metrics";
 import type { VoiceScoringSignal } from "./voice-scoring";
 import type { AgentEvent, AgentTaskSelection, AgentStepVerdict, AgentTaskOptions } from "./agent-task-types";
 import { invalidateJobMetrics, readJobMetric, saveJobMetric, type JobMetric } from "./job-metric-snapshots";
@@ -919,10 +920,17 @@ export function listJobSummaries() {
       }
       evaluationLabel = datasetLabels.get(job.datasetId) ?? (job.taskType === "dialogue-voice" ? "dialogue-voice" : "sec-control");
     }
+    const isDialogue = (job.taskType ?? evaluationLabel) === "dialogue-voice";
+    const dialogue = isDialogue ? readDialogueMetrics(path.join(jobDir(job.id),"attempts",String(job.remote?.attempt || 1))) : undefined;
     return {
       id: job.id,
       datasetName: job.datasetName,
       evaluationLabel,
+      isDialogue,
+      dialogue: dialogue && {
+        planned: dialogue.planned, success: dialogue.success, played: dialogue.played,
+        asr: dialogue.asr.mean, firstAudio: dialogue.audio.mean,
+      },
       totalConcurrency: !job.demo && (job.taskType ?? evaluationLabel) === "sec-control"
         ? 1 + (job.background?.lanes.length ?? 0)
         : null,

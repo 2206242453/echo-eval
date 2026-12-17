@@ -223,6 +223,30 @@ def _linked_tail(mic, active, onset, gate):
     return end*10
 
 
+def question_bounds(meta, ref, duration, first, last, lag):
+    """One reference timeline for capture and scoring. Do not re-trim forced alignment."""
+    onset = material_mark(meta.get("speech_onset_ms"))
+    offset = material_mark(meta.get("speech_offset_ms"))
+    valid = onset is not None and offset is not None and 0 <= onset < offset <= duration
+    if valid:
+        source = "Qwen 强制对齐" if meta.get("speech_annotation_method") == "qwen_forced_aligner" else "素材标注"
+        return round(lag + onset), round(lag + offset), source
+    gate = max(18., quantile(ref, .95) * .025)
+    sustained = next((i*10 for i, v in enumerate(ref) if v >= gate and
+                      sum(x >= gate for x in ref[i:i+10]) >= 8), None)
+    start = onset if onset is not None and 0 <= onset < duration and offset is None else sustained
+    stop = offset if offset is not None and 0 < offset <= duration and onset is None else last*10
+    return (None if start is None else round(lag+start)), round(lag+stop), "录音对齐估算"
+
+
+def reference_tail(mic, ref, first, last, lag, projected, result):
+    if result.get("mark_source") in ("Qwen 强制对齐", "素材标注"):
+        if not 0 < projected < len(mic)*10:
+            raise ValueError("标注尾音在录音范围外")
+        return projected
+    return aligned_tail(ref,mic,first,last,lag,projected,result)
+
+
 def measure_owned_audio(directory, meta):
     """Measure the question on its recording; an attributed S50 event can arrive in a later file."""
     result = {}
@@ -234,13 +258,14 @@ def measure_owned_audio(directory, meta):
         return result
     media = directory/"steps" if (directory/"steps").is_dir() else directory
     try:
-        ref, _ = read_levels(media/"question.wav")
+        ref, duration = read_levels(media/"question.wav")
         mic, _ = read_levels(media/"microphone.wav")
         first, last = speech_bounds(ref)
         lag, confidence = align_question(ref, mic, first, last)
     except (OSError, ValueError, EOFError, wave.Error):
         return result
-    head = lag + first*10
+    head, projected, source = question_bounds(meta, ref, duration, first, last, lag)
+    result["mark_source"] = source
     result.update(version=2, question_onset_ms=head, alignment=confidence, device_clock_interval_ms=bounds[1]-bounds[0])
     def measure(name, stamp, frame):
         lo, hi = round(stamp-bounds[1]-frame), round(stamp-bounds[0]-frame)
@@ -249,7 +274,7 @@ def measure_owned_audio(directory, meta):
             result[name+"_range"] = [lo,hi]
     attribution = meta.get("attribution") or {}
     text = attribution.get("first_asr_observed") or {}
-    if numeric(text.get("device_ms")):
+    if head is not None and numeric(text.get("device_ms")):
         measure("asr_observed_ms", text["device_ms"], head)
         result["asr_event"] = text["event"]
     outputs = sorted((e for e in attribution.get("outputs", []) if numeric(e.get("output_ms"))),
@@ -258,9 +283,10 @@ def measure_owned_audio(directory, meta):
         return result
     e = outputs[0]
     stamp = e["output_ms"]
-    measure("tts_from_question_ms", stamp, head)
+    if head is not None:
+        measure("tts_from_question_ms", stamp, head)
     try:
-        tail = aligned_tail(ref,mic,first,last,lag,lag+last*10,result)
+        tail = reference_tail(mic,ref,first,last,lag,projected,result)
     except ValueError:
         return result
     result["question_tail_ms"] = tail
@@ -330,18 +356,14 @@ def _linked_timing(directory, meta, events):
     except (OSError, ValueError, EOFError, wave.Error):
         return result
     bounds = meta.get("mic_start_device_bounds_ms")
-    calibrated = isinstance(bounds, list) and len(bounds) == 2 and all(numeric(x) for x in bounds) and bounds[0] <= bounds[1]
+    calibrated = isinstance(bounds, list) and len(bounds) == 2 and all(numeric(x) for x in bounds) and 0 <= bounds[1] - bounds[0] <= 1000
     if calibrated:
-        onset = material_mark(meta.get("speech_onset_ms"))
-        if not numeric(onset) or not 0 <= onset < duration:
-            # Choose the first sustained input; isolated clicks precede some materials.
-            gate = max(18., quantile(ref,.95)*.025)
-            onset = next((i*10 for i,v in enumerate(ref) if v >= gate and
-                          sum(x >= gate for x in ref[i:i+10]) >= 8), None)
-        first_asr = first_text(meta, events, bounds[0]+lag+onset) if onset is not None else None
+        head, _, source = question_bounds(meta, ref, duration, first, last, lag)
+        result.update(question_onset_ms=head, mark_source=source)
+        first_asr = first_text(meta, events, bounds[0]+head) if head is not None else None
         if first_asr:
-            low = first_asr[0] - (bounds[1]+lag+onset)
-            high = first_asr[0] - (bounds[0]+lag+onset)
+            low = first_asr[0] - (bounds[1]+head)
+            high = first_asr[0] - (bounds[0]+head)
             if low >= 0:
                 result.update(asr_first_ms=round((low+high)/2), asr_event=first_asr[2],
                               asr_range_ms=[round(low),round(high)])
@@ -371,9 +393,10 @@ def independent_audio(directory, meta, events, result):
     mic, _ = read_levels(media/"microphone.wav")
     first,last = speech_bounds(ref)
     lag, confidence = align_question(ref,mic,first,last)
-    offset = material_mark(meta.get("speech_offset_ms"))
-    projected = lag + (offset if offset and 0 < offset <= duration else last*10)
-    tail = aligned_tail(ref,mic,first,last,lag,projected,result)
+    head, projected, source = question_bounds(meta,ref,duration,first,last,lag)
+    result.update(mark_source=source, question_onset_ms=head)
+    tail = reference_tail(mic,ref,first,last,lag,projected,result)
+    result.update(question_tail_ms=tail, alignment=confidence)
     candidates = []
     onset = _first_reply_onset(media/"microphone.wav", mic, tail, candidates=candidates)
     def token(e):

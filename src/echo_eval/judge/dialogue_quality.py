@@ -26,7 +26,9 @@ from echo_eval.judge.dialogue_mos_gateway import environment_profile, submit_aud
 from echo_eval.judge.dialogue_timing import turn_timing
 from echo_eval.judge import dialogue_session_mos as session_mos
 from echo_eval.judge.dialogue_reply_tail import mos_input
-from echo_eval.judge.dialogue_table import open_report, write_table
+from echo_eval.judge import dialogue_qa
+from echo_eval.judge.dialogue_table import open_report, write_table, character_counts
+from echo_eval.judge.dialogue_evidence import late_captions, drained_caption, interrupted_caption
 from echo_eval.judge.dialogue_wer import late_asr_note
 from echo_eval.judge.dialogue_evidence import asr_score, caption_index, final_reply, read_json, scored_clip, turn_directories
 from echo_eval.judge.model_config import DEFAULT_MODEL_PATH, ModelConfigError, load_vl_eval_config
@@ -293,13 +295,19 @@ def publish(out, records, planned, state):
             g["reference_units"]+=a["reference_units"]
             g["accuracy"]=1-g["errors"]/g["reference_units"]
             g["error_rate"]=g["errors"]/g["reference_units"]
+    # Historic rows without capture decisions retain the original report contract.
+    eligible = records
+    if records and all("qa" in r for r in records):
+        eligible = dialogue_qa.aggregate(summary, records, character_counts, _latency_percentile)
     for name in ("asr","mos","text"):
-        summary[name+"_status"] = dict(Counter(r[name]["status"] for r in records))
+        source = records if name == "asr" else eligible
+        summary[name+"_status"] = dict(Counter(r[name]["status"] for r in source))
         if name != "asr":
-            scores = [r[name]["score"] for r in records if r[name]["status"]=="scored"]
+            scores = [r[name]["score"] for r in eligible if r[name]["status"]=="scored"]
             summary[name+"_mean"] = sum(scores)/len(scores) if scores else None
     for key in ("first_audio_ms", "asr_first_ms"):
-        values = [r["timing"][key] for r in records if r["timing"].get(key) is not None]
+        values = [r["timing"][key] for r in eligible if r["timing"].get(key) is not None
+                  and not (key == "asr_first_ms" and "qa" in r and r["timing"].get("asr_event") == "ASR_FINAL")]
         summary[key+"_count"] = len(values)
         summary[key+"_mean"] = sum(values)/len(values) if values else None
         values.sort()
@@ -319,10 +327,12 @@ def publish(out, records, planned, state):
     )
     summary["coverage"] = {}
     for key in ("asr","asr_first_ms","first_audio_ms","text","mos"):
-        scored = [r for r in played if (r["timing"].get(key) is not None if key.endswith("_ms")
+        group = played if key == "asr" else [r for r in played if "qa" not in r or dialogue_qa.successful(r)]
+        scored = [r for r in group if not (key=="asr_first_ms" and "qa" in r and r["timing"].get("asr_event")=="ASR_FINAL")
+                  and (r["timing"].get(key) is not None if key.endswith("_ms")
                                         else r[key].get("status")=="scored")]
         inferred = sum(is_inferred(r,key) for r in scored)
-        summary["coverage"][key] = dict(scored=len(scored),total=len(played),inferred=inferred)
+        summary["coverage"][key] = dict(scored=len(scored),total=len(group),inferred=inferred)
     summary["coverage"]["e2e_mos"] = dict(scored=len(scores),total=len(sessions),inferred=0)
     summary["display_metrics"] = write_table(out, records, summary)
     with open_report(out / "summary.json") as report:
@@ -377,7 +387,8 @@ def score_batch(batch, out, config, audio_profile, text_profile, follow=False, r
         models = {} if report_only else {key:configured(config,p) for key,p in (("mos",audio_profile),("text",text_profile))}
         planned = read_json(out/"capture.json")["planned"] if follow else sum(
             len(turn_directories(d)) for d in batch.iterdir() if d.is_dir() and d.name.isdecimal())
-        if not follow and (batch/"summary.json").is_file():
+        captured = follow or (batch/"summary.json").is_file()
+        if not follow and captured:
             counts = read_json(batch/"summary.json")
             planned = counts.get("planned_rounds") or counts.get("total") or planned
         records = []
@@ -393,7 +404,9 @@ def score_batch(batch, out, config, audio_profile, text_profile, follow=False, r
                         timelines.append(events if isinstance(events,list) else [])
                     except (OSError,ValueError):
                         timelines.append([])
-                index = caption_index(timelines, directories)
+                captions = [events + late_captions(d,events) for d,events in zip(directories,timelines)]
+                index = caption_index(captions)
+                all_captions = [e for window in captions for e in window if e.get("event")=="TTS_TEXT"]
                 metas = []
                 for d in directories:
                     try:
@@ -401,12 +414,13 @@ def score_batch(batch, out, config, audio_profile, text_profile, follow=False, r
                         metas.append(meta if isinstance(meta,dict) else {})
                     except (OSError,ValueError):
                         metas.append({})
+                with_qa = captured or any(m.get("outcome") for m in metas)
                 ownership = supplement(metas,timelines,case_reviews(metas,timelines))
                 prior_bots = set()
                 history = []
                 previous = {}
                 case_start = len(records)
-                for d,events,meta in zip(directories,timelines,metas):
+                for d,events,meta,extended in zip(directories,timelines,metas,captions):
                     dest = out/d.relative_to(batch)
                     dest.mkdir(parents=True,exist_ok=True)
                     path = dest/"metrics.json"
@@ -436,7 +450,11 @@ def score_batch(batch, out, config, audio_profile, text_profile, follow=False, r
                             reply,reply_basis = window_reply(meta,events,prior_bots)
                             meta["independent_reply"] = bool(reply)
                         if not reply:
-                            audio_caption = mos_caption(meta,events,prior_bots)
+                            reply = drained_caption(meta, extended)
+                            if reply:
+                                reply_basis = "推定·本轮播放器排空与末次非终稿字幕"
+                        if not reply:
+                            audio_caption = mos_caption(meta,extended,prior_bots)
                         prior_bots.update((e.get("session_id"),e.get("turn")) for e in events
                                           if e.get("event")=="TTS_TEXT")
                     except (OSError,ValueError,TypeError,KeyError):
@@ -451,17 +469,31 @@ def score_batch(batch, out, config, audio_profile, text_profile, follow=False, r
                     r["played"] = bool(meta.get("question_playback_completed"))
                     r["reply_basis"] = reply_basis
                     r["timing"] = turn_timing(d, meta, events)
+                    if with_qa:
+                        dialogue_qa.annotate(r,meta,events)
+                    r["interrupted_caption"] = interrupted_caption(meta,all_captions)
                     caption_hash = hashlib.sha256(audio_caption.encode()).hexdigest() if audio_caption else None
                     if report_only:
                         if old and (old.get("case_id"),old.get("turn")) != (case,turn):
                             raise ValueError(f"{d} 与已保存评分的轮次不符")
                         for name in ("mos", "text"):
+                            if "qa" in r and not dialogue_qa.successful(r):
+                                r[name] = missing("问答未成功")
+                                continue
                             same = old.get("question")==r["question"] and old.get("reply")==reply
                             if name == "mos" and not reply:
                                 same = same and bool(caption_hash) and (old.get("mos") or {}).get("caption_sha256")==caption_hash
                             r[name] = (old.get(name) if same else None) or missing("待评")
                         write_atomic(path, r)
                         records.append(r)
+                        continue
+                    if "qa" in r and not dialogue_qa.successful(r):
+                        r["text"] = missing("问答未成功")
+                        r["mos"] = missing("问答未成功")
+                        write_atomic(path,r)
+                        history.append({"question":r["question"],"answer":reply or None})
+                        records.append(r)
+                        publish(out,records,planned,"running")
                         continue
                     if reply and r["question"]:
                         if follow:
