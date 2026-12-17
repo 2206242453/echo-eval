@@ -41,6 +41,8 @@ def note_for(record):
         notes.append("ASR 推定归属" if asr.get("ownership") else "ASR 正文终稿")
     if record.get("reply_basis"):
         notes.append("回复依据 " + record["reply_basis"])
+    if timing.get("clock_offset_ms"):
+        notes.append(f'设备时钟已校准（估算偏移 {timing["clock_offset_ms"]:+d} ms）')
     if timing.get("audio_source"):
         notes.append("首音依据 " + timing["audio_source"])
     if mos.get("end_basis"):

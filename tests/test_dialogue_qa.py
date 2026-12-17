@@ -125,3 +125,20 @@ def test_empty_final_is_zero_but_missing_log_is_unscored():
     asr = asr_score(meta, [])
     assert asr["accuracy"] == 0
     assert qa.decide(meta, asr, {}) == ("失败", "空识别")
+
+
+def test_first_epoch_only_when_all_outputs_belong_to_one_verified_response():
+    meta, final, output, caption = evidence()
+    first = meta["attribution"]["outputs"][0]
+    second = dict(first, record_seq=5, output_epoch=9, output_ms=5000)
+    meta["attribution"].update(asr_turns=["user"], status="window", outputs=[first,second])
+    later = dict(output, record_seq=5, output_epoch=9, time="1970-01-01 00:00:05.000 +0000", request_turn=None)
+    rows = [final,output,caption,later]
+    timing = dict(question_tail_ms=1200)
+    qa.segments(meta,rows,timing)
+    assert timing["tail_to_output_ms"] == 1700
+    for changes in (dict(response_hash="different"),dict(asr_turn="other"),dict(source_turn=2)):
+        meta["attribution"]["outputs"] = [first,dict(second,**changes)]
+        timing = dict(question_tail_ms=1200)
+        qa.segments(meta,rows,timing)
+        assert "tail_to_output_ms" not in timing

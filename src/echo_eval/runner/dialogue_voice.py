@@ -15,6 +15,8 @@ from datetime import datetime
 from pathlib import Path
 from tempfile import mkdtemp
 
+from echo_eval.runner.voice_clock import device_event_ms
+
 from echo_eval.cases.dialogue_cases import load_dialogue_cases
 from echo_eval.cases.voice_assets import audio_file, validate_assets
 from echo_eval.config import load_config, REPO_ROOT
@@ -533,10 +535,8 @@ def asr_revision(e):
 def observation_ms(e):
     if type(e.get("observed_at_ms")) is int:
         return e["observed_at_ms"]
-    try:
-        return round(datetime.strptime(e["time"], "%Y-%m-%d %H:%M:%S.%f %z").timestamp() * 1000)
-    except (KeyError, TypeError, ValueError):
-        return -1
+    stamp = device_event_ms(e)
+    return -1 if stamp is None else stamp
 
 
 def dump_final_event(line, wake, since_ms):
@@ -568,11 +568,7 @@ def recover_monitor_records(stream, events, wake, since_ms, excluded):
                     or event["event"] not in ("ASR_FIRST_TEXT", "ASR_FINAL", "TTS_TEXT", "TTS_FIRST_AUDIO", "TTS_FIRST_OUTPUT")
                     or request_scope(event, wake) != "本次请求" or utterance_key(event) in excluded):
                 continue
-            try:
-                stamp = datetime.strptime(event["time"], "%Y-%m-%d %H:%M:%S.%f %z")
-            except (KeyError, TypeError, ValueError):
-                continue
-            if round(stamp.timestamp() * 1000) >= since_ms:
+            if observation_ms(event) >= since_ms:
                 stream.items.append(dict(event, capture_source="continuous_monitor"))
                 known.add(key)
                 stream.file_keys.add(key)
@@ -604,11 +600,7 @@ def recover_reply_events(stream, adb, wake, since_ms, excluded, expected="", pre
                 or not event.get("run") or not isinstance(event.get("record_seq"), int)
                 or request_scope(event, wake) != "本次请求" or utterance_key(event) in excluded):
             continue
-        try:
-            instant = datetime.strptime(event["time"], "%Y-%m-%d %H:%M:%S.%f %z")
-        except (KeyError, ValueError, TypeError):
-            continue
-        if round(instant.timestamp() * 1000) >= since_ms:
+        if observation_ms(event) >= since_ms:
             candidates.append(event)
     if candidates or dump_finals:
         with stream.condition:
@@ -1677,12 +1669,7 @@ def listening_after_interrupted_reply(events, wake, excluded, since_ms, fields, 
             continue
         if utterance_key(e) in excluded:
             continue
-        stamp = e.get("observed_at_ms")
-        if type(stamp) is not int:
-            try:
-                stamp = round(datetime.strptime(e["time"], "%Y-%m-%d %H:%M:%S.%f %z").timestamp()*1000)
-            except (ValueError, KeyError, TypeError):
-                continue
+        stamp = observation_ms(e)
         if stamp < since_ms:
             continue
         if name == "INTERRUPT_STOPPED":

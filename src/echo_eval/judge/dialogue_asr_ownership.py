@@ -1,8 +1,9 @@
 """Attribute cumulative ASR_FINAL revisions to adjacent, actually played PC questions."""
-from datetime import datetime
 from difflib import SequenceMatcher
 import subprocess
 import unicodedata
+
+from echo_eval.runner.voice_clock import device_event_ms
 
 SCOPE = ("run", "request_id", "generation", "session_id", "turn")
 
@@ -26,9 +27,8 @@ def _window(meta, events, end):
         key = tuple(event.get(k) for k in SCOPE)
         if None in key or any(wake.get(k) is not None and wake[k] != event[k] for k in SCOPE[:-1]):
             continue
-        try:
-            when = round(datetime.strptime(event["time"], "%Y-%m-%d %H:%M:%S.%f %z").timestamp()*1000)
-        except (KeyError, TypeError, ValueError):
+        when = device_event_ms(event)
+        if when is None:
             continue
         if when < start or (end is not None and when >= end):
             continue

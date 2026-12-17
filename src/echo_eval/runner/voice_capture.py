@@ -13,6 +13,7 @@ import wave
 from pathlib import Path
 
 from echo_eval.runner.pcm_microphone import PcmMicrophone
+from echo_eval.runner.voice_clock import observe_clock
 
 TAG = re.compile(r"\bAISF_VOICE_(?:TIMING|TIMEING)\s*:\s*(\{.*)")
 MARKER = re.compile(r"\bEchoEvalVoice\s*:\s*(\w+)\s*$")
@@ -24,6 +25,7 @@ def timing_event(line):
         try:
             event, _ = json.JSONDecoder().raw_decode(match[1])
             if isinstance(event, dict) and isinstance(event.get("event"), str):
+                observe_clock(event)
                 return event
         except ValueError:
             pass
@@ -104,7 +106,8 @@ class TimingStream:
                         if marker:
                             self.marks.setdefault(marker[1],len(self.items))
                         if event:
-                            key = json.dumps(event, sort_keys=True, ensure_ascii=False)
+                            wire = {k:v for k,v in event.items() if k != "clock_offset_ms"}
+                            key = json.dumps(wire, sort_keys=True, ensure_ascii=False)
                             if key not in seen and (event.get("run"), event.get("record_seq")) not in self.file_keys:
                                 seen.add(key)
                                 self.items.append(event)

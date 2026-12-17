@@ -1,16 +1,14 @@
 """Link actual S50 outputs to ASR finals across recorded PC question windows."""
 from collections import Counter, defaultdict
-from datetime import datetime
 from hashlib import sha256
+
+from echo_eval.runner.voice_clock import device_event_ms
 
 
 def device_ms(event):
     if event.get("capture_source") == "s50_asr_dump" and type(event.get("observed_at_ms")) is int:
         return event["observed_at_ms"]
-    try:
-        return round(datetime.strptime(event["time"], "%Y-%m-%d %H:%M:%S.%f %z").timestamp() * 1000)
-    except (KeyError, TypeError, ValueError):
-        return None
+    return device_event_ms(event)
 
 
 def scope(event):
@@ -184,3 +182,28 @@ class OutputLinks:
                 and isinstance(event.get("latency_ms"), (float,int)) and event["latency_ms"] >= 0):
             result.update(latency_ms=event["latency_ms"], latency_basis="s50_measured")
         return result
+
+
+def verified_response(meta, events):
+    """Require all playback epochs to agree on one ASR owner and one player/subtitle hash."""
+    review = meta.get("attribution") or {}
+    links = review.get("outputs") or []
+    owners = review.get("asr_turns")
+    if (not links or review.get("status") != "window" or not owners or len(owners) != 1
+            or not owners[0] or meta.get("asr_turn") not in (None, owners[0])
+            or review.get("mixed_finals") or review.get("reply_reassigned") or review.get("reply_source_turns")
+            or meta.get("match_status") != "matched" or not links[0].get("response_hash")):
+        return []
+    rows = [e for e in events if e.get("event") == "TTS_FIRST_OUTPUT"]
+    if (len(rows) != len(links) or None in scope(rows[0])
+            or any(type(e.get("record_seq")) is not int for e in rows)):
+        return []
+    rows.sort(key=lambda e:e["record_seq"])
+    for e, link in zip(rows, links):
+        if (scope(e) != scope(rows[0]) or link.get("source_turn") != meta.get("turn")
+                or link.get("response_hash") != links[0]["response_hash"] or link.get("asr_turn") != owners[0]
+                or e.get("request_turn") not in (None, "", owners[0]) or device_ms(e) is None
+                or link.get("output_ms") != device_ms(e) or e.get("output_epoch") is None
+                or any(e.get(k) != link.get(k) for k in ("record_seq","session_id","output_epoch"))):
+            return []
+    return rows

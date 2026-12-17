@@ -3,9 +3,10 @@ from __future__ import annotations
 
 import hashlib
 import math
-from datetime import datetime
 from struct import Struct
 import wave
+
+from echo_eval.runner.voice_clock import device_event_ms
 
 from echo_eval.judge.dialogue_evidence import read_json
 from echo_eval.judge.voice_first_sound import (
@@ -54,9 +55,8 @@ def first_text(meta, events, earliest_ms):
             continue
         if turns and e.get("turn") not in turns:
             continue
-        try:
-            stamp = datetime.strptime(e["time"], "%Y-%m-%d %H:%M:%S.%f %z").timestamp()*1000
-        except (KeyError, ValueError, TypeError):
+        stamp = device_event_ms(e)
+        if stamp is None:
             continue
         if stamp >= earliest_ms:
             candidates.append((round(stamp), ("ASR_FIRST_TEXT","ASR_TEXT","ASR_FINAL").index(kind), kind))
@@ -482,6 +482,9 @@ def device_intervals(meta, events):
 def turn_timing(directory, meta, events):
     result = _linked_timing(directory,meta,events)
     result.update(device_intervals(meta, events))
+    offsets = {e["clock_offset_ms"] for e in events if type(e.get("clock_offset_ms")) is int}
+    if len(offsets) == 1:
+        result["clock_offset_ms"] = offsets.pop()
     if result.get("first_audio_ms") is not None:
         result.setdefault("audio_source",result.get("source") or "日志辅助录音定位")
     # Preserve a human mark or a digest-verified offline measurement only.

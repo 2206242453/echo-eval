@@ -4,7 +4,7 @@ from difflib import SequenceMatcher
 import subprocess
 
 from echo_eval.judge.dialogue_wer import word_error
-from echo_eval.judge.dialogue_links import OutputLinks, corroborate_dump
+from echo_eval.judge.dialogue_links import OutputLinks, corroborate_dump, verified_response
 
 
 def segment_origin(text, previous, current, language, normalize):
@@ -278,3 +278,18 @@ def reconcile_rounds(rounds, windows, dump_segments, normalize, score=word_error
                 priority = {"ASR_FIRST_TEXT":0, "ASR_TEXT":1, "ASR_FINAL":2}
                 ms, kind = min(seen, key=lambda item: (item[0], priority[item[1]]))
                 review["first_asr_observed"] = {"device_ms":ms, "event":kind}
+        if (r.get("recording_end_reason") == "unlinked_playback_drained" and r["outcome"] == "reply_unconfirmed"
+                and r.get("local_playback_drained_positions") and type(r.get("local_drain_record_seq")) is int):
+            confirmed = verified_response(r, windows[i])
+            if not confirmed:
+                continue
+            first_seq = confirmed[0]["record_seq"]
+            if (confirmed[-1]["record_seq"] > r["local_drain_record_seq"]
+                    or any(e.get("event") in ("INTERRUPT_REQUESTED", "INTERRUPT_STOPPED", "ASR_FINAL")
+                           and (type(e.get("record_seq")) is not int or e["record_seq"] > first_seq)
+                           for e in windows[i])):
+                continue
+            # Retain the original end reason and window verdict for audit.
+            review["drain_confirmed_by"] = "playback_epoch_caption_hash"
+            r.update(asr_turn=review["asr_turns"][0], playback_end_confirmed=True,
+                     outcome="reply_output_logged", note="播放器已停止推进且录音静音，同一回复的播放周期与字幕匹配")

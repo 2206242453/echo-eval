@@ -2,7 +2,7 @@
 from collections import Counter
 from math import isfinite
 
-from echo_eval.judge.dialogue_links import device_ms, scope
+from echo_eval.judge.dialogue_links import device_ms, scope, verified_response
 
 THRESHOLD = 80
 COLUMNS = ("问答结果", "问答原因", "尾音至末次终稿(ms)", "末次终稿至首播(ms)", "首播至首音(ms)",
@@ -13,7 +13,7 @@ def segments(meta, events, timing):
     """Use only a unique owned output. Never pair a backchannel or a later revision after first output."""
     owner = meta.get("attribution") or {}
     outputs = owner.get("outputs") or []
-    if (meta.get("match_status") != "matched" or len(outputs) != 1 or owner.get("status") == "uncertain"
+    if (meta.get("match_status") != "matched" or not outputs or owner.get("status") == "uncertain"
             or owner.get("reply_reassigned") or owner.get("reply_source_turns")
             or (meta.get("asr_ownership") or {}).get("inferred")):
         return
@@ -24,6 +24,9 @@ def segments(meta, events, timing):
     matches = [e for e in events if e.get("event") == "TTS_FIRST_OUTPUT" and e.get("request_turn") == turn
                and e.get("record_seq") == output.get("record_seq") and e.get("session_id") == output.get("session_id")
                and e.get("output_epoch") == output.get("output_epoch") and device_ms(e) == output.get("output_ms")]
+    if len(outputs) > 1 or not matches:
+        rows = verified_response(meta, events[meta.get("question_event_index") or 0:])
+        matches = rows[:1]
     if len(matches) != 1 or None in scope(matches[0]):
         return
     stamp = device_ms(matches[0])
