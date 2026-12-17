@@ -114,7 +114,7 @@ export function readDisplayMetrics(dir: string): [string, string, string?][] {
     const m = parseDialogueMetrics(report);
     if (m) {
       current.unshift(["本批问答成功率", (m.success/m.planned*100).toFixed(2)+"%（"+m.success+"/"+m.planned+" 轮）"],
-        ["ASR 字符准确率 · 成功轮", (m.successAsr.mean == null ? "—" : (m.successAsr.mean*100).toFixed(2)+"%")+"（"+m.successAsr.count+" 轮）"]);
+        ["ASR 字符准确率 · 问答成功轮", (m.successAsr.mean == null ? "—" : (m.successAsr.mean*100).toFixed(2)+"%")+"（"+m.successAsr.count+" 轮）"]);
     }
     return current;
   } catch {

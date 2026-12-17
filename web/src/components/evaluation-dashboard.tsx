@@ -44,12 +44,12 @@ const charts: Record<DashboardKind, TrendConfig[]> = {
     ] },
   ],
   "dialogue-voice": [
-    { title: "问答成功率", description: "成功轮数 ÷ 计划轮数", unit: "%", ticks: [0, 25, 50, 75, 100], series: [
+    { title: "问答成功率", description: "问答成功轮数 ÷ 计划轮数", unit: "%", ticks: [0, 25, 50, 75, 100], series: [
       { key: "qaSuccess", label: "问答成功率", color: "#059669" },
     ] },
     { title: "ASR 准确率", description: "按参考字符数加权", unit: "%", series: [
       { key: "asrAccuracy", label: "全量", color: "#0369a1" },
-      { key: "successAsr", label: "成功轮", color: "#059669" },
+      { key: "successAsr", label: "问答成功轮", color: "#059669" },
     ] },
     { title: "文本回复质量", description: "按已评分轮次计算均值", unit: "分", ticks: [0, 25, 50, 75, 100], series: [
       { key: "replyQuality", label: "回复质量", color: "#7c3aed" },
@@ -57,7 +57,7 @@ const charts: Record<DashboardKind, TrendConfig[]> = {
     { title: "ASR 首字时延", description: "从问句首字到首个正文识别事件", unit: "ms", series: [
       { key: "asrFirst", label: "ASR 首字", color: "#0369a1" },
     ] },
-    { title: "端到端首音时延", description: "成功轮 · 从问句尾音算起", unit: "ms", optional:true, series: [
+    { title: "端到端首音时延", description: "问答成功轮 · 从问句尾音算起", unit: "ms", optional:true, series: [
       { key: "firstOutput", label: "设备首播", color: "#7c3aed" },
       { key: "firstAudio", label: "录音首音", color: "#d2661d" },
     ] },
@@ -497,7 +497,7 @@ export function EvaluationDashboard() {
       {message || response?.warning ? <p role="alert" className="text-sm text-destructive">{message || response?.warning}</p> : null}
       {runs.length ? (
         <>
-          {kind==="dialogue-voice" && <p className="text-xs text-muted-foreground">首字、首音、文本和外放 MOS 按成功轮统计。无问答成功率的历史任务按原报告展示。</p>}
+          {kind==="dialogue-voice" && <p className="text-xs text-muted-foreground">首字、首音、文本和外放 MOS 按问答成功轮统计。无问答成功率的历史任务按原报告展示。</p>}
           <div className="grid gap-4 xl:grid-cols-2">
             {configs.map((config) => (
               <Trend key={config.title} runs={runs} config={config} activeIndex={activeIndex}

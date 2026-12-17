@@ -164,7 +164,7 @@ def write_table(out, records, summary):
     values = [f"{accuracy}（{sum(size > 0 for _, size in counts)} 轮）", average("first_audio_ms",1),
               average("text"), average("e2e_mos"), average("mos"), average("asr_first_ms",1)]
     footer = html_row(["批次汇总", f'{len(rows)}/{summary["planned_rounds"]}', *values, "",
-                       f'终稿代理 {summary["asr_final_proxy_count"]} 轮，未计入成功轮首字均值' if qa else f'ASR 首字时延含 {summary["asr_final_proxy_count"]} 轮取最早可见终稿'])
+                       f'终稿代理 {summary["asr_final_proxy_count"]} 轮，未计入问答成功轮首字均值' if qa else f'ASR 首字时延含 {summary["asr_final_proxy_count"]} 轮取最早可见终稿'])
     for suffix in ("p50", "p90"):
         first_audio = summary.get("first_audio_ms_" + suffix)
         asr_first = summary.get("asr_first_ms_" + suffix)
@@ -183,8 +183,8 @@ def write_table(out, records, summary):
             row[9] = "；".join(filter(None,(record["qa"]["status"],record["qa"]["reason"],row[9])))
         ratio = f'{qa["success"]/qa["planned"]:.2%}' if qa["planned"] else "—"
         acc = f'{qa["asr_success_accuracy"]:.2%}' if qa["asr_success_count"] else "—"
-        sdk = (f'<p>问答成功率 {ratio}（{qa["success"]}/{qa["planned"]} 轮） · 成功轮 ASR {acc}。'
-               '主时延、文本与播报 MOS 按成功轮汇总。全量 ASR、整场 MOS 和诊断信息保留失败样本。</p>') + sdk
+        sdk = (f'<p>问答成功率 {ratio}（{qa["success"]}/{qa["planned"]} 轮） · 问答成功轮 ASR {acc}。'
+               '主时延、文本与播报 MOS 按问答成功轮汇总。全量 ASR、整场 MOS 和诊断信息保留失败样本。</p>') + sdk
     page = """<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>S50 主对话逐轮评测</title><style>body{font:15px/1.55 system-ui,'Microsoft YaHei',sans-serif;color:#20313b;margin:2rem 3vw}section{overflow:auto}
 table{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums}th,td{padding:.65em;border-bottom:1px solid #d5dfe3;text-align:left}

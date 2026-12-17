@@ -77,7 +77,7 @@ function Delays({ metrics: m }: { metrics: DialogueMetrics }) {
         </table>
       </div>
       <p className="mt-2 text-xs leading-relaxed text-muted-foreground">
-        前三段统计全部可对齐轮，末两行仅看成功轮。设备首播取播放输出事件，录音首音取麦克风起音。
+        前三段统计全部可对齐轮，末两行仅看问答成功轮。设备首播取播放输出事件，录音首音取麦克风起音。
       </p>
     </Card>
   );
@@ -98,7 +98,7 @@ export function DialogueOverview({ metrics: m }: { metrics: DialogueMetrics }) {
       sub: m.asr.count + " 轮",
       Icon: AudioLines,
       color: "bg-blue-50 text-blue-700",
-      extra: "成功轮 " + percent(m.successAsr.mean) + " · " + m.successAsr.count + " 轮",
+      extra: "问答成功轮 " + percent(m.successAsr.mean) + " · " + m.successAsr.count + " 轮",
     },
     {
       label: "ASR 首字时延",
