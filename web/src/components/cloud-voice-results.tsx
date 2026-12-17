@@ -5,6 +5,7 @@ import { DialogueOverview, TurnTimeline } from "@/components/dialogue-overview";
 import { readDialogueMetrics, segmentColumns } from "@/lib/dialogue-metrics";
 import fs from "node:fs";
 import path from "node:path";
+import { DialogueKeyLog } from "./dialogue-key-log";
 import { VoiceScoringProgress } from "./voice-scoring-progress";
 import {
   readCoverage,
@@ -280,6 +281,7 @@ export function CloudVoiceCaseResults({ job, caseId }: { job: JobMeta; caseId: s
                     <p className="text-sm text-muted-foreground">暂无本轮录音</p>
                   )}
                 </div>
+                <DialogueKeyLog log={turn.log} context={`${job.id} · 用例 ${caseId} · 第 ${attempt} 次执行 · 第 ${turn.n} 轮`} />
                 <details className="space-y-2 border-t pt-3 text-sm">
                   <summary className="cursor-pointer font-medium">执行与评分依据</summary>
                   <div className="flex flex-wrap gap-2 text-xs">

@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { voiceCaseDir } from "./cloud-voice-reports";
+import { keyLog, type LogMeta } from "./dialogue-key-log";
 import { voiceReportRows } from "./voice-report-csv";
 
 export const turnMetricNames = ["ASR 字符准确率", "ASR 首字时延（ms）", "端到端首音时延（ms）",
@@ -15,7 +16,7 @@ function caseRows(file: string, caseId: string) {
   return result;
 }
 
-type Capture = {
+type Capture = LogMeta & {
   turn?: number; expected_text?: string; asr_text?: string; reply_text?: string;
   rounds?: Capture[]; question_event_index?: number; question_playback_completed?: boolean;
   note?: string; match_status?: string;
@@ -30,9 +31,7 @@ function readJson<T>(file: string): T | undefined {
   try { return JSON.parse(fs.readFileSync(file, "utf8")); } catch { return undefined; }
 }
 
-function finalWindowCaption(dir: string, start: number) {
-  const events = readJson<Caption[]>(path.join(dir, "timeline.json"));
-  if (!Array.isArray(events)) return "";
+function finalWindowCaption(events: Caption[], start: number) {
   const finals = events.slice(Math.max(0, start)).filter(e => e.event === "TTS_TEXT" && e.complete === true && !e.suppressed);
   const last = finals.at(-1);
   if (!last) return "";
@@ -69,10 +68,13 @@ export function readVoiceCase(attemptDir: string, caseId: string) {
   }
   const captures = new Map(root?.rounds?.map((r, i) => [r.turn ?? i + 1, r]));
   const numbers = new Set([...recorded.keys(), ...scored.keys(), ...folders.keys(), ...captures.keys()]);
+  const owners = new Map<string, number>();
   const turns = [...numbers].sort((a, b) => a - b).map(n => {
     const folder = folders.get(n);
     const turnDir = folder !== undefined ? path.join(dir, folder) : undefined;
     const meta = (turnDir && readJson<Capture>(path.join(turnDir, "voice.json"))) || captures.get(n);
+    const raw = turnDir && readJson<Caption[]>(path.join(turnDir, "timeline.json"));
+    const events = Array.isArray(raw) ? raw.filter(e => e && typeof e === "object") : [];
     const score = scored.get(n);
     const row = recorded.get(n);
     const captureReply = !meta?.match_status || meta.match_status === "matched" ? meta?.reply_text : undefined;
@@ -81,9 +83,9 @@ export function readVoiceCase(attemptDir: string, caseId: string) {
     const inferredCaption = Boolean(reply && score?.["回复归属"]?.includes("推定"));
     const capturedAsr = meta?.asr_text || row?.["ASR原文"];
     return {
-      n, question: score?.["参考问句"] || meta?.expected_text || row?.["参考问句"], capturedAsr, scoredAsr: score?.["ASR 评分原文"],
+      n, log: keyLog(events, meta ?? {}, n, owners), question: score?.["参考问句"] || meta?.expected_text || row?.["参考问句"], capturedAsr, scoredAsr: score?.["ASR 评分原文"],
       reply, interruptedCaption, inferredCaption, captions: !reply && !interruptedCaption && turnDir && typeof meta?.question_event_index === "number" && meta?.question_playback_completed !== false
-        ? finalWindowCaption(turnDir, meta.question_event_index) : "",
+        ? finalWindowCaption(events, meta.question_event_index) : "",
       score, note: score?.["备注"] || row?.["说明"] || meta?.note,
       status: row?.["执行状态"], audio: turnDir && fs.existsSync(path.join(turnDir, "steps", "microphone.wav")) ? folder : undefined,
     };

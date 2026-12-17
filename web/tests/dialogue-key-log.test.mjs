@@ -1,0 +1,71 @@
+import assert from "node:assert/strict";
+import { registerHooks } from "node:module";
+import { test } from "node:test";
+
+const hooks = registerHooks({resolve(specifier, context, next) {
+  return next(specifier === "./beijing-time" ? specifier + ".ts" : specifier, context);
+}});
+const {keyLog} = await import("../src/lib/dialogue-key-log.ts");
+hooks.deregister();
+
+const meta = {wake_event:{request_id:"r", generation:2}, question_playback_completed:true,
+  mic_start_device_bounds_ms:[900,1100], voice_metrics:{question_tail_ms:6000}};
+const event = (record_seq, event, extra={}) => ({
+  record_seq, event, session_id:"s", request_id:"r", generation:2, utterance:4,
+  time:"1970-01-01 08:00:01.123 +08:00", clock_offset_ms:5000, ...extra,
+});
+const log = events => keyLog(events, meta, 1, new Map());
+
+test("only selected fields and events leave the server, including distinct ASR finals and playback epochs", () => {
+  const events = [null, event(1,"service_state"), event(2,"ASR_FIRST_TEXT"),event(3,"ASR_TEXT"),
+    event(4,"ASR_TEXT_PROGRESS"),event(5,"ASR_FINAL",{text:"sensitive",payload:"key"}),
+    event(5,"ASR_FINAL"),event(6,"ASR_FINAL",{request_id:"wrong"}),
+    event(7,"ASR_FINAL",{generation:3}),event(8,"ASR_FINAL",{text:""}),
+    event(9,"TTS_FIRST_OUTPUT",{output_epoch:3,request_turn:"u"}),event(10,"TTS_FIRST_OUTPUT",{output_epoch:4}),
+    event(11,"TTS_TEXT_PROGRESS"),event(12,"unknown",{text:"secret"})];
+  const result = log(events);
+  assert.deepEqual(result.rows.map(x=>x.seq),[2,5,8,9,10]);
+  assert.doesNotMatch(JSON.stringify(result), /sensitive|payload|secret|PROGRESS/);
+  const first=result.rows[1];
+  assert.equal(first.time,"1970-01-01 08:00:06.123");
+  assert.equal(first.delta,-877);
+  assert.equal(first.warning,true);
+  assert.match(result.rows[2].detail,/空终稿/);
+  assert.match(result.rows.at(-1).detail,/缺少 request_turn/);
+});
+
+test("collapse revisions and multipart subtitles and flag a previous turn only in the same session", () => {
+  const owners = new Map();
+  keyLog([event(1,"ASR_FINAL")],meta,1,owners);
+  const events = [
+    event(2,"TTS_TEXT",{turn:"b",text_id:1}),
+    ...[1,2,3].map(i=>event(i+2,"TTS_TEXT",{turn:"b",text_id:2,part:i,parts:3,interrupted:true,complete:true})),
+    event(6,"TTS_TEXT",{session_id:"another",turn:"b",text_id:1}),
+  ];
+  const {rows}=keyLog(events,meta,2,owners);
+  assert.deepEqual(rows.map(x=>x.seq),[5,6]);
+  assert.match(rows[0].detail,/第 1 轮延迟字幕.*终稿.*3\/3 片.*打断/);
+  assert.doesNotMatch(rows[1].detail,/延迟/);
+});
+
+test("no fabricated times on missing or unsynchronized evidence, no unbounded detail", () => {
+  assert.deepEqual(log([]).rows,[]);
+  const raw=event(1,"ASR_FINAL",{time_basis:"monotonic_anchor",version:2,clock_offset_ms:undefined,
+    emitted_time:"1970-01-03 08:00:01.123 +08:00"});
+  assert.equal(log([raw]).rows[0].time,"—");
+  assert.equal(log([raw]).rows[0].delta,undefined);
+  assert.equal(keyLog([event(1,"ASR_FINAL")],{},1,new Map()).rows[0].delta,undefined);
+  const result=log(Array.from({length:35},(_,i)=>event(i,"ASR_FINAL")));
+  assert.equal(result.omitted,5);
+  assert.equal(result.rows.length,30);
+  assert.equal(result.rows.at(-1).seq,34);
+});
+
+test("half-ms offsets round to even like the QA report, including early events", () => {
+  const record=event(1,"ASR_FINAL");
+  const delta = tail => keyLog([record],{...meta,mic_start_device_bounds_ms:[1000,1001],
+    voice_metrics:{question_tail_ms:tail}},1,new Map()).rows[0].delta;
+  assert.equal(delta(1370),3752);
+  assert.equal(delta(1371),3752);
+  assert.equal(delta(6000),-878);
+});
