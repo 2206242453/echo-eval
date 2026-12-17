@@ -39,6 +39,8 @@ def note_for(record):
             notes.append(f"端侧日志 {label} {timing[key]} ms")
     if asr.get("status")=="scored":
         notes.append("ASR 推定归属" if asr.get("ownership") else "ASR 正文终稿")
+    if record.get("reply_anomaly"):
+        notes.append("回复异常 · " + record["reply_anomaly"])
     if record.get("reply_basis"):
         notes.append("回复依据 " + record["reply_basis"])
     if timing.get("clock_offset_ms"):

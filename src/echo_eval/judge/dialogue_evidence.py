@@ -337,3 +337,88 @@ def interrupted_caption(meta, captions):
     parts = [e for e in captions if e.get("complete") and e.get("interrupted") and not e.get("suppressed")
              and e.get("turn") and caption_key(e)[:4] == key and device_hash(e["turn"]) == output["response_hash"]]
     return (joined_parts(parts) or "") if parts else ""
+
+
+def _caption_revision(rows):
+    """Join only the latest revision, never an older complete-looking prefix."""
+    if not rows or any(type(e.get("record_seq")) is not int or not e.get("text_id")
+                       or e.get("revision") is None or e.get("version") != 2
+                       or e.get("gap") or e.get("suppressed") for e in rows):
+        return ""
+    last = max(rows, key=lambda e: e["record_seq"])
+    parts = [e for e in rows if (e["revision"], e["text_id"]) == (last["revision"], last["text_id"])]
+    text = (joined_parts(parts) or "").strip()
+    return text if text.endswith(("。", "！", "？", ".", "!", "?")) else ""
+
+
+def recovered_reply(meta, events, following=None, next_events=()):
+    """Review a previously accepted, played turn without changing the playback or QA decision."""
+    from echo_eval.judge.dialogue_links import device_hash, device_ms, scope, verified_response
+
+    start = meta.get("question_event_index")
+    if (type(start) is not int or not 0 <= start < len(events)
+            or (meta.get("asr_ownership") or {}).get("inferred")):
+        return "", ""
+    window = events[start:]
+    outputs = verified_response(meta, window)
+    if not outputs:
+        return "", ""
+    output = outputs[0]
+    link = meta["attribution"]["outputs"][0]
+    owner = scope(output)
+
+    def belongs(e):
+        return (e.get("event") == "TTS_TEXT" and scope(e) == owner
+                and isinstance(e.get("turn"), str) and device_hash(e["turn"]) == link["response_hash"])
+
+    rows = [e for e in window if belongs(e)]
+    if not rows or any(e.get("utterance") is None or e.get("request_turn") not in (None, "", link["asr_turn"])
+                       or e.get("complete") is not False or e.get("interrupted") for e in rows):
+        return "", ""
+    key = caption_key(rows[0])
+    if any(caption_key(e) != key or e.get("gap") or e.get("suppressed") for e in rows):
+        return "", ""
+    # An actual interruption during this answer is never a delayed follow-up.
+    if any(scope(e) == owner and e.get("event") in ("INTERRUPT_REQUESTED", "INTERRUPT_STOPPED", "ASR_FINAL")
+           and (type(e.get("record_seq")) is not int or e["record_seq"] > output["record_seq"]) for e in window):
+        return "", ""
+    later = [e for e in next_events if belongs(e)]
+    if later:
+        # v84 flushes a buffered snapshot, then emits the same text as an
+        # interrupted final when the next question triggers a playback stop.
+        boundary = (following or {}).get("question_device_start_ms")
+        if (type(boundary) is not int or not following.get("inherited_session")
+                or not following.get("question_playback_started") or following.get("case_id") != meta.get("case_id")
+                or following.get("turn") != meta["turn"] + 1 or boundary <= device_ms(outputs[-1])
+                or any(caption_key(e) != key or e.get("request_turn") not in (None, "", link["asr_turn"])
+                       for e in later)):
+            return "", ""
+        finals = [e for e in later if e.get("complete") is True and e.get("interrupted") is True]
+        snapshots = [e for e in later if e.get("complete") is False and not e.get("interrupted")
+                     and e.get("snapshot_reason") == "INTERRUPTED"]
+        text = _caption_revision(finals)
+        if (not text or text != _caption_revision(snapshots) or len(finals)+len(snapshots) != len(later)
+                or any((device_ms(e) or 0) < boundary for e in finals)):
+            return "", ""
+        first = min(e["record_seq"] for e in finals)
+        if min(e["record_seq"] for e in snapshots) <= outputs[-1]["record_seq"]:
+            return "", ""
+        stops = [e for e in next_events if scope(e) == owner and e.get("event") == "INTERRUPT_REQUESTED"
+                 and e.get("origin") == "cloud_playback_stop" and type(e.get("record_seq")) is int
+                 and max(s["record_seq"] for s in snapshots) < e["record_seq"] < first
+                 and (device_ms(e) or 0) >= boundary]
+        if len(stops) != 1 or any(scope(e) == owner and e.get("event") in ("ASR_FINAL", "TTS_FIRST_OUTPUT")
+                                  and e.get("record_seq", first) < first for e in next_events):
+            return "", ""
+        return text, "追问开始后收到上一轮带打断标记的终稿，与缓存的字幕快照一致"
+
+    # A short answer may finish generating before the first playback callback.
+    # Do not promote a stale fragment if the SDK reported a newer revision.
+    text = _caption_revision(rows)
+    if not text:
+        return "", ""
+    last = max(e["record_seq"] for e in rows)
+    if any(e.get("event") == "TTS_TEXT_PROGRESS" and scope(e) == owner and e.get("turn") == key[-1]
+           and e.get("record_seq", last+1) > last for e in window):
+        return "", ""
+    return text, "未见正常字幕终稿，采用已播完回复的末次非终稿字幕"

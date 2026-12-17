@@ -28,7 +28,7 @@ from echo_eval.judge import dialogue_session_mos as session_mos
 from echo_eval.judge.dialogue_reply_tail import mos_input
 from echo_eval.judge import dialogue_qa
 from echo_eval.judge.dialogue_table import open_report, write_table, character_counts
-from echo_eval.judge.dialogue_evidence import late_captions, drained_caption, interrupted_caption
+from echo_eval.judge.dialogue_evidence import late_captions, drained_caption, interrupted_caption, recovered_reply
 from echo_eval.judge.dialogue_wer import late_asr_note
 from echo_eval.judge.dialogue_evidence import asr_score, caption_index, final_reply, read_json, scored_clip, turn_directories
 from echo_eval.judge.model_config import DEFAULT_MODEL_PATH, ModelConfigError, load_vl_eval_config
@@ -420,7 +420,7 @@ def score_batch(batch, out, config, audio_profile, text_profile, follow=False, r
                 history = []
                 previous = {}
                 case_start = len(records)
-                for d,events,meta,extended in zip(directories,timelines,metas,captions):
+                for i,(d,events,meta,extended) in enumerate(zip(directories,timelines,metas,captions)):
                     dest = out/d.relative_to(batch)
                     dest.mkdir(parents=True,exist_ok=True)
                     path = dest/"metrics.json"
@@ -439,6 +439,7 @@ def score_batch(batch, out, config, audio_profile, text_profile, follow=False, r
                     except (OSError,ValueError,TypeError,KeyError):
                         asr = missing("无法解析本轮识别证据")
                     audio_caption = ""
+                    inferred_snapshot = False
                     try:
                         # Current captures have a case-end attribution review. Legacy
                         # captures keep their existing event-based reply association.
@@ -452,6 +453,7 @@ def score_batch(batch, out, config, audio_profile, text_profile, follow=False, r
                         if not reply:
                             reply = drained_caption(meta, extended)
                             if reply:
+                                inferred_snapshot = True
                                 reply_basis = "推定·本轮播放器排空与末次非终稿字幕"
                         if not reply:
                             audio_caption = mos_caption(meta,extended,prior_bots,all_captions)
@@ -472,10 +474,26 @@ def score_batch(batch, out, config, audio_profile, text_profile, follow=False, r
                     if not reply and r["timing"].get("local_drain_quiet_ms"):
                         reply = drained_caption(meta, extended, r["timing"])
                         if reply:
+                            inferred_snapshot = True
                             r.update(reply=reply, reply_basis="推定·播放器排空、录音尾静音与末次非终稿字幕")
                             audio_caption = ""
                     if with_qa:
                         dialogue_qa.annotate(r,meta,events)
+                    # Read-only case review after the playback and QA verdicts are final.
+                    original_reply = reply
+                    if not reply and dialogue_qa.successful(r):
+                        following = metas[i+1] if i+1 < len(metas) else None
+                        later = captions[i+1] if following else ()
+                        try:
+                            reply, detail = recovered_reply(meta, extended, following, later)
+                        except (KeyError, TypeError, ValueError):
+                            reply, detail = "", ""
+                        if reply:
+                            r.update(reply=reply, reply_basis="推定·" + detail)
+                    if reply and (inferred_snapshot or not original_reply):
+                        r["reply_anomaly"] = "未取得正常回复终稿，已使用推定字幕"
+                    elif not reply and dialogue_qa.successful(r):
+                        r["reply_anomaly"] = "缺少可核实的完整字幕，跳过文本评分"
                     r["interrupted_caption"] = interrupted_caption(meta,all_captions)
                     caption_hash = hashlib.sha256(audio_caption.encode()).hexdigest() if audio_caption else None
                     if report_only:
@@ -486,8 +504,8 @@ def score_batch(batch, out, config, audio_profile, text_profile, follow=False, r
                                 r[name] = missing("问答未成功")
                                 continue
                             same = old.get("question")==r["question"] and old.get("reply")==reply
-                            if name == "mos" and not reply:
-                                same = same and bool(caption_hash) and (old.get("mos") or {}).get("caption_sha256")==caption_hash
+                            if name == "mos" and not original_reply:
+                                same = old.get("question")==r["question"] and bool(caption_hash) and (old.get("mos") or {}).get("caption_sha256")==caption_hash
                             r[name] = (old.get(name) if same else None) or missing("待评")
                         write_atomic(path, r)
                         records.append(r)
@@ -511,7 +529,7 @@ def score_batch(batch, out, config, audio_profile, text_profile, follow=False, r
                     else:
                         r["text"] = missing("缺少可归属的完整回复或问句")
                     write_atomic(path,dict(r,mos=old.get("mos",{})))
-                    if not (reply or audio_caption):
+                    if not (original_reply or audio_caption):
                         r["mos"] = missing("缺少可归属的播报字幕")
                     else:
                         try:
@@ -519,7 +537,7 @@ def score_batch(batch, out, config, audio_profile, text_profile, follow=False, r
                             clip_path = dest/"reply.wav"
                             with open_report(clip_path, binary=True) as tmp:
                                 tmp.write(wav)
-                            payload = mos_input(reply or audio_caption,bounds)
+                            payload = mos_input(original_reply or audio_caption,bounds)
                             if audio_caption:
                                 payload["字幕说明"] = "仅有本轮最新非终稿字幕，仅作辅助。只评实际录音的清晰度、自然度及可核实的读音，字幕差异或缺失不扣分。"
                                 bounds["end_basis"] += " · 推定字幕（非终稿）"

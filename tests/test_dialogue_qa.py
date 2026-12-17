@@ -162,3 +162,44 @@ def test_followup_requires_owned_playback_and_acoustic_silence():
     assert not drained_caption(meta, rows)
     assert drained_caption(meta, rows, dict(local_drain_quiet_ms=2000)) == "回答。"
     assert not drained_caption(meta, rows+[dict(caption, interrupted=True)], dict(local_drain_quiet_ms=2000))
+
+
+def test_delayed_followup_final_needs_matching_snapshot_and_stop_after_question():
+    from echo_eval.judge.dialogue_evidence import recovered_reply
+    meta, final, output, caption = evidence()
+    meta.update(question_event_index=0, case_id="38")
+    meta["attribution"].update(status="window", asr_turns=["user"])
+    rows = [final, output, dict(caption, text="银行")]
+    following = dict(turn=2, case_id="38", inherited_session=True,
+                     question_device_start_ms=8000, question_playback_started=True)
+    stamp = "1970-01-01 00:00:09.000 +0000"
+    snap = dict(caption, text="银行报价。", record_seq=4, snapshot_reason="INTERRUPTED")
+    stop = dict(output, event="INTERRUPT_REQUESTED", origin="cloud_playback_stop", record_seq=5, time=stamp)
+    late = dict(caption, text="银行报价。", record_seq=6, revision=3,
+                complete=True, interrupted=True, time=stamp)
+    later = [snap,stop,late]
+    text, reason = recovered_reply(meta, rows, following, later)
+    assert text == "银行报价。" and "追问" in reason
+    for change in (dict(turn=3), dict(case_id="x"), dict(inherited_session=False),
+                   dict(question_device_start_ms=9100), dict(question_playback_started=False)):
+        assert not recovered_reply(meta, rows, dict(following, **change), later)[0]
+    for bad in ([snap,late], [snap,dict(stop,origin="local"),late],
+                [snap,dict(stop,time=output["time"]),late], [snap,stop,dict(late,parts=2)],
+                [snap,stop,dict(late,turn="other")], [dict(snap,session_id="other"),stop,late],
+                [snap,stop,dict(late,text="不同。")], [snap,stop,dict(late,gap=True)]):
+        assert not recovered_reply(meta, rows, following, bad)[0]
+    assert not recovered_reply(meta, rows+[dict(stop, record_seq=3)], following, later)[0]
+
+
+def test_preplay_snapshot_requires_same_player_and_no_newer_text_progress():
+    from echo_eval.judge.dialogue_evidence import recovered_reply
+    meta, final, output, caption = evidence()
+    meta.update(question_event_index=0)
+    meta["attribution"].update(status="window", asr_turns=["user"])
+    head = dict(caption, text="约25克。", record_seq=1)
+    assert recovered_reply(meta, [head,output])[0] == "约25克。"
+    for change in (dict(part=2,parts=2), dict(text="约25"), dict(turn="other"),
+                   dict(run="other"), dict(interrupted=True), dict(request_turn="other")):
+        assert not recovered_reply(meta, [dict(head,**change),output])[0]
+    progress = dict(head,event="TTS_TEXT_PROGRESS",record_seq=3)
+    assert not recovered_reply(meta,[head,output,progress])[0]
