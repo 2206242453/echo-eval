@@ -3,7 +3,7 @@ import { registerHooks } from "node:module";
 import { test } from "node:test";
 
 const hooks = registerHooks({resolve(specifier, context, next) {
-  return next(specifier === "./beijing-time" ? specifier + ".ts" : specifier, context);
+  return next(["./beijing-time","./dialogue-original"].includes(specifier) ? specifier + ".ts" : specifier, context);
 }});
 const {keyLog} = await import("../src/lib/dialogue-key-log.ts");
 hooks.deregister();
@@ -68,4 +68,38 @@ test("half-ms offsets round to even like the QA report, including early events",
   assert.equal(delta(1370),3752);
   assert.equal(delta(1371),3752);
   assert.equal(delta(6000),-878);
+});
+
+test("show the actual text, reference the final behind playback, and only use explicit user IDs", () => {
+  const events = [event(617,"ASR_FINAL",{turn:"u",text:"今天我准备陪我妈去日本。"}),
+    event(622,"TTS_FIRST_OUTPUT",{request_turn:"u"}),
+    event(623,"TTS_TEXT",{part:1,parts:2,text:"祝你们"}),
+    event(624,"TTS_TEXT",{part:2,parts:2,text:"旅途愉快"})];
+  const {rows,user} = log(events);
+  assert.equal(user,"");
+  assert.equal(rows[0].text,events[0].text);
+  assert.match(rows[1].detail,/对应识别终稿 #617/);
+  assert.equal(rows[2].text,"祝你们旅途愉快");
+  assert.equal(log([event(1,"ASR_FINAL",{user_id:123})]).user,"123");
+});
+
+test("keep original key lines verbatim, scope late captions and leave scoring events intact", async t => {
+  const {readOriginal} = await import("../src/lib/dialogue-original.ts");
+  const fs = await import("node:fs");
+  const os = await import("node:os");
+  const path = await import("node:path");
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),"dialogue-"));
+  t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  const final=event(1,"ASR_FINAL",{run:"a",clock_offset_ms:undefined,text:"问句"});
+  const late={...final,event:"TTS_TEXT",record_seq:2,text:"收到"};
+  const timeline=[{...final,clock_offset_ms:5000}];
+  const events=timeline.slice();
+  assert.equal(readOriginal(dir,events).size,0);
+  const line = e => "12-17 18:01:02.003  123  456 I AISF_VOICE_TIMING: " + JSON.stringify(e);
+  fs.writeFileSync(path.join(dir,"s50-events.log"),["system",...[{...final,text:"wrong"},final,final,
+    {...late,token:"secret"},{...late,utterance:1},{...late,run:"b"},{...late,session_id:"other"},late].map(line)].join("\r\n"));
+  const result=keyLog(events,meta,1,new Map(),readOriginal(dir,events));
+  assert.deepEqual(result.originals,[line(final),line(late)]);
+  assert.equal(timeline.length,1);
+  assert.equal(result.rows[1].text,"收到");
 });

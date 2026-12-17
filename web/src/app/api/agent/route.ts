@@ -448,7 +448,7 @@ export async function PUT(req: Request) {
   const taskImage = agentTask && caseId === "agent-task" ? agentTaskImagePath(job, name) : null;
   const batchFile = voice && /^batch\/(?:summary\.json|turn_results\.csv|batch_results\.csv|quality\/(?:turns\.csv|turns\.html|ASR待复核\.csv|summary\.json))$/.test(name);
   const permitted = agentTask ? taskImage !== null && !empty
-    : voice ? name === "capture.mp4" || name === "capture-status.json" || batchFile || /^(?:turn-\d+\/)?(?:voice\.json|timeline\.json|steps\/microphone\.wav)$/.test(name)
+    : voice ? name === "capture.mp4" || name === "capture-status.json" || batchFile || /^(?:turn-\d+\/)?(?:voice\.json|timeline\.json|s50-events\.log|steps\/microphone\.wav)$/.test(name)
     : evidenceNames.test(name);
   if (!caseId || caseId.length > 250 || !permitted || name.includes("..") ||
       (!req.body && !empty) || !/^[a-f0-9]{64}$/.test(sha)) {
@@ -459,7 +459,7 @@ export async function PUT(req: Request) {
   fs.mkdirSync(path.dirname(target), { recursive: true });
   let bytes = 0;
   let signature = Buffer.alloc(0);
-  const byteLimit = agentTask ? maxAgentTaskImageBytes : maxFileBytes;
+  const byteLimit = agentTask ? maxAgentTaskImageBytes : name.endsWith("s50-events.log") ? 1024 * 1024 : maxFileBytes;
   const hash = createHash("sha256");
   try {
     const source = req.body ? Readable.fromWeb(req.body as Parameters<typeof Readable.fromWeb>[0]) : Readable.from([]);

@@ -19,6 +19,7 @@ from pathlib import Path, PurePosixPath
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urlencode, urlsplit
 
+from echo_eval.dialogue_log import upload_original_lines
 from echo_eval.cloud_env_check import inspect_agent_environment
 from echo_eval.cloud_model_proxy import local_model_proxy
 from echo_eval.cloud_transport import AgentTLSError, WebSocketRpc, agent_origin
@@ -227,6 +228,11 @@ def case_rows(client: CloudClient, job: dict, folder: Path, progress: dict, done
                         oversized.append(rel.as_posix())
                     else:
                         client.upload(job, case_id, upload_name, file)
+                        if job.get("taskType") == "dialogue-voice" and file.name == "timeline.json":
+                            try:
+                                upload_original_lines(client, job, case_id, upload_name, file)
+                            except OSError as error:
+                                agent_log(f"APP 关键原行未回传（{type(error).__name__}），保留时间线。", level="WARN")
         if oversized:
             result["evidence_warning"] = f"以下证据超过上传上限，已保存在现场：{', '.join(oversized)}"
         status = row["status"]
