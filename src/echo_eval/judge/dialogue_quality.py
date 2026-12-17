@@ -454,7 +454,7 @@ def score_batch(batch, out, config, audio_profile, text_profile, follow=False, r
                             if reply:
                                 reply_basis = "推定·本轮播放器排空与末次非终稿字幕"
                         if not reply:
-                            audio_caption = mos_caption(meta,extended,prior_bots)
+                            audio_caption = mos_caption(meta,extended,prior_bots,all_captions)
                         prior_bots.update((e.get("session_id"),e.get("turn")) for e in events
                                           if e.get("event")=="TTS_TEXT")
                     except (OSError,ValueError,TypeError,KeyError):

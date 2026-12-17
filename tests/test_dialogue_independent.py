@@ -242,3 +242,19 @@ def test_qwen_suffix_does_not_move_the_latency_origin_or_hide_a_possible_overlap
     for audio, score, hint in ((ref,.6,2400), (ref,.8,None), (ref,.8,400),
                                (ref+[200]*30,.8,2400), ([0]*130,.8,2400)):
         assert _reply_search_start(result, audio, 500, 1500, score, hint) == 1500
+
+
+def test_mos_separates_delayed_captions_by_verified_player_hash():
+    from echo_eval.judge.dialogue_independent import mos_caption
+    from echo_eval.judge.dialogue_links import device_ms, device_hash
+    output = dict(event(3,"","TTS_FIRST_OUTPUT"),request_turn="u",output_epoch=3)
+    link = dict(output, source_turn=1, asr_turn="u", response_hash=device_hash("b"), output_ms=device_ms(output))
+    m = dict(row(),match_status="matched",tts_first_output=True,asr_turn="u",
+             attribution=dict(outputs=[link], status="window", asr_turns=["u"]))
+    head = dict(event(2,"明天","TTS_TEXT","b"),complete=False)
+    old = dict(head, turn="older", record_seq=1, text="上一问。")
+    late = dict(head, record_seq=4, revision="3", text="明天多云。")
+    assert mos_caption(m,[old,head,output],set(),[late,dict(late,run="other",text="错")]) == "明天多云。"
+    assert mos_caption(m,[old,head,output],set(),[dict(late,interrupted=True)]) == "明天"
+    assert not mos_caption(m,[old,output],set(),[late])
+    assert not mos_caption(m,[old,head,dict(output,session_id="other")],set(),[late])

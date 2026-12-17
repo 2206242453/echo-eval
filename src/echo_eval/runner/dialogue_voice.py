@@ -1965,7 +1965,10 @@ def capture_multi(args, case, index, directory, seen, monitor, before_wake, on_c
                 ready, basis = body_playback_decision(body_events, wake, previous_turn_keys, device_question_ms,
                                                       fields, latest_interaction_ms, signals, quiet, last_busy_ms,
                                                       interactions, association, handoff_reference)
-                if not ready and schedule_wait == 0:
+                # Device idle can predate the collector's first quiet sample.
+                # Finish the identified player's quiet window before falling back
+                # to an unowned handoff that cannot support a playback verdict.
+                if not ready and schedule_wait == 0 and not association.get("asr_turn"):
                     ready = True
                     association = {"handoff_only": True}
                     basis = f"同会话输入就绪、播放空闲且连续 {quiet_seconds} 秒无新活动，仅放行下一问"

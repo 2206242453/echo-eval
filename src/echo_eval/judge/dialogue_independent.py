@@ -231,7 +231,7 @@ def partial_text(meta, events):
     return candidates[-1]["text"]
 
 
-def mos_caption(meta, events, prior):
+def mos_caption(meta, events, prior, case_captions=()):
     """A non-final caption is a pronunciation aid only, never a text answer."""
     review = meta.get("attribution") or {}
     linked = review.get("outputs") or []
@@ -242,6 +242,27 @@ def mos_caption(meta, events, prior):
         return ""
     rows = window(meta, events)
     bot = [e for e in rows if e.get("event") == "TTS_TEXT"]
+    # A v84 player can flush the previous subtitle at the next question.
+    # Match only a bot already observed in this window and verified by the
+    # same request, session, process and playback hash. This is an audio aid.
+    from echo_eval.judge.dialogue_links import device_hash, scope, verified_response
+    verified = verified_response(meta, events[meta["question_event_index"]:] if rows else [])
+    if verified:
+        owner = scope(verified[0])
+        def ours(e):
+            return (scope(e) == owner and isinstance(e.get("turn"),str)
+                    and device_hash(e["turn"]) == linked[0]["response_hash"])
+        bot = [e for e in bot if ours(e)]
+        if bot:
+            seen = {e.get("record_seq") for e in bot}
+            for e in case_captions:
+                seq = e.get("record_seq")
+                if (type(seq) is int and seq not in seen and e.get("event") == "TTS_TEXT"
+                        and ours(e) and e.get("complete") is False
+                        and not any(e.get(k) for k in ("gap","suppressed","interrupted","afterAudioClosed"))):
+                    bot.append(e)
+                    seen.add(seq)
+            bot.sort(key=lambda e:e.get("record_seq") or 0)
     if not bot or any(e.get("complete") for e in bot):
         return ""
     last = bot[-1]
