@@ -203,3 +203,20 @@ def test_preplay_snapshot_requires_same_player_and_no_newer_text_progress():
         assert not recovered_reply(meta, [dict(head,**change),output])[0]
     progress = dict(head,event="TTS_TEXT_PROGRESS",record_seq=3)
     assert not recovered_reply(meta,[head,output,progress])[0]
+
+
+def test_latest_caption_on_close_can_use_scoped_bot_when_player_utterance_advanced(tmp_path):
+    from echo_eval.judge.dialogue_evidence import recovered_reply
+    meta, _, output, caption = evidence()
+    meta.update(question_event_index=0)
+    meta["attribution"].update(status="window", asr_turns=["user"])
+    rows = [dict(caption, text="约24.69", record_seq=1, utterance=1), output]
+    closing = dict(caption, text="约24.69克。", record_seq=4, utterance=1, revision=3)
+    def recover(record):
+        (tmp_path/"s50-timing.log").write_text("AISF_VOICE_TIMING: "+json.dumps(record))
+        assert not late_captions(tmp_path, rows)
+        return recovered_reply(meta, rows, directory=tmp_path)[0]
+    assert recover(closing) == "约24.69克。"
+    for changes in (dict(utterance=3), dict(turn="other"), dict(run="other"), dict(session_id="other"),
+                    dict(request_turn="other"), dict(interrupted=True), dict(parts=2), dict(gap=True)):
+        assert not recover(dict(closing, **changes))

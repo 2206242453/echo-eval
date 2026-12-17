@@ -248,7 +248,7 @@ def scored_clip(directory, meta, timing):
     return buf.getvalue(),dict(start_ms=start,end_ms=end,source="microphone.wav",end_basis=basis)
 
 
-def late_captions(directory, events):
+def late_captions(directory, events, *, bot_key=None):
     """Read v2 captions emitted after the per-turn marker without extending the ASR window."""
     from echo_eval.judge.dialogue_links import scope
     outputs = {(scope(e), e.get("utterance")) for e in events if e.get("event") == "TTS_FIRST_OUTPUT"
@@ -266,7 +266,11 @@ def late_captions(directory, events):
                 if "TTS_TEXT" not in line:
                     continue
                 event = timing_event(line)
-                if not event or event.get("event") != "TTS_TEXT" or (scope(event),event.get("utterance")) not in outputs:
+                if not event or event.get("event") != "TTS_TEXT":
+                    continue
+                # A continuation can advance the player utterance counter. Only
+                # extend a bot identity already verified by the playback hash.
+                if (scope(event), event.get("utterance")) not in outputs and caption_key(event) != bot_key:
                     continue
                 key = event.get("run"), event.get("record_seq")
                 if key not in seen and type(key[1]) is int:
@@ -351,8 +355,8 @@ def _caption_revision(rows):
     return text if text.endswith(("。", "！", "？", ".", "!", "?")) else ""
 
 
-def recovered_reply(meta, events, following=None, next_events=()):
-    """Review a previously accepted, played turn without changing the playback or QA decision."""
+def recovered_reply(meta, events, following=None, next_events=(), *, directory=None, delayed_only=False):
+    """Return an attributed candidate. Only the caller can admit it to text scoring."""
     from echo_eval.judge.dialogue_links import device_hash, device_ms, scope, verified_response
 
     start = meta.get("question_event_index")
@@ -412,6 +416,14 @@ def recovered_reply(meta, events, following=None, next_events=()):
             return "", ""
         return text, "追问开始后收到上一轮带打断标记的终稿，与缓存的字幕快照一致"
 
+    if delayed_only:
+        return "", ""
+    if directory is not None and key[4] not in {e.get("utterance") for e in outputs}:
+        extra = late_captions(directory, events, bot_key=key)
+        rows += [e for e in extra if caption_key(e) == key]
+        if any(e.get("complete") is not False or e.get("interrupted")
+               or e.get("request_turn") not in (None, "", link["asr_turn"]) for e in rows):
+            return "", ""
     # A short answer may finish generating before the first playback callback.
     # Do not promote a stale fragment if the SDK reported a newer revision.
     text = _caption_revision(rows)

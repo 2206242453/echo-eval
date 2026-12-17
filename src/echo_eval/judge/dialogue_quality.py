@@ -481,20 +481,28 @@ def score_batch(batch, out, config, audio_profile, text_profile, follow=False, r
                         dialogue_qa.annotate(r,meta,events)
                     # Read-only case review after the playback and QA verdicts are final.
                     original_reply = reply
-                    if not reply and dialogue_qa.successful(r):
+                    r["interrupted_caption"] = interrupted_caption(meta,all_captions)
+                    pending_end = r.get("qa", {}).get("reason") == "播完未确认"
+                    if not reply and (dialogue_qa.successful(r) or pending_end):
                         following = metas[i+1] if i+1 < len(metas) else None
                         later = captions[i+1] if following else ()
                         try:
-                            reply, detail = recovered_reply(meta, extended, following, later)
+                            candidate, detail = recovered_reply(meta, extended, following, later,
+                                                                directory=d, delayed_only=pending_end)
                         except (KeyError, TypeError, ValueError):
-                            reply, detail = "", ""
-                        if reply:
+                            candidate, detail = "", ""
+                        if candidate and dialogue_qa.successful(r):
+                            reply = candidate
                             r.update(reply=reply, reply_basis="推定·" + detail)
+                        elif candidate and pending_end:
+                            r["interrupted_caption"] = candidate
                     if reply and (inferred_snapshot or not original_reply):
                         r["reply_anomaly"] = "未取得正常回复终稿，已使用推定字幕"
                     elif not reply and dialogue_qa.successful(r):
                         r["reply_anomaly"] = "缺少可核实的完整字幕，跳过文本评分"
-                    r["interrupted_caption"] = interrupted_caption(meta,all_captions)
+                    elif not reply and pending_end:
+                        r["reply_anomaly"] = ("字幕带打断标记，播完未确认，仅供复核" if r["interrupted_caption"]
+                                              else "播完未确认，未取得可评分的完整字幕")
                     caption_hash = hashlib.sha256(audio_caption.encode()).hexdigest() if audio_caption else None
                     if report_only:
                         if old and (old.get("case_id"),old.get("turn")) != (case,turn):
