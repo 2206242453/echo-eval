@@ -13,11 +13,14 @@ from typing import Any, BinaryIO, Callable
 from echo_eval.config import AppConfig, load_config
 from echo_eval.device.adb import AdbClient, AdbError
 from echo_eval.device.launch_ads import foreground_package
+from echo_eval.device.playback_speed import MANGO_PACKAGE, PLAYBACK_SPEED_GUIDE, read_mango_playback
 from echo_eval.judge.client import JudgeClientError, chat_vision
 from echo_eval.judge.gui_poll import encode_image
 from echo_eval.judge.model_config import ModelConfigError, load_vl_eval_config
 from echo_eval.judge.schema import parse_json_content
-from echo_eval.runner.agent_coverage import CoverageError, ModelResponseError, run_coverage
+from echo_eval.runner.agent_coverage import (
+    CoverageError, ModelResponseError, PlaybackReader, begin_playback_check, run_coverage,
+)
 from echo_eval.runner.agent_scope import configured_agent_apps, resolve_agent_scope
 from echo_eval.stimulus.audio import AudioPlayError, play_audio_file
 from echo_eval.stimulus.tts import DEFAULT_EDGE_VOICE, TtsError, synthesize_with_library
@@ -44,10 +47,10 @@ PLAN_PROMPT = """[S50_TASK_PLAN]
 
 STEP_VERIFY_PROMPT = """[S50_STEP_VERIFY]
 你是 S50 的逐步验证器。第一张是下发前截图，第二张是当前尝试的下发后截图。
-根据原任务、这一步的语料和 expected，判断第二张截图是否能证明这一步已经成功。只验证本步骤。
-只返回 JSON 对象 {"achieved":true 或 false,"reason":"截图里支持结论的具体证据"}。
+根据原任务、这一步的语料和 expected，优先通过第二张截图判断这一步是否成功。只验证本步骤。
+只返回 JSON 对象 {"achieved":true 或 false,"reason":"支持结论的具体证据"}。
 无证据、加载中、权限或付费弹窗、点进错误目标都判 false。滚动广告、字幕和时钟变化不能单独证明成功。
-播放类需看到正确的节目和播放状态；设置倍速需看到播放器的倍率显示或选中项。
+播放类需看到正确的节目和播放状态。设置倍速先看播放器的倍率显示或选中项。
 """
 
 TASK_VERIFY_PROMPT = """[S50_TASK_VERIFY]
@@ -105,6 +108,7 @@ def run_task(
     send_text: Callable[[str], None],
     ask: Ask,
     emit: Emit,
+    read_playback: PlaybackReader | None = None,
     sleep: Callable[[float], None] = time.sleep,
 ) -> None:
     """Send each generated utterance once and verify it against up to four fresh screenshots."""
@@ -123,7 +127,7 @@ def run_task(
     capture(initial_image)
     current_image = initial_image
     _event(emit, "screenshot", step=0, image=current_image.name, elapsedMs=_elapsed_ms(task_start))
-    completed_steps: list[dict[str, str]] = []
+    completed_steps: list[dict[str, Any]] = []
 
     for step in range(1, MAX_STEPS + 2):
         if stop_requested():
@@ -135,7 +139,10 @@ def run_task(
         action = plan.get("action")
         if action == "finish":
             evidence = [current_image] if current_image == initial_image else [initial_image, current_image]
-            achieved, reason = _verify(ask, TASK_VERIFY_PROMPT, context, evidence)
+            prompt = TASK_VERIFY_PROMPT
+            if any("device_state" in result for result in completed_steps):
+                prompt += "\n按 completedSteps 中各步对应的设备读数核对倍速。\n" + PLAYBACK_SPEED_GUIDE
+            achieved, reason = _verify(ask, prompt, context, evidence)
             if stop_requested():
                 return
             _event(
@@ -160,6 +167,9 @@ def run_task(
         _event(emit, "step", step=step, utterance=utterance, expected=expected)
         if stop_requested():
             return
+        playback = begin_playback_check(read_playback, utterance, expected)
+        if stop_requested():
+            return
         dispatch_start = time.monotonic()
         send_text(utterance)
         _event(emit, "dispatch", step=step, elapsedMs=_elapsed_ms(dispatch_start))
@@ -178,10 +188,15 @@ def run_task(
             )
             if stop_requested():
                 return
+            prompt = STEP_VERIFY_PROMPT
+            step_context: dict[str, Any] = {"utterance": utterance, "expected": expected}
+            if playback:
+                prompt += "\n" + PLAYBACK_SPEED_GUIDE
+                step_context["device_state"] = playback()
+                if stop_requested():
+                    return
             achieved, reason = _verify(
-                ask, STEP_VERIFY_PROMPT,
-                {"task": task, "utterance": utterance, "expected": expected, "attempt": attempt},
-                [before, current_image],
+                ask, prompt, {"task": task, **step_context, "attempt": attempt}, [before, current_image],
             )
             _event(
                 emit, "verification", step=step, attempt=attempt, image=current_image.name,
@@ -190,7 +205,7 @@ def run_task(
             if stop_requested():
                 return
             if achieved:
-                completed_steps.append({"utterance": utterance, "expected": expected, "reason": reason})
+                completed_steps.append({**step_context, "reason": reason})
                 break
         else:
             _event(
@@ -358,6 +373,11 @@ def _execute(args: argparse.Namespace, emit: Emit) -> int:
         def ask(prompt: str, context: dict[str, Any], images: list[Path]) -> dict[str, Any]:
             return _ask_vision(model_cfg, prompt, context, images, emit=emit)
 
+        def read_playback(package: str = MANGO_PACKAGE) -> dict[str, Any] | None:
+            if foreground_package(adb, timeout=2) != package:
+                return None
+            return read_mango_playback(adb, package)
+
         if "scope" in payload:
             state = adb.device_state()
             if not state or not state.ok:
@@ -375,12 +395,16 @@ def _execute(args: argparse.Namespace, emit: Emit) -> int:
                     capture=capture, send_text=send_text, prepare_utterance=prepare_utterance, ask=ask, emit=emit,
                     in_scope=lambda: foreground_package(adb, timeout=3) == scope.package,
                     follow_subpages=payload.get("scope") != "home",
+                    read_playback=lambda: read_playback(scope.package),
                     device_time=adb.device_system_time, read_secperf_log=adb.read_secperf_log,
                     goal=goal.strip(), text_mode=text_mode,
                 )
         else:
             task = _required_text(payload.get("task"), "用户任务", 2000)
-            run_task(task, args.run_dir, capture=capture, send_text=adb.send_sec_control_text, ask=ask, emit=emit)
+            run_task(
+                task, args.run_dir, capture=capture, send_text=adb.send_sec_control_text, ask=ask, emit=emit,
+                read_playback=read_playback,
+            )
     except JudgeClientError:
         _event(
             emit, "result", outcome="error", elapsedMs=_elapsed_ms(started),

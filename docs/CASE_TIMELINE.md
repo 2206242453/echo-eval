@@ -35,7 +35,7 @@
 |------|--------|--------------|----------|
 | 1. 准备 | 建目录、连 ADB | 通常不足 1s | 否 |
 | 2. TTS 合成 | 各步先合成 `.wav`（**尚未播放**） | 视句数 / SAPI，约数秒 | 否 |
-| 3. 开录 | 启动 `screenrecord`，计划时长见 §3 | — | **开始** |
+| 3. 开录 | 启动 scrcpy 或 ADB screenrecord，计划时长见 §3 | — | **开始** |
 | 4. head | 开录后空等 `head_delay_sec`（默认 **1s**） | 1s | 是 |
 | 5. 播报循环 | 每步：播 wav → 句后采图（ASR+时延）∥主机麦 MOS → 再补足「等待时间」 | Σ(语音时长 + max(wait, 各指标窗)) | 是 |
 | 6. tail | 最后一条语料的观察窗口结束后，按 `tail_sec` 额外录制 | 默认 **0s** | 是 |
@@ -46,7 +46,7 @@
 
 ### 样例：`demo_weather_001`（`cases/examples/sample_weather.csv`）
 
-表内两步等待分别为 2s、3s：
+假设关闭唤醒和各项评测等待，表内两步等待分别为 2 秒和 3 秒。
 
 ```
 t=0       开录
@@ -54,7 +54,7 @@ t=0 ~ 1   head（静默，默认 1s）
 t≈1       播「小艺小艺」 → 语音时长 d1
           再等 2s（表「等待时间」）
           播「今天西安天气怎么样」 → d2
-          再等 3s
+          末句至少观察 8s（覆盖表内的 3s）
           发出停录信号，等 MP4 写完（默认 tail 为 0）
 随后       pull → Home（再等约 2s）→ 入评判队列 / 开下一条
 ```
@@ -63,21 +63,24 @@ t≈1       播「小艺小艺」 → 语音时长 d1
 
 ## 3. 录屏计划时长
 
-开录前按已合成的 wav 计算：
+开录前根据已合成的语音时长、唤醒和各项等待计算预计时长。
 
 ```text
-duration_sec = max(5, ceil( head + Σ(d_i + wait_i) + tail + 2 ))
+planned_duration_sec = max(5, ceil(head + wake + Σ(d_i + wait_i) + tail + buffer))
 ```
 
 | 符号 | 来源 | 默认 |
 |------|------|------|
 | `head` | `run.head_delay_sec` | 1 |
 | `d_i` | 第 i 句 wav 时长 | — |
-| `wait_i` | 表「等待时间」列；缺省用 `run.step_wait_sec` | 3 |
+| `wake` | 每次唤醒的语音和等待预算之和 | 按唤醒配置 |
+| `wait_i` | 取表内等待或默认值与启用的各项观察窗口的最大值 | 步间默认 3 秒，语音末句至少 8 秒 |
 | `tail` | `run.tail_sec` | 0 |
-| `+2` | 固定缓冲 | 2 |
+| `buffer` | 设备读写和音量设置的预留时间 | 按步骤数计算 |
 
-计划时长是录屏上限。最后一条语料的观察窗口结束后，按 `tail` 补足可选的录制时间，再主动停录。
+秒控语音在末句播放器返回时启动单调计时。即使关闭所有评测等待，也至少观察 8 秒。已等待的时间计入这 8 秒。例如，12 秒的时延窗口和 2 秒的额外录制会至少等待 14 秒。文字接口与主对话沿用各自的停录规则。
+
+scrcpy 的语音录屏上限 `recording_limit_sec` 在计划时长外预留 60 秒，并为每次启用的唤醒截图评判预留一次模型超时。正常执行时，Agent 在观察和额外录制完成后主动停录。额外预留的预算不会增加正常等待。
 
 **录屏覆盖范围** = head + 全部播报与步间等待 + tail。  
 **不含**：TTS 合成、pull、Home、抽帧、评判。
@@ -143,6 +146,7 @@ Web 控制台「当前任务」用两条进度条区分：**设备** / **评判*
 | `steps/step_XX.wav` | 合成语音（开录前生成） |
 | `capture.mp4` | 设备录屏（head～tail） |
 | `timeline.json` | `record_started_at`、`planned_duration_sec`、每步 `play_offset_sec` / `duration_sec` / `wait_sec` |
+| `timeline.json` 的 `recording_stop` | `play_returned_at_host`、`request_at_host`、`finalized_at_host` 分别记录笔记本上的末句播放返回、请求停录和收尾完成时间。查看 `wait_after_play_sec` 可得到从播放返回到请求停录的实际等待秒数。若 `ended_early` 为真，视频可能已提前结束。 |
 | `frames/` | 评判用抽帧（异步，在 pull 之后后台生成） |
 | `evaluation.json` / `report.md` | 评判结果（异步完成时间晚于设备结束） |
 

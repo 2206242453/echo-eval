@@ -10,6 +10,8 @@ from echo_eval.judge.client import JudgeClientError, chat_vision
 from echo_eval.judge.gui_poll import encode_image
 from echo_eval.judge.model_config import load_vl_eval_config
 
+WAKE_CHECK_TIMEOUT_LIMIT_SEC = 180
+
 
 def evaluate_wake_images(
     before_path: Path | str,
@@ -85,7 +87,7 @@ def evaluate_wake_images(
             messages,
             temperature=0.0,
             max_tokens=512,
-            timeout_sec=min(180.0, timeout),
+            timeout_sec=min(WAKE_CHECK_TIMEOUT_LIMIT_SEC, timeout),
         )
     except JudgeClientError as e:
         return {

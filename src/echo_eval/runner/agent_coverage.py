@@ -7,9 +7,10 @@ import time
 from dataclasses import asdict, dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Optional
 
 from echo_eval.device.adb import AdbError
+from echo_eval.device.playback_speed import PLAYBACK_SPEED_GUIDE, is_playback_speed_step
 from echo_eval.device.secperf import summarize_secperf
 from echo_eval.runner.agent_action_queue import ActionQueue, ActionView, Candidate, QueuedAction
 from echo_eval.runner.agent_utterances import (
@@ -77,7 +78,7 @@ action=search 时，核对与搜索词对应的结果条目或明确的无结果
 samePage 表示操作后仍是同一页面和同一页签，区域滚动本身不算切页。
 viewChange 用 same 表示原待测控件仍可复用，包括轮播、时钟或选中状态变化；用 content 表示同一页签出现新的可操作控件或滑动后的新内容；用 page 表示进入新页面、切换页签或出现带新交互控件的弹窗。滑动露出新条目时应填 content。
 如果 viewChange 为 same 且 pendingCandidates 里有仍然可见的目标，可以按你的判断从该清单选择一个未测目标，把它的 id 填到 nextCandidateId。优先尝试不同的控件功能。没有合适目标时省略该字段。
-返回 JSON 对象 {"outcome":"passed/failed/inconclusive","samePage":true 或 false,"viewChange":"same/content/page","nextCandidateId":"可选","reason":"两张截图里的具体证据"}。
+返回 JSON 对象 {"outcome":"passed/failed/inconclusive","samePage":true 或 false,"viewChange":"same/content/page","nextCandidateId":"可选","reason":"本次判定的具体证据"}。
 
 """ + PLAYER_VERIFY_GUIDE
 
@@ -91,7 +92,7 @@ GOAL_DISCOVERY = """
 """
 
 GOAL_VERIFY = """
-结合 goal、goalHistory、当前动作和两张截图，额外返回布尔值 goalReached。只有截图证据支持用户要求的完整目标已完成时才为 true。
+结合 goal、goalHistory、当前动作和两张截图，额外返回布尔值 goalReached。只有按本步验证规则能确认用户要求的完整目标已完成时才为 true。
 对于需要点击目标的任务，只找到目标、切换模块、滑动或唤出控件不算完成。若目标要求点击艺术字，须确认操作的是符合任务要求的艺术字。操作前的截图有同字样普通文字时，该点击没有达成目标。
 """
 
@@ -109,6 +110,29 @@ _CLICK_PRIORITY = {"text": 1, "icon": 2, "position": 3}
 Event = dict[str, Any]
 Emit = Callable[[Event], None]
 Ask = Callable[[str, dict[str, Any], list[Path]], dict[str, Any]]
+PlaybackReader = Callable[[], Optional[dict[str, Any]]]
+PlaybackEvidence = Callable[[], dict[str, Any]]
+
+
+def begin_playback_check(reader: PlaybackReader | None, *texts: str) -> PlaybackEvidence | None:
+    """Keep the pre-command sample fixed and refresh the readback on each verification."""
+    if reader is None or not is_playback_speed_step(*texts):
+        return None
+
+    def sample() -> dict[str, Any] | None:
+        try:
+            return reader()
+        except (AdbError, OSError):
+            return {"speed": None, "status": "error"}
+
+    before = sample()
+    if before is None:  # Unscoped tasks can be controlling a different player.
+        return None
+
+    def read_pair() -> dict[str, Any]:
+        return {"before": {"mango_playback": before}, "after": {"mango_playback": sample()}}
+
+    return read_pair
 
 
 class CoverageError(RuntimeError):
@@ -335,6 +359,7 @@ def run_coverage(
     goal: str = "",
     text_mode: bool = True,
     prepare_utterance: Callable[[str], None] | None = None,
+    read_playback: PlaybackReader | None = None,
     device_time: Callable[[], datetime] | None = None,
     read_secperf_log: Callable[[], str] | None = None,
     sleep: Callable[[float], None] = time.sleep,
@@ -506,7 +531,7 @@ def run_coverage(
 
     def verify(
         step: int, candidate: Candidate, before: Path, dispatched: float, pending_candidates: list[QueuedAction],
-        mark_video_tap_start: Callable[[], None],
+        mark_video_tap_start: Callable[[], None], playback: PlaybackEvidence | None,
     ) -> Verification:
         current = before
         outcome = "inconclusive"
@@ -520,6 +545,7 @@ def run_coverage(
             "pendingCandidates": [describe(item) for item in pending_candidates[:20]],
             **goal_context,
         }
+        prompt = verify_prompt + "\n" + PLAYBACK_SPEED_GUIDE if playback else verify_prompt
         for attempt, delay in enumerate(VERIFICATION_DELAYS, 1):
             sleep(delay)
             if stop_file.is_file():
@@ -554,7 +580,10 @@ def run_coverage(
             if stop_file.is_file():
                 break
             try:
-                response = ask(verify_prompt, context, [before, current])
+                attempt_context = {**context, "device_state": playback()} if playback else context
+                if stop_file.is_file():
+                    break
+                response = ask(prompt, attempt_context, [before, current])
                 proposed_outcome = response.get("outcome")
                 same_page = response.get("samePage")
                 reason = _text(response.get("reason"), "验证依据", 600)
@@ -752,6 +781,12 @@ def run_coverage(
         event("step", step=step, page=view.page, image=before.name, candidateId=selected.id, **asdict(candidate))
         if stopped():
             return
+        playback = None
+        if scope_name == "芒果TV" and candidate.action in ("media", "click"):
+            # Query before voice preparation so it cannot delay speech after wake-up.
+            playback = begin_playback_check(read_playback, candidate.utterance, candidate.expected)
+            if stopped():
+                return
         if prepare_utterance is not None:
             prepare_utterance(candidate.utterance)
             if stopped():
@@ -779,7 +814,7 @@ def run_coverage(
 
         try:
             pending, _ = options(view)
-            result = verify(step, candidate, before, dispatched, first_tier(pending), mark_video_tap_start)
+            result = verify(step, candidate, before, dispatched, first_tier(pending), mark_video_tap_start, playback)
         finally:
             if input_start is not None and input_end is not None and not stop_file.is_file():
                 emit_secperf_log(step, candidate.utterance, input_start, input_end, end_observed, video_tap_start)

@@ -64,7 +64,9 @@ run:
 
 多用例时：停录并 pull 完成后，默认按一次 `KEYCODE_HOME` 回到系统桌面；Home 失败只打警告，不中断下一条。  
 
-最后一条语料的观察窗口结束后，默认立即发出停录信号，等 MP4 写完才开始抽帧。`run.tail_sec` 可选填额外录制秒数，默认是 0。开录前计算的时长用作录屏上限。
+秒控语音的末句播完后，Agent 至少观察 8 秒，再按 `run.tail_sec` 追加录制时间（默认 0 秒）。这 8 秒与 ASR、时延、MOS 和表内等待共用，较长窗口仍会保留。文字接口和主对话不应用这个最低时长。Agent 会主动停录，等 MP4 写完才开始抽帧。scrcpy 的时长上限只用于异常保护。
+
+排查录屏过短时，在 `run.log` 搜索用例 ID 和“末句播完后等待”，再检查 `timeline.json` 中的 `recording_stop.ended_early`。值为 `true` 表示发出停录请求前录屏进程已经退出，此时实际视频可能更短。
 
 评判默认异步（对齐 TestApp Web）：设备串行开下一条，抽帧+VL 进后台队列；`judge_async: false` 可恢复同步。
 
@@ -89,6 +91,14 @@ tts:
   library_dir: assets/tts_library
   prefer_library: true
 ```
+
+## 芒果 TV 倍速核验
+
+在秒控语音和文字测试中，现场 Agent 对涉及芒果 TV 倍速的步骤，在下发指令前和操作等待结束后各执行一次 `adb shell dumpsys media_session`。也适用于先打开芒果 TV 再调速的系统操控用例。默认包名为 `com.mgtv.auto`，可在 `configs/packages.yaml` 的 `packages` 中核对。
+
+开启模型评判时，先看播放器显示的倍率或倍速面板的选中项。截图看不清时，模型再参考同一步的播放状态和倍率。暂停、缓冲、多个正在播放的芒果 TV 会话、未上报倍速或查询超时均记为未知，不会按 1 倍处理或中断测试。仅打开倍速菜单仍需画面证据。
+
+真机验证时，可在同一段视频正常播放时先设为 1 倍，再切换至 1.5 倍。检查现场 `run.log` 中的 `芒果TV MediaSession 倍速`，核对是否从 `before=1.0 (playing)` 变为 `after=1.5 (playing)`。每步原始读数保存在 `timeline.json` 的 `steps[].device_state.before.mango_playback` 和 `steps[].device_state.after.mango_playback`。若手动切换后系统读数仍固定不变，该版本的读数无法可靠验证调速。
 
 ## 预置条件（v0.11）
 

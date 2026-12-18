@@ -84,6 +84,26 @@ def test_wait_scrcpy_started_fails_when_recording_never_begins(tmp_path):
         wait_scrcpy_started(proc, meta)
 
 
+@pytest.mark.parametrize("exit_before_stop,signal_failed", [(False, False), (True, False), (False, True)])
+def test_scrcpy_stop_status_for_usable_mp4(tmp_path, monkeypatch, exit_before_stop, signal_failed):
+    output = tmp_path / "capture.mp4"
+    output.write_bytes(b"recording")
+    meta = ScrcpyRecording(str(output), 1, 0, 120, [], stop_early=True)
+    proc = Mock(returncode=0)
+    proc.poll.return_value = 0 if exit_before_stop else None
+    proc.communicate.return_value = ("", "")
+    interrupt = Mock(side_effect=OSError("signal failed") if signal_failed else None)
+    monkeypatch.setattr(scrcpy_record, "_interrupt_scrcpy", interrupt)
+    monkeypatch.setattr(scrcpy_record, "probe_has_audio", Mock(return_value=True))
+    result = scrcpy_record.wait_scrcpy_record(proc, meta, timeout_sec=15)
+    assert result["ok"]
+    assert result["ended_early"] is exit_before_stop
+    assert result["stop_requested"] is not (exit_before_stop or signal_failed)
+    assert bool(result["stop_warning"]) is (exit_before_stop or signal_failed)
+    assert interrupt.call_count == int(not exit_before_stop)
+    proc.communicate.assert_called_once_with(timeout=15)
+
+
 def test_record_session_passes_resolved_client_to_scrcpy(tmp_path, monkeypatch):
     config_path = tmp_path / "device.json"
     config_path.write_text('{"adb":{"host":"test-device"},"capture":{"backend":"scrcpy"}}', encoding="utf-8")

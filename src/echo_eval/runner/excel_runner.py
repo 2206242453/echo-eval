@@ -42,13 +42,19 @@ from echo_eval.config import (
 from echo_eval.device.adb import AdbClient, AdbError, AdbTimeoutError
 from echo_eval.device.app_cleanup import CaseAppCleanup
 from echo_eval.device.launch_ads import LAUNCH_AD_WINDOW_SEC, launch_app_name, skip_launch_ad
+from echo_eval.device.playback_speed import (
+    MANGO_PACKAGE,
+    MEDIA_SESSION_TIMEOUT_SEC,
+    is_playback_speed_step,
+    read_mango_playback,
+)
 from echo_eval.device.secperf import has_device_control_latency, summarize_secperf
 from echo_eval.device.system_controls import read_system_snapshot, set_media_volume, set_system_volume
 from echo_eval.judge.asr import judge_asr_utterance
 from echo_eval.judge.frame_selection import FrameFilterOptions
 from echo_eval.judge.mos import judge_mos_utterance
 from echo_eval.judge.service import JudgeError, judge_images
-from echo_eval.judge.wake_check import evaluate_wake_images, evaluate_wake_images_mock
+from echo_eval.judge.wake_check import WAKE_CHECK_TIMEOUT_LIMIT_SEC, evaluate_wake_images, evaluate_wake_images_mock
 from echo_eval.precondition import (
     PreconditionSkip,
     build_coverage_report,
@@ -75,6 +81,9 @@ from echo_eval.time_display import beijing_iso
 
 JudgeBackend = Literal["auto", "vl", "mock"]
 _WAKE_DIRECT_WAIT_SEC = 2.0
+_FINAL_VOICE_MIN_WAIT_SEC = 8.0
+_VOICE_RECORDING_GUARD_SEC = 60
+_SCRCPY_FINALIZE_TIMEOUT_SEC = 15
 
 
 class WakeFailed(RuntimeError):
@@ -680,6 +689,18 @@ def _capture_one_case(
     total_execution = 0.0
     packages_path = cfg.precondition.resolved_packages_path()
     launch_packages = {**load_object_packages(packages_path), **load_packages_map(packages_path)}
+    mango_package = launch_packages.get("芒果TV") or MANGO_PACKAGE
+
+    def playback_app(current_app: str, launch_name: str) -> str:
+        # "打开全屏" and "打开弹幕" are controls inside the current app.
+        if "".join(launch_name.split()).casefold() == "芒果tv":
+            return "芒果TV"
+        return launch_name if launch_packages.get(launch_name) else current_app
+
+    player_app = case.object_name
+    for precondition in case.precondition_steps:
+        player_app = playback_app(player_app, launch_app_name(precondition))
+    playback_steps: set[int] = set()
     round_expectations = {round_.round_index: round_.expected.strip() for round_ in case.rounds}
     case_expectations = case.exceptions()
     for i, step in enumerate(case.steps, 1):
@@ -705,12 +726,25 @@ def _capture_one_case(
         if cfg.latency.enabled:
             # Leave a full observation window before dispatching the next command.
             wait_sec = max(wait_sec, float(cfg.latency.window_sec))
+        if not text_mode and i == len(case.steps):
+            wait_sec = max(wait_sec, _FINAL_VOICE_MIN_WAIT_SEC)
         post = wait_sec
         if asr_enabled:
             post = max(post, float(cfg.asr.window_sec))
         if cfg.mos.enabled:
             post = max(post, float(cfg.mos.window_sec))
         launch_name = launch_app_name(step.text)
+        player_app = playback_app(player_app, launch_name)
+        expected = round_expectations.get(
+            step.round_index,
+            case_expectations[i - 1] if len(case_expectations) == len(case.steps) else "",
+        )
+        # System-control cases may open Mango TV in a previous utterance.
+        if is_playback_speed_step(step.text, expected) and (
+            "".join(player_app.split()).casefold() in {"", "系统操控", "系统操作", "芒果tv"}
+            or launch_packages.get(player_app) == mango_package
+        ):
+            playback_steps.add(i)
         app_package = launch_packages.get(launch_name, "")
         launch_package = app_package if cfg.run.skip_launch_ads else ""
         if launch_package:
@@ -726,10 +760,7 @@ def _capture_one_case(
                 "text": step.text,
                 "round_index": step.round_index,
                 "source_row": step.source_row,
-                "expected": round_expectations.get(
-                    step.round_index,
-                    case_expectations[i - 1] if len(case_expectations) == len(case.steps) else "",
-                ),
+                "expected": expected,
                 "launch_package": launch_package,
                 "app_package": app_package,
                 "observe_app_launch": bool(launch_name and launch_name == case.object_name and not app_package),
@@ -745,10 +776,21 @@ def _capture_one_case(
     # Allow time for ADB state reads, volume setup and text broadcasts.
     buffer_sec = 2.0 + (4.0 if text_mode else 2.0) * len(stimulus_steps)
     buffer_sec += 2.0 * len(recording_volume_settings)
+    buffer_sec += 2 * MEDIA_SESSION_TIMEOUT_SEC * len(playback_steps)
     duration_sec = max(
         5,
         int(math_ceil(head + wake_dur_est + total_execution + tail + buffer_sec)),
     )
+    # Keep the watchdog separate from normal stop timing. Wake evaluation runs
+    # inside the recording and can take a full model timeout on each attempt.
+    recording_limit_sec = duration_sec
+    if not text_mode:
+        recording_limit_sec += _VOICE_RECORDING_GUARD_SEC
+        if use_scrcpy and wake_check_enabled:
+            recording_limit_sec += len(wake_recordings) * WAKE_CHECK_TIMEOUT_LIMIT_SEC
+        if not use_scrcpy:
+            # Do not push a short recording over Android 12's screenrecord limit.
+            recording_limit_sec = max(duration_sec, min(180, recording_limit_sec))
 
     remote_dir = cfg.capture.remote_dir.rstrip("/")
     remote_file = f"{remote_dir}/{cfg.capture.remote_filename.lstrip('/')}"
@@ -768,6 +810,7 @@ def _capture_one_case(
         "head_delay_sec": head,
         "tail_sec": tail,
         "planned_duration_sec": duration_sec,
+        "recording_limit_sec": recording_limit_sec,
         "capture_backend": "scrcpy" if use_scrcpy else "screenrecord",
         "mos_source_plan": "video" if mos_from_video else "host_mic",
         "wake": None,
@@ -785,6 +828,8 @@ def _capture_one_case(
     )
     scrcpy_proc = None
     scrcpy_meta = None
+    final_play_end: float | None = None
+    final_play_end_host = ""
     proc = None
     voice_stream = None
     voice_log, voice_error = "", ""
@@ -869,7 +914,7 @@ def _capture_one_case(
                 scrcpy_proc, scrcpy_meta = start_scrcpy_record(
                     local_video,
                     serial=serial,
-                    duration_sec=duration_sec,
+                    duration_sec=recording_limit_sec,
                     scrcpy_path=cfg.capture.scrcpy_path,
                     adb_path=adb.adb_bin,
                     audio_codec=cfg.capture.scrcpy_audio_codec,
@@ -881,7 +926,7 @@ def _capture_one_case(
                     stop_early=True,
                 )
             else:
-                proc = adb.screenrecord_start(remote_on_device, duration_sec, pid_file=recorder_pid_file)
+                proc = adb.screenrecord_start(remote_on_device, recording_limit_sec, pid_file=recorder_pid_file)
             if head > 0:
                 time.sleep(head)
 
@@ -1033,6 +1078,8 @@ def _capture_one_case(
                 status="running",
             )
             before_controls = read_system_snapshot(adb)
+            if step_i in playback_steps:
+                before_controls["mango_playback"] = read_mango_playback(adb, mango_package)
             if item["observe_app_launch"]:
                 app_cleanup.begin_foreground_check(adb)
             app_cleanup.remember(item["app_package"])
@@ -1052,12 +1099,22 @@ def _capture_one_case(
                 adb.send_sec_control_text(item["text"])
             else:
                 play_audio_file(item["wav"], ffmpeg_path=cfg.capture.ffmpeg_path)
+                if step_i == len(stimulus_steps):
+                    final_play_end = time.monotonic()
+                    final_play_end_host = beijing_iso(timespec="milliseconds")
             # A delayed retry here would no longer represent the dispatch or playback end.
             ended_at, end_offset = sample_device_time(f"第 {step_i} 条语料{action}后")
             if text_mode:
                 step_record.update(broadcast_returned_at=ended_at, broadcast_return_offset_sec=end_offset)
             else:
                 step_record.update(play_ended_at=ended_at, play_end_offset_sec=end_offset)
+                if final_play_end is not None:
+                    print(
+                        f"[echo-eval] case={case.case_id} 末句播放结束 host={final_play_end_host} "
+                        f"s50={ended_at} 最少观察={_FINAL_VOICE_MIN_WAIT_SEC:g}s "
+                        f"额外尾录={tail:g}s 录屏上限={recording_limit_sec}s",
+                        flush=True,
+                    )
 
             mos_info: dict[str, Any] = {"enabled": bool(cfg.mos.enabled)}
             mic_proc = None
@@ -1157,10 +1214,23 @@ def _capture_one_case(
             if item["launch_package"]:
                 wait_sec = max(wait_sec, LAUNCH_AD_WINDOW_SEC)
             remain_wait = max(0.0, wait_sec - max(post_elapsed, mos_elapsed))
+            if final_play_end is not None:
+                # A failed microphone capture can report its full nominal window
+                # even when it returned immediately. Check elapsed host time too.
+                remain_wait = max(remain_wait, _FINAL_VOICE_MIN_WAIT_SEC - (time.monotonic() - final_play_end))
             if remain_wait > 0:
                 time.sleep(remain_wait)
 
             after_controls = read_system_snapshot(adb)
+            if step_i in playback_steps:
+                before_rate = before_controls["mango_playback"]
+                after_rate = read_mango_playback(adb, mango_package)
+                after_controls["mango_playback"] = after_rate
+                print(
+                    f"[echo-eval] case={case.case_id} step={step_i} 芒果TV MediaSession 倍速 "
+                    f"before={before_rate['speed']} ({before_rate['status']}) "
+                    f"after={after_rate['speed']} ({after_rate['status']})", flush=True,
+                )
             if item["observe_app_launch"]:
                 app_cleanup.finish_foreground_check(adb)
 
@@ -1179,23 +1249,40 @@ def _capture_one_case(
                 device_state={"before": before_controls, "after": after_controls}, launch_ad=launch_ad,
             )
         if tail > 0:
-            elapsed = time.monotonic() - recording_timer
-            remain = duration_sec - elapsed
-            time.sleep(max(0.0, min(tail, remain)))
+            if text_mode:
+                remaining = duration_sec - (time.monotonic() - recording_timer)
+                time.sleep(max(0.0, min(tail, remaining)))
+            else:
+                time.sleep(tail)
+        stop_time = time.monotonic()
         stop_info: dict[str, Any] = {
-            "request_offset_sec": round(time.monotonic() - recording_timer, 3),
+            "request_offset_sec": round(stop_time - recording_timer, 3),
             "requested": False,
         }
+        if final_play_end is not None:
+            stop_info.update(
+                play_returned_at_host=final_play_end_host,
+                request_at_host=beijing_iso(timespec="milliseconds"),
+                wait_after_play_sec=round(stop_time - final_play_end, 3),
+                min_wait_after_play_sec=_FINAL_VOICE_MIN_WAIT_SEC,
+            )
+            print(
+                f"[echo-eval] case={case.case_id} 请求停录 host={stop_info['request_at_host']} "
+                f"末句播完后等待={stop_info['wait_after_play_sec']:.3f}s",
+                flush=True,
+            )
         timeline["recording_stop"] = stop_info
         if use_scrcpy:
             assert scrcpy_proc is not None and scrcpy_meta is not None
             scrcpy_done = wait_scrcpy_record(
                 scrcpy_proc,
                 scrcpy_meta,
+                timeout_sec=None if text_mode else _SCRCPY_FINALIZE_TIMEOUT_SEC,
                 ffmpeg_path=cfg.capture.ffmpeg_path,
             )
             stop_info.update(
                 requested=bool(scrcpy_done.get("stop_requested")),
+                ended_early=bool(scrcpy_done.get("ended_early")),
                 warning=scrcpy_done.get("stop_warning") or "",
             )
             timeline["scrcpy_record"] = {
@@ -1211,10 +1298,26 @@ def _capture_one_case(
                 stop_info["requested"] = adb.screenrecord_stop(
                     proc, remote_path=remote_on_device, pid_file=recorder_pid_file,
                 )
+                stop_info["ended_early"] = not stop_info["requested"]
             except AdbError as exc:
                 stop_info["warning"] = f"ADB 录屏主动停止失败，将等待录屏上限：{exc}"
                 print(f"[echo-eval][warn] {stop_info['warning']}", flush=True)
-            adb.screenrecord_wait(proc, duration_sec=duration_sec)
+            # screenrecord_wait adds a finalization allowance. Do not wait a
+            # second full recording duration if the device did not acknowledge.
+            wait_budget = recording_limit_sec
+            if not text_mode:
+                wait_budget = 0 if stop_info["requested"] else max(
+                    0, math.ceil(recording_limit_sec - (time.monotonic() - recording_timer))
+                )
+            adb.screenrecord_wait(proc, duration_sec=wait_budget)
+        if final_play_end is not None:
+            stop_info["finalized_at_host"] = beijing_iso(timespec="milliseconds")
+            level = "[warn]" if stop_info.get("ended_early") or stop_info.get("warning") else ""
+            print(
+                f"[echo-eval]{level} case={case.case_id} 停录处理完成 host={stop_info['finalized_at_host']} "
+                f"提前退出={stop_info.get('ended_early')} 主动停录={stop_info['requested']}",
+                flush=True,
+            )
     except Exception:
         if use_scrcpy:
             stop_scrcpy_record(scrcpy_proc)

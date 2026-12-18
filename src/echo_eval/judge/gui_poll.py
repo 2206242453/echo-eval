@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 from typing import Any, Callable
 
+from echo_eval.device.playback_speed import PLAYBACK_SPEED_GUIDE
 from echo_eval.judge.client import JudgeClientError, chat_vision
 from echo_eval.judge.frame_selection import FrameFilterOptions, select_changed_frames
 from echo_eval.judge.model_config import load_vl_eval_config
@@ -103,6 +104,12 @@ def evaluate_gui_poll_images(
     numbered = "\n".join(f"  图{i}: {n}" for i, n in enumerate(names, 1))
     context_block = ""
     if case_context is not None:
+        playback_guide = ""
+        if any(
+            "mango_playback" in ((step.get("device_state") or {}).get(phase) or {})
+            for step in case_context.get("steps", []) for phase in ("before", "after")
+        ):
+            playback_guide = f"\n{PLAYBACK_SPEED_GUIDE}\n仅有播放画面或广告不能判定调速成功。两种证据都不足时判 failed。\n"
         context_block = f"""
 用例上下文和设备实测值的使用规则：
 - precondition_steps 是正式语料执行前的预置步骤，供理解初始场景。steps 按执行顺序列出每条语料及其轮次和预期。把每条预期与对应轮次的语料、画面和设备实测值对照。同一轮次有多条语料时，结合该轮完整执行过程判断。
@@ -111,7 +118,7 @@ def evaluate_gui_poll_images(
 - 仅当截图缺失或无法判断某项预期时，才用对应轮次的设备前后读数。未指定音频流的「音量」使用 system_volume（Android STREAM_SYSTEM），明确指定媒体或其他音频流时使用 media_volume 或 other_audio_streams 中对应的读数。screen_brightness 表示系统亮度设置。
 - 使用读数时，绝对百分比按取值范围换算并考虑档位取整；相对变化及保持不变须比较对应操作前后的读数。整条用例的预期可使用 case_device_state。null 表示未知，预置目标或语料中的数值不代表实测结果。两种证据都不足时判 failed。
 - 在 reason 中说明使用的是截图还是设备读数。用截图判定时引用可辨认的控件或数值；回退到读数时说明截图缺少什么证据，并列出对应轮次和前后读数。evidence 只引用实际支持结论的截图，没有相关截图时可用空数组。
-
+{playback_guide}
 用例上下文和设备实测值（JSON）：
 {json.dumps(case_context, ensure_ascii=False, indent=2)}
 """

@@ -136,7 +136,14 @@ def test_capture_reads_device_clock_on_each_side_of_playback(tmp_path, monkeypat
         excel_runner, "extract_asr_frames_from_video",
         lambda *args, **kwargs: events.append("extract ASR frames") or {},
     )
-    monkeypatch.setattr(excel_runner.time, "sleep", lambda sec: events.append(("wait", sec)))
+    elapsed = 0.0
+
+    def wait(seconds):
+        nonlocal elapsed
+        elapsed += seconds
+        events.append(("wait", seconds))
+
+    monkeypatch.setattr(excel_runner, "time", SimpleNamespace(monotonic=lambda: elapsed, sleep=wait))
     monkeypatch.setattr(excel_runner, "probe_has_audio", Mock(return_value=False))
     monkeypatch.setattr(
         excel_runner, "synthesize_with_library",
@@ -157,7 +164,7 @@ def test_capture_reads_device_clock_on_each_side_of_playback(tmp_path, monkeypat
     assert events == prefetch_events + [
         "device clock", "record",
         "device state", "device clock", "first.wav", "device clock", ("wait", 2.0), "device state",
-        "device state", "device clock", "second.wav", "device clock", ("wait", 2.0), "device state",
+        "device state", "device clock", "second.wav", "device clock", ("wait", 2.0), ("wait", 6.0), "device state",
         "finalize recording", "extract ASR frames", "extract ASR frames",
     ]
     timeline = json.loads((capture.run_dir / "timeline.json").read_text(encoding="utf-8"))
@@ -490,3 +497,82 @@ def test_voice_wake_option_controls_verification_and_two_second_wait(tmp_path, m
         assert adb.screencap_png.call_count == 3
         assert vision.call_count == int(wake_check_enabled is True)
         assert mock_vision.call_count == int(wake_check_enabled is None)
+
+
+@pytest.mark.parametrize("window,tail,ended_early,first_wait,last_wait", [
+    pytest.param(None, 0, False, 3, 8, id="last-only-without-metrics"),
+    pytest.param(8, 0, False, 8, 8, id="shared-observation-window"),
+    pytest.param(12, 2, False, 12, 14, id="longer-window-plus-extra-tail"),
+    pytest.param(None, 2, False, 3, 10, id="minimum-plus-extra-tail"),
+    pytest.param(None, 0, True, 3, 8, id="recorder-already-exited"),
+])
+def test_voice_recording_tail(tmp_path, monkeypatch, window, tail, ended_early, first_wait, last_wait):
+    config = tmp_path / "device.json"
+    config.write_text(json.dumps({
+        "adb": {"host": "test-device"},
+        "capture": {"local_dir": str(tmp_path / "captures")},
+        "run": {"wake_enabled": False, "tail_sec": tail, "head_delay_sec": 0,
+                "return_home_after_case": False, "mute_after_case": False},
+        "asr": {"enabled": window is not None, "capture_mode": "offline", "window_sec": 8},
+        "latency": {"enabled": window is not None, "window_sec": window or 8},
+        "mos": {"enabled": False},
+        "precondition": {"enabled": False},
+        "tts": {"prefer_library": False},
+    }), encoding="utf-8")
+    cfg = load_config(config)
+    elapsed = 0.0
+    play_ends = []
+    stops = []
+
+    def advance(seconds):
+        nonlocal elapsed
+        elapsed += seconds
+
+    def play(*args, **kwargs):
+        advance(0.5)
+        play_ends.append(elapsed)
+
+    def record(path, **kwargs):
+        path.write_bytes(b"video evidence")
+        return object(), object()
+
+    def stop(*args, **kwargs):
+        stops.append(elapsed)
+        assert 0 < kwargs["timeout_sec"] < start.call_args.kwargs["duration_sec"]
+        return {"stop_requested": not ended_early, "ended_early": ended_early, "returncode": 0}
+
+    reference = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    adb = Mock()
+    adb.device_state.return_value = SimpleNamespace(ok=True)
+    adb.device_system_time.side_effect = lambda: reference + timedelta(seconds=elapsed)
+    adb.read_secperf_log.return_value = adb.read_voice_timing_log.return_value = ""
+    start = Mock(side_effect=record)
+    monkeypatch.setattr(excel_runner, "time", SimpleNamespace(monotonic=lambda: elapsed, sleep=advance))
+    monkeypatch.setattr(excel_runner, "AdbClient", Mock(return_value=adb))
+    monkeypatch.setattr(excel_runner, "read_system_snapshot", Mock(return_value={}))
+    monkeypatch.setattr(excel_runner, "update_case", Mock())
+    monkeypatch.setattr(excel_runner, "start_scrcpy_record", start)
+    # Unexpected startup delays must not consume the recording's final observation window.
+    monkeypatch.setattr(excel_runner, "wait_scrcpy_started", lambda *_: advance(25))
+    monkeypatch.setattr(excel_runner, "wait_scrcpy_record", stop)
+    monkeypatch.setattr(excel_runner, "probe_has_audio", Mock(return_value=True))
+    monkeypatch.setattr(excel_runner, "extract_asr_frames_from_video", Mock(return_value={}))
+    monkeypatch.setattr(excel_runner, "synthesize_with_library", Mock(return_value=SimpleNamespace(
+        path="step.wav", backend="test", duration_sec=0.5,
+    )))
+    monkeypatch.setattr(excel_runner, "play_audio_file", play)
+
+    case = EvalCase("VOICE-2", "语音末句录屏", steps=[CaseStep("第一句", wait_sec=3), CaseStep("第二句", wait_sec=3)])
+    capture = excel_runner.capture_one_case(case, cfg, extract_frames_flag=False)
+
+    assert play_ends[1] - 0.5 - play_ends[0] == pytest.approx(first_wait)
+    assert stops == pytest.approx([play_ends[1] + last_wait])
+    assert start.call_args.kwargs["duration_sec"] > stops[0]
+    timeline = json.loads((capture.run_dir / "timeline.json").read_text(encoding="utf-8"))
+    assert timeline["recording_stop"]["wait_after_play_sec"] == pytest.approx(last_wait)
+    assert timeline["recording_limit_sec"] == start.call_args.kwargs["duration_sec"]
+    for field in ("play_returned_at_host", "request_at_host", "finalized_at_host"):
+        assert datetime.fromisoformat(timeline["recording_stop"][field]).tzinfo is not None
+    assert timeline["recording_stop"]["ended_early"] is ended_early
+    assert timeline["recording_stop"]["requested"] is not ended_early
+    assert (capture.run_dir / "capture.mp4").read_bytes() == b"video evidence"

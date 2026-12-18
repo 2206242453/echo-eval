@@ -8,6 +8,7 @@ from unittest.mock import Mock
 import pytest
 
 from echo_eval import cloud_model_relay
+from echo_eval.device.playback_speed import PLAYBACK_SPEED_GUIDE
 from echo_eval.runner import agent_task
 from echo_eval.runner.agent_coverage import DISCOVER_PROMPT, READY_PROMPT
 from echo_eval.runner.agent_task import AgentTaskError, run_task
@@ -103,6 +104,37 @@ def test_final_goal_is_verified_independently(tmp_path):
     assert "最终目标" in events[-1]["reason"]
 
 
+def test_free_task_attaches_mango_evidence_to_speed_step_and_final_check_only(tmp_path):
+    readings = Mock(side_effect=[{"status": "playing", "speed": speed} for speed in (1.0, 1.5)])
+    events = []
+    plans = iter([
+        {"action": "act", "utterance": "播放", "expected": "开始播放"},
+        {"action": "act", "utterance": "倍速调到一点五", "expected": "以1.5倍速播放"},
+        {"action": "finish"},
+    ])
+
+    def ask(prompt, context, _images):
+        if prompt == agent_task.PLAN_PROMPT:
+            return next(plans)
+        if context.get("utterance") == "播放":
+            assert "device_state" not in context
+            assert PLAYBACK_SPEED_GUIDE not in prompt
+        else:
+            assert PLAYBACK_SPEED_GUIDE in prompt
+            if "completedSteps" in context:
+                context = context["completedSteps"][-1]
+            assert context["device_state"]["before"]["mango_playback"]["speed"] == 1.0
+            assert context["device_state"]["after"]["mango_playback"]["speed"] == 1.5
+        return {"achieved": True, "reason": "符合预期"}
+
+    run_task(
+        "在芒果TV播放视频并调为1.5倍速", tmp_path, capture=lambda path: path.touch(), send_text=lambda _: None,
+        ask=ask, emit=events.append, read_playback=readings, sleep=lambda _: None,
+    )
+    assert events[-1]["outcome"] == "succeeded"
+    assert readings.call_count == 2
+
+
 def test_manual_stop_during_planning_prevents_dispatch(tmp_path):
     def answer(_prompt, _context, _images):
         (tmp_path / "stop.requested").touch()
@@ -146,8 +178,10 @@ def test_worker_wires_scope_and_device_to_coverage(tmp_path, monkeypatch):
     monkeypatch.setattr(agent_task, "AdbClient", Mock(return_value=adb))
     resolve = Mock(return_value=SimpleNamespace(name="芒果TV", entry_utterance="打开芒果TV", package="com.mgtv.auto"))
     monkeypatch.setattr(agent_task, "resolve_agent_scope", resolve)
-    foreground = Mock(side_effect=["com.mgtv.auto", "com.other"])
+    foreground = Mock(side_effect=["com.mgtv.auto", "com.mgtv.auto", "com.other", "com.other"])
     monkeypatch.setattr(agent_task, "foreground_package", foreground)
+    playback = Mock(return_value={"status": "playing", "speed": 1.5})
+    monkeypatch.setattr(agent_task, "read_mango_playback", playback)
 
     def run_coverage(name, entry, directory, **callbacks):
         assert (name, entry, directory) == ("芒果TV", "打开芒果TV", tmp_path)
@@ -156,7 +190,10 @@ def test_worker_wires_scope_and_device_to_coverage(tmp_path, monkeypatch):
         assert callbacks["read_secperf_log"] is adb.read_secperf_log
         callbacks["send_text"](entry)
         assert callbacks["in_scope"]()
+        assert callbacks["read_playback"]()["speed"] == 1.5
         assert not callbacks["in_scope"]()
+        assert callbacks["read_playback"]() is None
+        playback.assert_called_once_with(adb, "com.mgtv.auto")
         callbacks["emit"]({"type": "result", "outcome": "succeeded"})
 
     monkeypatch.setattr(agent_task, "run_coverage", run_coverage)

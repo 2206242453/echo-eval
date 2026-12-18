@@ -259,12 +259,16 @@ def wait_scrcpy_record(
     """Finalize a case recording or wait for a fixed-length capture."""
     stop_requested = False
     stop_warning = ""
-    if meta.stop_early and proc.poll() is None:
+    ended_early = meta.stop_early and proc.poll() is not None
+    if ended_early:
+        stop_warning = f"scrcpy 在请求停录前已退出 (exit={proc.returncode})，录屏可能不完整"
+        print(f"[echo-eval][warn] {stop_warning}", flush=True)
+    elif meta.stop_early:
         try:
             _interrupt_scrcpy(proc)
             stop_requested = True
         except (OSError, ScrcpyError, subprocess.TimeoutExpired) as exc:
-            stop_warning = f"scrcpy 主动停止失败，将等待录屏上限：{exc}"
+            stop_warning = f"scrcpy 主动停止失败，正在等待录屏进程退出：{exc}"
             print(f"[echo-eval][warn] {stop_warning}", flush=True)
     limit = timeout_sec if timeout_sec is not None else float(meta.duration_sec) + 60.0
     try:
@@ -275,7 +279,8 @@ def wait_scrcpy_record(
             proc.communicate(timeout=10)
         except Exception:
             pass
-        raise ScrcpyError("scrcpy 录制超时") from e
+        reason = f"（{stop_warning}）" if stop_warning else ""
+        raise ScrcpyError(f"scrcpy 录制超时{reason}") from e
 
     out = Path(meta.path)
     ok = out.is_file() and out.stat().st_size > 0
@@ -287,6 +292,7 @@ def wait_scrcpy_record(
         "stderr": (stderr or "")[-4000:],
         "cmd": meta.cmd,
         "stop_requested": stop_requested,
+        "ended_early": ended_early,
         "stop_warning": stop_warning,
     }
     if not ok:

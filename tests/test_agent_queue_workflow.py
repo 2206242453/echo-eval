@@ -2,6 +2,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
+from echo_eval.device.playback_speed import PLAYBACK_SPEED_GUIDE
 from echo_eval.runner.agent_coverage import DISCOVER_PROMPT, READY_PROMPT, VERIFY_PROMPT, ModelResponseError, run_coverage
 
 
@@ -368,6 +369,52 @@ def test_reaches_mango_speed_control_after_playing_from_a_detail_page(tmp_path):
 
     assert commands == ["打开芒果TV", "点击节目", "点击立即播放", "二倍速", "返回", "返回"]
     assert events[-1]["coverage"]["passed"] == 3
+
+
+def test_mango_speed_keeps_baseline_and_refreshes_each_verification_outside_dispatch_clock(tmp_path):
+    activity, events, states = [], [], []
+    readings = iter([1.0, None, 2.0])
+
+    def read_playback():
+        activity.append("probe")
+        rate = next(readings)
+        if rate is None:
+            raise TimeoutError("ADB timeout")
+        return {"status": "playing", "speed": rate}
+
+    def clock():
+        activity.append("clock")
+        return datetime.now(timezone.utc)
+
+    def ask(prompt, context, _images):
+        if prompt == READY_PROMPT:
+            return {"ready": True, "reason": "已进入播放器"}
+        if prompt.startswith(DISCOVER_PROMPT):
+            return {
+                "page": "播放页", "view": "控制栏", "player": {"kind": "video", "controlsVisible": True},
+                "candidates": [{"target": "倍速", "goalRole": "target", "action": "media",
+                                "sdkUtterance": "二倍速", "expected": "倍速调整至 2X"}],
+            }
+        assert PLAYBACK_SPEED_GUIDE in prompt
+        states.append(context["device_state"])
+        if len(states) == 1:
+            return verdict("inconclusive")
+        return {**verdict(), "goalReached": True}
+
+    run_coverage(
+        "芒果TV", "打开芒果TV", tmp_path, capture=lambda path: path.write_bytes(b"player"),
+        send_text=activity.append, prepare_utterance=lambda s: activity.append("prepare:" + s),
+        ask=ask, emit=events.append, in_scope=lambda: True, sleep=lambda _: None,
+        goal="把视频调到二倍速", text_mode=False, read_playback=read_playback,
+        device_time=clock, read_secperf_log=lambda: "",
+    )
+    assert activity == [
+        "prepare:打开芒果TV", "打开芒果TV", "probe", "prepare:二倍速", "clock", "二倍速", "clock", "probe", "probe",
+    ]
+    assert [state["before"]["mango_playback"]["speed"] for state in states] == [1.0, 1.0]
+    assert states[0]["after"]["mango_playback"] == {"status": "error", "speed": None}
+    assert states[1]["after"]["mango_playback"]["speed"] == 2.0
+    assert events[-1]["outcome"] == "succeeded"
 
 
 def test_goal_seeks_unique_art_text_and_stops_after_verified_target(tmp_path):

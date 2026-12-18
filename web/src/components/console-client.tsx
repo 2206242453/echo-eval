@@ -2129,6 +2129,11 @@ export function ConsoleClient({ section, cloud = false }: { section: ConsoleSect
                     value={params.tail_sec}
                     onChange={(e) => setParam("tail_sec", e.target.value)}
                   />
+                  {!params.use_text_interface && (
+                    <p className="text-[11px] text-muted-foreground">
+                      末句播完后至少观察 8 秒，已包含各项评测的等待时间。这里填写额外录制的秒数。
+                    </p>
+                  )}
                 </div>
                 <div className="space-y-1.5">
                   <Label htmlFor="p-fps" className="text-xs text-muted-foreground">
