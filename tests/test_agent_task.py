@@ -104,6 +104,29 @@ def test_final_goal_is_verified_independently(tmp_path):
     assert "最终目标" in events[-1]["reason"]
 
 
+def test_video_title_is_used_for_verification_without_new_commands_or_planning_data(tmp_path):
+    readings = Mock(side_effect=[{"status": "unavailable"}, {"status": "playing", "title": "节目甲"}])
+    plans = iter([{"action": "act", "utterance": "点击第一个视频", "expected": "开始播放"}, {"action": "finish"}])
+    commands, checks = [], []
+
+    def ask(prompt, context, _images):
+        if prompt == agent_task.PLAN_PROMPT:
+            assert "media_session" not in json.dumps(context)
+            return next(plans)
+        assert "视频播放核对规则" in prompt and PLAYBACK_SPEED_GUIDE not in prompt
+        checked = context["completedSteps"][-1] if "completedSteps" in context else context
+        checks.append(checked["device_state"]["after"]["media_session"]["title"])
+        return {"achieved": True, "reason": "目标视频正在播放"}
+
+    run_task(
+        "播放第一个视频", tmp_path, capture=lambda path: path.touch(), send_text=commands.append,
+        ask=ask, emit=lambda _: None, read_video=readings, sleep=lambda _: None,
+    )
+    assert commands == ["点击第一个视频"]
+    assert checks == ["节目甲", "节目甲"]
+    assert readings.call_count == 2
+
+
 def test_free_task_attaches_mango_evidence_to_speed_step_and_final_check_only(tmp_path):
     readings = Mock(side_effect=[{"status": "playing", "speed": speed} for speed in (1.0, 1.5)])
     events = []

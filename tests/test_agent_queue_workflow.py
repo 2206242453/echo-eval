@@ -269,8 +269,10 @@ def test_video_reveals_center_controls_then_sends_standalone_media_commands(tmp_
     assert [e["action"] for e in events if e["type"] == "step"] == ["reveal", *["media"] * len(phrases)]
 
 
-def test_video_open_taps_center_before_screenshot_without_repeating_on_retry(tmp_path):
+@pytest.mark.parametrize("with_session", [False, True])
+def test_video_open_taps_center_before_screenshot_without_repeating_on_retry(tmp_path, with_session):
     screen = "outside"
+    titles = iter(["之前的节目", "加载中", "简爱"])
     center = "点击坐标960，600"
     events, activity = [], []
     header = b"\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR" + (1920).to_bytes(4, "big") + (1200).to_bytes(4, "big")
@@ -291,7 +293,13 @@ def test_video_open_taps_center_before_screenshot_without_repeating_on_retry(tmp
             return {"ready": True, "reason": "页面已就绪"}
         if prompt == DISCOVER_PROMPT:
             return scene("首页", "推荐", {**click("简.爱"), "opensVideo": True})
-        assert prompt == VERIFY_PROMPT
+        if with_session:
+            assert "视频播放核对规则" in prompt
+            state = context["device_state"]
+            assert state["before"]["media_session"]["title"] == "之前的节目"
+            assert state["after"]["media_session"]["title"] == ("加载中" if "attempt-01" in images[1].name else "简爱")
+        else:
+            assert prompt == VERIFY_PROMPT
         assert context["utterance"] == "点击简爱"
         assert context["label"] == "简.爱"
         assert context["videoControlsTapped"] is True
@@ -303,6 +311,7 @@ def test_video_open_taps_center_before_screenshot_without_repeating_on_retry(tmp
     run_coverage(
         "芒果TV", "打开芒果TV", tmp_path, capture=capture, send_text=send, ask=ask, emit=events.append,
         in_scope=lambda: screen != "outside", sleep=lambda _: None,
+        read_video=(lambda: {"status": "playing", "title": next(titles)}) if with_session else None,
         device_time=lambda: next(timestamps), read_secperf_log=lambda: "",
     )
     assert activity.count(center) == 1

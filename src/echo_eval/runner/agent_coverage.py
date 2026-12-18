@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any, Callable, Optional
 
 from echo_eval.device.adb import AdbError
+from echo_eval.device.media_session import VIDEO_GUIDE, is_video_step
 from echo_eval.device.playback_speed import PLAYBACK_SPEED_GUIDE, is_playback_speed_step
 from echo_eval.device.secperf import summarize_secperf
 from echo_eval.runner.agent_action_queue import ActionQueue, ActionView, Candidate, QueuedAction
@@ -114,23 +115,36 @@ PlaybackReader = Callable[[], Optional[dict[str, Any]]]
 PlaybackEvidence = Callable[[], dict[str, Any]]
 
 
-def begin_playback_check(reader: PlaybackReader | None, *texts: str) -> PlaybackEvidence | None:
+def playback_guide(state: dict[str, Any]) -> str:
+    return VIDEO_GUIDE if "media_session" in state["before"] else PLAYBACK_SPEED_GUIDE
+
+
+def begin_playback_check(
+    reader: PlaybackReader | None, utterance: str, expected: str, *,
+    read_video: PlaybackReader | None = None, opens_video: bool = False,
+) -> PlaybackEvidence | None:
     """Keep the pre-command sample fixed and refresh the readback on each verification."""
-    if reader is None or not is_playback_speed_step(*texts):
+    if is_playback_speed_step(utterance, expected):
+        key = "mango_playback"
+    elif opens_video or is_video_step(utterance, expected):
+        key, reader = "media_session", read_video
+    else:
+        return None
+    if reader is None:
         return None
 
     def sample() -> dict[str, Any] | None:
         try:
             return reader()
         except (AdbError, OSError):
-            return {"speed": None, "status": "error"}
+            return {"speed": None, "status": "error"} if key == "mango_playback" else {"status": "error"}
 
     before = sample()
     if before is None:  # Unscoped tasks can be controlling a different player.
         return None
 
     def read_pair() -> dict[str, Any]:
-        return {"before": {"mango_playback": before}, "after": {"mango_playback": sample()}}
+        return {"before": {key: before}, "after": {key: sample()}}
 
     return read_pair
 
@@ -360,6 +374,7 @@ def run_coverage(
     text_mode: bool = True,
     prepare_utterance: Callable[[str], None] | None = None,
     read_playback: PlaybackReader | None = None,
+    read_video: PlaybackReader | None = None,
     device_time: Callable[[], datetime] | None = None,
     read_secperf_log: Callable[[], str] | None = None,
     sleep: Callable[[float], None] = time.sleep,
@@ -545,7 +560,6 @@ def run_coverage(
             "pendingCandidates": [describe(item) for item in pending_candidates[:20]],
             **goal_context,
         }
-        prompt = verify_prompt + "\n" + PLAYBACK_SPEED_GUIDE if playback else verify_prompt
         for attempt, delay in enumerate(VERIFICATION_DELAYS, 1):
             sleep(delay)
             if stop_file.is_file():
@@ -580,7 +594,11 @@ def run_coverage(
             if stop_file.is_file():
                 break
             try:
-                attempt_context = {**context, "device_state": playback()} if playback else context
+                prompt, attempt_context = verify_prompt, context
+                if playback:
+                    state = playback()
+                    prompt += "\n" + playback_guide(state)
+                    attempt_context = {**context, "device_state": state}
                 if stop_file.is_file():
                     break
                 response = ask(prompt, attempt_context, [before, current])
@@ -782,9 +800,12 @@ def run_coverage(
         if stopped():
             return
         playback = None
-        if scope_name == "芒果TV" and candidate.action in ("media", "click"):
+        if candidate.opensVideo or (scope_name == "芒果TV" and candidate.action in ("media", "click")):
             # Query before voice preparation so it cannot delay speech after wake-up.
-            playback = begin_playback_check(read_playback, candidate.utterance, candidate.expected)
+            playback = begin_playback_check(
+                read_playback if scope_name == "芒果TV" else None, candidate.utterance, candidate.expected,
+                read_video=read_video, opens_video=candidate.opensVideo,
+            )
             if stopped():
                 return
         if prepare_utterance is not None:

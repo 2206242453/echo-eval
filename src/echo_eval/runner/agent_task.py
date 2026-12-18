@@ -13,13 +13,14 @@ from typing import Any, BinaryIO, Callable
 from echo_eval.config import AppConfig, load_config
 from echo_eval.device.adb import AdbClient, AdbError
 from echo_eval.device.launch_ads import foreground_package
-from echo_eval.device.playback_speed import MANGO_PACKAGE, PLAYBACK_SPEED_GUIDE, read_mango_playback
+from echo_eval.device.media_session import read_video_session
+from echo_eval.device.playback_speed import MANGO_PACKAGE, read_mango_playback
 from echo_eval.judge.client import JudgeClientError, chat_vision
 from echo_eval.judge.gui_poll import encode_image
 from echo_eval.judge.model_config import ModelConfigError, load_vl_eval_config
 from echo_eval.judge.schema import parse_json_content
 from echo_eval.runner.agent_coverage import (
-    CoverageError, ModelResponseError, PlaybackReader, begin_playback_check, run_coverage,
+    CoverageError, ModelResponseError, PlaybackReader, begin_playback_check, playback_guide, run_coverage,
 )
 from echo_eval.runner.agent_scope import configured_agent_apps, resolve_agent_scope
 from echo_eval.stimulus.audio import AudioPlayError, play_audio_file
@@ -109,6 +110,7 @@ def run_task(
     ask: Ask,
     emit: Emit,
     read_playback: PlaybackReader | None = None,
+    read_video: PlaybackReader | None = None,
     sleep: Callable[[float], None] = time.sleep,
 ) -> None:
     """Send each generated utterance once and verify it against up to four fresh screenshots."""
@@ -133,15 +135,24 @@ def run_task(
         if stop_requested():
             return
         context = {"task": task, "completedSteps": completed_steps}
-        plan = ask(PLAN_PROMPT, context, [current_image])
+        # Only the verification model needs app-provided media titles.
+        plan_context = {**context, "completedSteps": [
+            {k: v for k, v in item.items() if k != "device_state"}
+            if "media_session" in item.get("device_state", {}).get("before", {}) else item
+            for item in completed_steps
+        ]}
+        plan = ask(PLAN_PROMPT, plan_context, [current_image])
         if stop_requested():
             return
         action = plan.get("action")
         if action == "finish":
             evidence = [current_image] if current_image == initial_image else [initial_image, current_image]
             prompt = TASK_VERIFY_PROMPT
-            if any("device_state" in result for result in completed_steps):
-                prompt += "\n按 completedSteps 中各步对应的设备读数核对倍速。\n" + PLAYBACK_SPEED_GUIDE
+            guides = dict.fromkeys(
+                playback_guide(step["device_state"]) for step in completed_steps if "device_state" in step
+            )
+            if guides:
+                prompt += "\n按 completedSteps 中各步对应的设备读数核对播放情况。\n" + "\n".join(guides)
             achieved, reason = _verify(ask, prompt, context, evidence)
             if stop_requested():
                 return
@@ -167,7 +178,7 @@ def run_task(
         _event(emit, "step", step=step, utterance=utterance, expected=expected)
         if stop_requested():
             return
-        playback = begin_playback_check(read_playback, utterance, expected)
+        playback = begin_playback_check(read_playback, utterance, expected, read_video=read_video)
         if stop_requested():
             return
         dispatch_start = time.monotonic()
@@ -191,8 +202,8 @@ def run_task(
             prompt = STEP_VERIFY_PROMPT
             step_context: dict[str, Any] = {"utterance": utterance, "expected": expected}
             if playback:
-                prompt += "\n" + PLAYBACK_SPEED_GUIDE
                 step_context["device_state"] = playback()
+                prompt += "\n" + playback_guide(step_context["device_state"])
                 if stop_requested():
                     return
             achieved, reason = _verify(
@@ -396,6 +407,7 @@ def _execute(args: argparse.Namespace, emit: Emit) -> int:
                     in_scope=lambda: foreground_package(adb, timeout=3) == scope.package,
                     follow_subpages=payload.get("scope") != "home",
                     read_playback=lambda: read_playback(scope.package),
+                    read_video=lambda: read_video_session(adb, scope.package),
                     device_time=adb.device_system_time, read_secperf_log=adb.read_secperf_log,
                     goal=goal.strip(), text_mode=text_mode,
                 )
@@ -404,6 +416,7 @@ def _execute(args: argparse.Namespace, emit: Emit) -> int:
             run_task(
                 task, args.run_dir, capture=capture, send_text=adb.send_sec_control_text, ask=ask, emit=emit,
                 read_playback=read_playback,
+                read_video=lambda: read_video_session(adb),
             )
     except JudgeClientError:
         _event(

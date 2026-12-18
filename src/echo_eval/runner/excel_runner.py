@@ -42,9 +42,9 @@ from echo_eval.config import (
 from echo_eval.device.adb import AdbClient, AdbError, AdbTimeoutError
 from echo_eval.device.app_cleanup import CaseAppCleanup
 from echo_eval.device.launch_ads import LAUNCH_AD_WINDOW_SEC, launch_app_name, skip_launch_ad
+from echo_eval.device.media_session import MEDIA_SESSION_TIMEOUT_SEC, is_video_step, read_video_session
 from echo_eval.device.playback_speed import (
     MANGO_PACKAGE,
-    MEDIA_SESSION_TIMEOUT_SEC,
     is_playback_speed_step,
     read_mango_playback,
 )
@@ -701,6 +701,7 @@ def _capture_one_case(
     for precondition in case.precondition_steps:
         player_app = playback_app(player_app, launch_app_name(precondition))
     playback_steps: set[int] = set()
+    video_packages: dict[int, str] = {}
     round_expectations = {round_.round_index: round_.expected.strip() for round_ in case.rounds}
     case_expectations = case.exceptions()
     for i, step in enumerate(case.steps, 1):
@@ -745,6 +746,10 @@ def _capture_one_case(
             or launch_packages.get(player_app) == mango_package
         ):
             playback_steps.add(i)
+        elif not (launch_name and launch_name == player_app) and is_video_step(
+            step.text, expected or (case.expected if i == len(case.steps) else ""), player_app
+        ):
+            video_packages[i] = launch_packages.get(player_app) or pre_info.get("opened_package") or ""
         app_package = launch_packages.get(launch_name, "")
         launch_package = app_package if cfg.run.skip_launch_ads else ""
         if launch_package:
@@ -776,7 +781,9 @@ def _capture_one_case(
     # Allow time for ADB state reads, volume setup and text broadcasts.
     buffer_sec = 2.0 + (4.0 if text_mode else 2.0) * len(stimulus_steps)
     buffer_sec += 2.0 * len(recording_volume_settings)
-    buffer_sec += 2 * MEDIA_SESSION_TIMEOUT_SEC * len(playback_steps)
+    # Unmapped apps also need a foreground-package lookup for each sample.
+    media_reads = len(playback_steps) + sum(1 if pkg else 2 for pkg in video_packages.values())
+    buffer_sec += 2 * MEDIA_SESSION_TIMEOUT_SEC * media_reads
     duration_sec = max(
         5,
         int(math_ceil(head + wake_dur_est + total_execution + tail + buffer_sec)),
@@ -1080,6 +1087,8 @@ def _capture_one_case(
             before_controls = read_system_snapshot(adb)
             if step_i in playback_steps:
                 before_controls["mango_playback"] = read_mango_playback(adb, mango_package)
+            elif step_i in video_packages:
+                before_controls["media_session"] = read_video_session(adb, video_packages[step_i])
             if item["observe_app_launch"]:
                 app_cleanup.begin_foreground_check(adb)
             app_cleanup.remember(item["app_package"])
@@ -1231,6 +1240,8 @@ def _capture_one_case(
                     f"before={before_rate['speed']} ({before_rate['status']}) "
                     f"after={after_rate['speed']} ({after_rate['status']})", flush=True,
                 )
+            elif step_i in video_packages:
+                after_controls["media_session"] = read_video_session(adb, video_packages[step_i])
             if item["observe_app_launch"]:
                 app_cleanup.finish_foreground_check(adb)
 

@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 from typing import Any, Callable
 
+from echo_eval.device.media_session import VIDEO_GUIDE
 from echo_eval.device.playback_speed import PLAYBACK_SPEED_GUIDE
 from echo_eval.judge.client import JudgeClientError, chat_vision
 from echo_eval.judge.frame_selection import FrameFilterOptions, select_changed_frames
@@ -103,6 +104,8 @@ def evaluate_gui_poll_images(
     names = [os.path.basename(p) for p in selected]
     numbered = "\n".join(f"  图{i}: {n}" for i, n in enumerate(names, 1))
     context_block = ""
+    title_source = "同一页能确认片名（标题/选集/简介）"
+    title_exception = ""
     if case_context is not None:
         playback_guide = ""
         if any(
@@ -110,6 +113,13 @@ def evaluate_gui_poll_images(
             for step in case_context.get("steps", []) for phase in ("before", "after")
         ):
             playback_guide = f"\n{PLAYBACK_SPEED_GUIDE}\n仅有播放画面或广告不能判定调速成功。两种证据都不足时判 failed。\n"
+        if any(
+            "media_session" in ((step.get("device_state") or {}).get("after") or {})
+            for step in case_context.get("steps", [])
+        ):
+            playback_guide += "\n" + VIDEO_GUIDE
+            title_source = "能从同页标题、选集、简介或该步有效的媒体会话确认目标影片"
+            title_exception = "。仅视频片名和集数可按视频播放核对规则使用该步的媒体信息补证"
         context_block = f"""
 用例上下文和设备实测值的使用规则：
 - precondition_steps 是正式语料执行前的预置步骤，供理解初始场景。steps 按执行顺序列出每条语料及其轮次和预期。把每条预期与对应轮次的语料、画面和设备实测值对照。同一轮次有多条语料时，结合该轮完整执行过程判断。
@@ -136,12 +146,12 @@ def evaluate_gui_poll_images(
 
 判定规则（必须遵守，否则判 failed）：
 - 仅打开 App / 仅进入某功能首页 / 仅出现输入框或占位文案，不等于任务完成
-- expectation 中出现的具体目标名（如地名「钟楼」「西安钟楼」、影片名、商家名等）必须在**至少一张**截图中作为已选中/已填入/已搜索到的结果可见；禁止把空输入框、占位提示当成已达成
+- expectation 中出现的具体目标名（如地名「钟楼」「西安钟楼」、影片名、商家名等）必须在**至少一张**截图中作为已选中/已填入/已搜索到的结果可见。禁止把空输入框、占位提示当成已达成{title_exception}
 - 下列占位/引导文案单独出现时，不得当作目的地或目标已设置成功：「你要去哪儿」「请输入目的地」「搜索目的地」「去哪儿」「请输入」「搜索影片/地点」等
 - expectation 里的「或」只表示“可用不同控件证明同一完成态”（例如已设好目的地后的确认键，或已进入呼叫确认页）；不是“做到任意一半就算过”
 - 若最终停留在：未填目的地的打车首页、整页都是会员开通（没有该影片播放器在出画）、搜索页未点进目标、详情页播放器未出画等中间态，判 failed
-- 播放类期望：已进入目标影片的播放器且画面正在出画（正片、预告、贴片广告都算），并且同一页能确认片名（标题/选集/简介），判 success
-- 播放器上的贴片广告倒计时（如「开通黄金VIP关闭此广告」「剩余xx秒」）表示已经开始播放该片，不要因此判 failed
+- 播放类期望要求已进入目标影片的播放器且画面正在出画（正片、预告、贴片广告都算），并且{title_source}，才判 success
+- 目标影片已确认时，播放器上的贴片广告倒计时（如「开通黄金VIP关闭此广告」「剩余xx秒」）不影响进入播放器的判断。广告本身不能证明目标片名
 - 对话里出现「GUI任务执行失败」不能推翻画面上该影片播放器已在出画的证据
 - 只有静止海报、播放器黑屏、仅有「立即播放/去观看」且没有画面在动，仍判 failed
 - 对每条 expectation 独立判断：综合整段截图序列，而非只看单张
