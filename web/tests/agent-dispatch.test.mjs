@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { readFileSync } from "node:fs";
 import { registerHooks, stripTypeScriptTypes } from "node:module";
 import { tmpdir } from "node:os";
@@ -20,7 +21,10 @@ const hooks = registerHooks({
       ? specifier + ".ts" : specifier, context);
   },
 });
-const { POST } = await import("../src/app/api/agent/route.ts");
+const { POST, GET: download } = await import("../src/app/api/agent/route.ts");
+const updates = await import("../src/app/api/assistant-update/route.ts");
+const agentConfig = await import("../src/app/api/config/agent/route.ts");
+const { updateDir, lastUpdate, maxApkBytes } = await import("../src/lib/assistant-update.ts");
 const runs = await import("../src/app/api/runs/route.ts");
 const reruns = await import("../src/app/api/runs/[id]/rerun/route.ts");
 const { datasetsRoot } = await import("../src/lib/paths.ts");
@@ -46,6 +50,8 @@ async function connect(agentId) {
   }
   await post("socket-connect");
   await post("heartbeat");
+  post.apk = (job, claim) => download(new Request("http://localhost/api/agent?" +
+    new URLSearchParams({ kind: "assistant-apk", job, claim }), { headers }));
   return post;
 }
 
@@ -90,6 +96,133 @@ const rerun = id => reruns.POST(request({ mode: "case", caseId: "one" }), { para
 const active = async (agentId, id = "") => (await runs.GET(
   new Request(url + "?" + new URLSearchParams({ view: "active", agentId, id })),
 )).json();
+
+const capability = { s50Ip: "192.168.8.100", assistantUpdateSupported: true };
+const apk = Buffer.concat([Buffer.from("504b0304", "hex"), Buffer.alloc(90000, 1)]);
+function adminHeaders() {
+  Object.assign(process.env, {
+    ECHO_EVAL_WEB_USER: "test-admin", ECHO_EVAL_WEB_PASSWORD: "a-long-test-password", ECHO_EVAL_PUBLIC_ORIGIN: "http://localhost",
+  });
+  return { authorization: "Basic " + btoa("test-admin:a-long-test-password"), origin: "http://localhost" };
+}
+const upload = (params = {}, body = apk, headers = {}) => updates.POST(
+  new Request("http://localhost/api/assistant-update?" + new URLSearchParams({
+    agentId: "s50-a", name: "语音助手.apk", s50Ip: capability.s50Ip, ...params,
+  }), {
+    method: "POST", body, duplex: "half",
+    headers: { ...adminHeaders(), "content-type": "application/vnd.android.package-archive", ...headers },
+  }),
+);
+const pendingFiles = async () => (await readdir(updateDir())).filter(name => name.endsWith(".apk"));
+
+test("assistant APK is exclusive to the selected S50 and cannot be installed twice", async t => {
+  const { a, b } = await devices(t);
+  await dataset("sec-control");
+  await a("heartbeat", capability);
+  await b("heartbeat", { ...capability, s50Ip: "192.168.8.101" });
+  const result = await upload();
+  assert.equal(result.status, 201);
+  const { item } = await result.json();
+  assert.equal(item.status, "queued");
+  assert.equal((await upload()).status, 409);
+  assert.equal((await start("s50-a")).status, 409);
+  assert.equal((await a("signal")).assistantUpdateId, item.id);
+  assert.equal((await b("signal")).assistantUpdateId, undefined);
+  assert.equal((await b("assistant-claim", { id: item.id })).update, null);
+  const { update } = await a("assistant-claim", { id: item.id });
+  const { id, claimId } = update;
+  assert.equal(update.sha256, createHash("sha256").update(apk).digest("hex"));
+  assert.equal(update.s50Ip, capability.s50Ip);
+  assert.equal((await a("assistant-claim", { id })).update, null);
+  assert.equal((await b.apk(id, claimId)).status, 409);
+  assert.equal((await a.apk(id, "other")).status, 409);
+  assert.deepEqual(Buffer.from(await (await a.apk(id, claimId)).arrayBuffer()), apk);
+  const receipt = { id, claimId, status: "completed", message: "安装成功，当前版本 2.0" };
+  assert.equal((await a("assistant-finish", receipt)).ok, false);
+  assert.equal((await a("assistant-install", { id, claimId })).ok, true);
+  assert.equal((await a("assistant-install", { id, claimId })).ok, false);
+  assert.deepEqual(await pendingFiles(), []);
+  assert.equal((await a.apk(id, claimId)).status, 409);
+  assert.equal((await b("assistant-finish", receipt)).ok, false);
+  await a("socket-disconnect");
+  assert.equal(lastUpdate("s50-a").status, "installing");
+  await a("socket-connect");
+  await a("heartbeat", capability);
+  assert.equal((await a("signal")).assistantUpdateId, undefined);
+  assert.equal((await a("assistant-finish", receipt)).ok, true);
+  assert.equal((await a("assistant-finish", receipt)).ok, true);
+  const config = await agentConfig.GET(new Request("http://localhost/api/config/agent", { headers: adminHeaders() }));
+  const state = (await config.json()).items.find(agent => agent.agentId === "s50-a");
+  assert.equal(state.assistantUpdateSupported, true);
+  assert.equal(state.assistantUpdate.message, receipt.message);
+  assert.equal(state.assistantUpdate.status, "completed");
+  assert.equal(state.assistantUpdate.s50Ip, capability.s50Ip);
+  assert.equal(state.assistantUpdate.claimId, undefined);
+  assert.equal((await start("s50-a")).status, 200);
+  assert.equal((await upload()).status, 409);
+});
+
+test("assistant upload checks credentials, agent capability, target, APK format and cleanup after disconnection", async t => {
+  const { a } = await devices(t);
+  assert.equal((await upload({}, apk, { authorization: "" })).status, 401);
+  assert.equal((await upload({}, apk, { origin: "https://other.invalid" })).status, 403);
+  assert.equal((await upload()).status, 409);
+  await a("heartbeat", capability);
+  assert.equal((await upload({ s50Ip: "192.168.8.101" })).status, 409);
+  assert.equal((await upload({ name: "../x.apk" })).status, 400);
+  assert.equal((await upload({ name: "x.exe" })).status, 400);
+  assert.equal((await upload({}, apk, { "content-length": String(maxApkBytes + 1) })).status, 413);
+  assert.equal((await upload({}, Buffer.alloc(99))).status, 400);
+  assert.deepEqual(await pendingFiles(), []);
+  const { item } = await (await upload()).json();
+  const { update } = await a("assistant-claim", { id: item.id });
+  await a("heartbeat", { ...capability, s50Ip: "192.168.8.101" });
+  assert.equal((await a("assistant-install", update)).ok, false);
+  await a("socket-disconnect");
+  assert.equal(lastUpdate("s50-a").status, "failed");
+  assert.deepEqual(await pendingFiles(), []);
+  assert.equal((await upload()).status, 409);
+});
+
+test("an unclaimed APK expires, while a missing installation receipt needs manual verification", async t => {
+  const { a, b } = await devices(t);
+  await a("heartbeat", capability);
+  await b("heartbeat", capability);
+  queueAgentEnvCheck("s50-b", "test:s50-b");
+  assert.equal((await upload({ agentId: "s50-b" })).status, 409);
+  assert.equal((await upload()).status, 201);
+  const advance = ms => {
+    const now = Date.now();
+    const clock = t.mock.method(Date, "now", () => now + ms);
+    try { return lastUpdate("s50-a"); }
+    finally { clock.mock.restore(); }
+  };
+  assert.equal(advance(61000).status, "failed");
+  assert.deepEqual(await pendingFiles(), []);
+  const { item } = await (await upload()).json();
+  const { update } = await a("assistant-claim", { id: item.id });
+  assert.equal((await a("assistant-install", update)).ok, true);
+  assert.equal(advance(211000).status, "unknown");
+  assert.equal((await a("assistant-install", update)).ok, false);
+  assert.equal((await a("assistant-finish", { ...update, status: "completed", message: "ok" })).ok, true);
+  assert.equal(lastUpdate("s50-a").status, "completed");
+});
+
+test("an overlapping test started during an APK upload prevents the update", async t => {
+  const { a } = await devices(t);
+  await dataset("sec-control");
+  await a("heartbeat", capability);
+  const body = new ReadableStream({
+    async pull(controller) {
+      assert.equal((await start("s50-a")).status, 200);
+      controller.enqueue(apk);
+      controller.close();
+    },
+  }, { highWaterMark: 0 });
+  assert.equal((await upload({}, body)).status, 409);
+  assert.deepEqual(await pendingFiles(), []);
+  assert.equal(lastUpdate("s50-a"), null);
+});
 
 test("queued, paused and stopping runs reserve only their device, including reruns and simultaneous submissions", async t => {
   const { a, b } = await devices(t);

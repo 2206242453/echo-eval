@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { queueAgentEnvCheck, readAgentEnvCheck, validEnvCheckId } from "@/lib/agent-env-check";
 import { getAgentState } from "@/lib/agent-state";
+import { pendingUpdate } from "@/lib/assistant-update";
 import { rejectCloudAdmin } from "@/lib/cloud-admin";
 import { getCloudAgent, validAgentId } from "@/lib/cloud-agent-config";
 import { cloudMode } from "@/lib/cloud-mode";
@@ -32,6 +33,7 @@ export async function POST(request: Request) {
   const state = getAgentState(agentId);
   if (!state?.connectionId) return json({ error: "该现场 Agent 未在线，请启动后重试" }, 409);
   if (!state.envCheckSupported) return json({ error: "该现场 Agent 版本不支持环境检查，请更新现场端" }, 409);
+  if (pendingUpdate(agentId)) return json({ error: "该设备正在更新语音助手，请稍后再试" }, 409);
   if (agentHasActiveJob(agentId, true)) return json({ error: "该现场 Agent 有排队或运行中的测试任务，请稍后再检查" }, 409);
   if (liveBusy(agentId)) return json({ error: "设备正在实时体验，请结束体验后再检查" }, 409);
 

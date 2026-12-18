@@ -1,6 +1,7 @@
 import path from "node:path";
 import { NextResponse } from "next/server";
 import { pendingAgentEnvCheck } from "@/lib/agent-env-check";
+import { pendingUpdate } from "@/lib/assistant-update";
 import { getAgentState } from "@/lib/agent-state";
 import { rejectCloudAdmin } from "@/lib/cloud-admin";
 import { validAgentId } from "@/lib/cloud-agent-config";
@@ -29,6 +30,7 @@ export async function POST(req: Request) {
   const state = getAgentState(agentId);
   if (!state?.connectionId || !state.deviceOk) return json({ error: "设备离线或 S50 尚未连接" }, 409);
   if (!state.liveExperience) return json({ error: "请先更新并重启现场 Agent，当前版本不支持实时体验" }, 409);
+  if (pendingUpdate(agentId)) return json({ error: "该设备正在更新语音助手，请稍后再试" }, 409);
   if (agentHasActiveJob(agentId, true) || pendingAgentEnvCheck(agentId, state.connectionId)) {
     return json({ error: "设备正在排队、执行测试或进行环境检查，请稍后再试" }, 409);
   }

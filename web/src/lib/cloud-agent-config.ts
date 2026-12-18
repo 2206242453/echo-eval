@@ -4,6 +4,7 @@ import path from "node:path";
 import { notifyAgentGateway } from "./agent-bridge";
 import { cloudMode } from "./cloud-mode";
 import { webDataRoot } from "./paths";
+import type { AssistantUpdate } from "./assistant-update";
 
 export type CloudAgentRegistration = {
   agentId: string;
@@ -18,6 +19,8 @@ export type CloudAgentDevice = Omit<CloudAgentRegistration, "authorizationChange
   online: boolean;
   deviceOk: boolean | null;
   envCheckSupported: boolean;
+  assistantUpdateSupported?: boolean;
+  assistantUpdate?: AssistantUpdate | null;
   liveExperience?: boolean;
   liveBusy?: boolean;
   agentTask?: boolean;

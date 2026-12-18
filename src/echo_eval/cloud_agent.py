@@ -21,6 +21,7 @@ from urllib.parse import quote, urlencode, urlsplit
 
 from echo_eval.dialogue_log import upload_original_lines
 from echo_eval.cloud_env_check import inspect_agent_environment
+from echo_eval.assistant_update import perform_update
 from echo_eval.cloud_model_proxy import local_model_proxy
 from echo_eval.cloud_transport import AgentTLSError, WebSocketRpc, agent_origin
 from echo_eval.cloud_tts_proxy import local_tts_proxy
@@ -117,7 +118,7 @@ class CloudClient:
         tmp = dest.with_suffix(dest.suffix + ".part")
         try:
             with tmp.open("wb") as target:
-                self.transport.request("GET", path, target=target, timeout=30)
+                self.transport.request("GET", path, target=target, timeout=240 if kind == "assistant-apk" else 30)
             tmp.replace(dest)
         finally:
             tmp.unlink(missing_ok=True)
@@ -985,7 +986,7 @@ def check_device(config: Path) -> tuple[bool, str]:
 def report_device(client: CloudClient, action: str, ok: bool, detail: str, s50_ip: str | None) -> dict:
     return client.post(action, deviceOk=ok, detail=detail, s50Ip=s50_ip if ok else None,
                        envCheckSupported=True, voiceBatch=os.name == "nt", agentTask=True, agentTaskCoverage=True, agentTaskOptions=True,
-                       wakeCheckControl=True, resumableRun=True, liveExperience=True)
+                       wakeCheckControl=True, resumableRun=True, liveExperience=True, assistantUpdateSupported=True)
 
 
 def monitor_live_session(client: CloudClient, origin: str, agent_id: str, config: Path, session: dict) -> None:
@@ -1011,6 +1012,31 @@ def monitor_live_session(client: CloudClient, origin: str, agent_id: str, config
         stop.set()
         worker.join(timeout=4)
         agent_log("已结束实时体验。")
+
+
+def run_assistant_update(client: CloudClient, config: Path, update_id: str) -> None:
+    job = client.post("assistant-claim", id=update_id).get("update")
+    if not isinstance(job, dict) or job.get("id") != update_id or not job.get("claimId"):
+        return
+    publish_status("running", "正在更新 S50 语音助手。", cloud_connected=True, device_ok=True)
+    try:
+        settings = load_config(config).adb
+        adb = AdbClient(settings.resolved_serial, adb_path=settings.adb_path)
+        status, message = perform_update(client, job, adb, _adb_endpoint_ip(adb.serial), agent_log)
+    except Exception as exc:
+        status, message = "unknown", f"更新异常（{type(exc).__name__}），请在 S50 上核实版本。"
+    agent_log(f"语音助手更新 {update_id}：{message}", level="INFO" if status == "completed" else "WARN")
+    # Retry the receipt only. Never replay an install after a disconnect.
+    for attempt in range(3):
+        try:
+            receipt = client.post("assistant-finish", id=update_id, claimId=job["claimId"], status=status, message=message)
+            if not receipt.get("ok"):
+                agent_log("云端未接受语音助手更新回执，请核实设备状态。", level="WARN")
+            return
+        except (URLError, TimeoutError):
+            if attempt == 2:
+                raise
+            time.sleep(1)
 
 
 def run_environment_check(client: CloudClient, config: Path, check_id: str) -> tuple[bool, str] | None:
@@ -1084,6 +1110,7 @@ def main() -> None:
             agent_log("正在向云端查询上次未完成的任务。")
         next_heartbeat = 0.0
         last_env_check = None
+        last_assistant_update = None
         last_live_id = None
         last_cloud_error = None
         ok = False
@@ -1113,6 +1140,12 @@ def main() -> None:
                                 next_heartbeat = time.monotonic() + HEARTBEAT_INTERVAL
                             wait_for_change(client, revision, 0.5)
                         continue
+                    update_id = state.get("assistantUpdateId")
+                    if isinstance(update_id, str) and update_id and update_id != last_assistant_update:
+                        last_assistant_update = update_id
+                        run_assistant_update(client, args.config, update_id)
+                        next_heartbeat = 0.0
+                        continue
                     check_id = state.get("envCheckId")
                     if isinstance(check_id, str) and check_id and check_id != last_env_check:
                         last_env_check = check_id
@@ -1132,6 +1165,8 @@ def main() -> None:
                             last_cloud_error = None
                             revision, state = client.state()
                             if valid_session(state.get("liveSession")):
+                                continue
+                            if state.get("assistantUpdateId") and state["assistantUpdateId"] != last_assistant_update:
                                 continue
                             check_id = state.get("envCheckId")
                             if isinstance(check_id, str) and check_id and check_id != last_env_check:

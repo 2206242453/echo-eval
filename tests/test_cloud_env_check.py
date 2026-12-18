@@ -102,11 +102,11 @@ def test_agent_performs_check_requested_while_device_is_offline(tmp_path, monkey
 
     assert calls == [
         ("heartbeat", {"deviceOk": False, "detail": "device offline", "s50Ip": None, "envCheckSupported": True,
-                       "voiceBatch": cloud_agent.os.name == "nt", "agentTask": True, "agentTaskCoverage": True, "agentTaskOptions": True, "wakeCheckControl": True, "resumableRun": True, "liveExperience": True}),
+                       "voiceBatch": cloud_agent.os.name == "nt", "agentTask": True, "agentTaskCoverage": True, "agentTaskOptions": True, "wakeCheckControl": True, "resumableRun": True, "liveExperience": True, "assistantUpdateSupported": True}),
         ("env-check-claim", {"checkId": check_id}),
         ("env-check-finish", {"checkId": check_id, "items": items}),
         ("heartbeat", {"deviceOk": False, "detail": "S50 ADB 未连接，请查看环境检查结果。", "s50Ip": None,
-                       "envCheckSupported": True, "voiceBatch": cloud_agent.os.name == "nt", "agentTask": True, "agentTaskCoverage": True, "agentTaskOptions": True, "wakeCheckControl": True, "resumableRun": True, "liveExperience": True}),
+                       "envCheckSupported": True, "voiceBatch": cloud_agent.os.name == "nt", "agentTask": True, "agentTaskCoverage": True, "agentTaskOptions": True, "wakeCheckControl": True, "resumableRun": True, "liveExperience": True, "assistantUpdateSupported": True}),
     ]
 
 

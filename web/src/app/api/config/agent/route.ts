@@ -4,6 +4,7 @@ import { rejectCloudAdmin } from "@/lib/cloud-admin";
 import { createCloudAgent, deleteCloudAgent, updateCloudAgent, validAgentId, validAgentName } from "@/lib/cloud-agent-config";
 import { cloudMode } from "@/lib/cloud-mode";
 import { agentHasActiveJob } from "@/lib/jobs";
+import { clearUpdate, lastUpdate, pendingUpdate } from "@/lib/assistant-update";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -24,7 +25,9 @@ function invalidId() {
 export async function GET(req: Request) {
   const rejected = await rejectRequest(req);
   if (rejected) return rejected;
-  return json({ items: listCloudAgentDevices() });
+  return json({ items: listCloudAgentDevices().map(device => ({
+    ...device, assistantUpdate: lastUpdate(device.agentId),
+  })) });
 }
 
 export async function POST(req: Request) {
@@ -53,6 +56,9 @@ export async function PATCH(req: Request) {
   }
   if (enabled !== undefined && typeof enabled !== "boolean") return json({ error: "启用状态无效" }, 400);
   if (rotateToken !== undefined && rotateToken !== true) return json({ error: "令牌轮换参数无效" }, 400);
+  if ((rotateToken || enabled === false) && pendingUpdate(agentId)) {
+    return json({ error: "该设备正在更新语音助手，请稍后操作" }, 409);
+  }
   if (name === undefined && enabled === undefined && rotateToken === undefined) {
     return json({ error: "请选择要修改的设备设置" }, 400);
   }
@@ -64,7 +70,7 @@ export async function PATCH(req: Request) {
   }
   const updated = updateCloudAgent(agentId, { name, enabled, rotateToken });
   if (!updated) return json({ error: "设备不存在" }, 404);
-  return json({ item: cloudAgentDevice(updated.item), token: updated.token });
+  return json({ item: { ...cloudAgentDevice(updated.item), assistantUpdate: lastUpdate(agentId) }, token: updated.token });
 }
 
 export async function DELETE(req: Request) {
@@ -73,9 +79,11 @@ export async function DELETE(req: Request) {
   const body = await req.json().catch(() => null);
   const agentId = typeof body?.agentId === "string" ? body.agentId.trim() : undefined;
   if (!validAgentId(agentId)) return invalidId();
+  if (pendingUpdate(agentId)) return json({ error: "该设备正在更新语音助手，请稍后操作" }, 409);
   if (agentHasActiveJob(agentId, true)) {
     return json({ error: "现场 Agent 已绑定排队或运行中的任务，请先取消排队任务或等待运行结束" }, 409);
   }
   if (!deleteCloudAgent(agentId)) return json({ error: "设备不存在" }, 404);
+  clearUpdate(agentId);
   return json({ ok: true });
 }

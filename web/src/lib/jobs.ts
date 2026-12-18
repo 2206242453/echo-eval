@@ -4,6 +4,7 @@ import path from "path";
 import { randomUUID } from "node:crypto";
 import { notifyAgentGateway } from "./agent-bridge";
 import { pendingAgentEnvCheck } from "./agent-env-check";
+import { pendingUpdate } from "./assistant-update";
 import { scheduleAsrReviews, type AsrReview } from "./asr-semantic";
 import { readDialogueMetrics } from "./dialogue-metrics";
 import type { VoiceScoringSignal } from "./voice-scoring";
@@ -916,6 +917,7 @@ export function agentHasActiveJob(agentId: string, includeQueued = false): boole
 }
 
 function otherDeviceActivity(agentId: string): string | undefined {
+  if (pendingUpdate(agentId)) return "该设备正在更新语音助手，请等待更新结束或选择其他设备。";
   if (liveBusy(agentId)) return "该设备正在实时体验，请结束体验或选择其他设备。";
   const connection = getAgentState(agentId)?.connectionId;
   if (connection && pendingAgentEnvCheck(agentId, connection)) return "该设备正在检查环境，请稍后再试或选择其他设备。";

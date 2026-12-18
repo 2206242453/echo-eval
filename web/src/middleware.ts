@@ -11,4 +11,5 @@ export async function middleware(request: NextRequest) {
 }
 
 // The WebSocket gateway and its internal streaming handlers use device credentials.
-export const config = { matcher: ["/((?!ws/agent(?:/|$)|api/agent(?:/|$)|_next/static|_next/image|favicon.ico).*)"] };
+// The upload route authenticates the admin before streaming APKs larger than the middleware buffer.
+export const config = { matcher: ["/((?!ws/agent(?:/|$)|api/agent(?:/|$)|api/assistant-update/?$|_next/static|_next/image|favicon.ico).*)"] };

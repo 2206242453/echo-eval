@@ -8,6 +8,7 @@ import { claimAgentEnvCheck, finishAgentEnvCheck, interruptAgentEnvCheck, pendin
 import { connectAgentState, disconnectAgentState, getAgentState, reportedS50Ip, updateAgentState, type AgentState } from "@/lib/agent-state";
 import { endDeviceLive, liveAssignment, liveBusy } from "@/lib/live-session";
 import { isAgentBridgeRequest } from "@/lib/agent-bridge";
+import { claimUpdate, finishUpdate, interruptUpdate, pendingUpdate, startInstall, updateDownload } from "@/lib/assistant-update";
 import { prepareAsrReview } from "@/lib/asr-semantic";
 import { suspendStreams } from "@/lib/concurrency";
 import { beijingIsoTimestamp } from "@/lib/beijing-time";
@@ -170,6 +171,7 @@ export async function POST(req: Request) {
     if (getAgentState(agentId)?.connectionId === connectionId) suspendStreams(agentId);
     disconnectAgentState(agentId, connectionId);
     interruptAgentEnvCheck(agentId, connectionId);
+    interruptUpdate(agentId, connectionId);
     return json({ ok: true });
   }
   if (body.action === "confirm-run") {
@@ -188,6 +190,12 @@ export async function POST(req: Request) {
     if (liveBusy(agentId)) {
       return json({ ready: false, command: null, liveSession: liveAssignment(agentId, connectionId) });
     }
+    const update = pendingUpdate(agentId);
+    if (update) return json({
+      ready: false, command: null,
+      assistantUpdateId: update.status === "queued" && update.connectionId === connectionId &&
+        state.assistantUpdateSupported && state.deviceOk ? update.id : undefined,
+    });
     const jobs = listActiveRemoteJobs(agentId);
     const active = jobs.find((job) => job.status === "running");
     const ownJob = active?.remote?.agentId === agentId ? active : undefined;
@@ -199,6 +207,20 @@ export async function POST(req: Request) {
       envCheckId: !ownJob && check?.status === "queued" ? check.id : undefined,
     });
   }
+  if (["assistant-claim", "assistant-install", "assistant-finish"].includes(body.action)) {
+    const state = getAgentState(agentId);
+    if (state?.connectionId !== connectionId) return staleConnection();
+    const { id, claimId } = body;
+    if (body.action === "assistant-finish") {
+      return json({ ok: finishUpdate(agentId, id, claimId, body.status, body.message) });
+    }
+    if (!state.assistantUpdateSupported || !state.deviceOk || agentHasActiveJob(agentId, true) ||
+        liveBusy(agentId) || pendingAgentEnvCheck(agentId, connectionId)) return json({ ok: false });
+    if (body.action === "assistant-claim") {
+      return json({ update: claimUpdate(agentId, connectionId, id) });
+    }
+    return json({ ok: startInstall(agentId, connectionId, id, claimId, state.s50Ip ?? null) });
+  }
   if (body.action === "env-check-claim" || body.action === "env-check-finish") {
     const state = getAgentState(agentId);
     const checkId = body.checkId;
@@ -206,7 +228,7 @@ export async function POST(req: Request) {
       return json({ ok: false });
     }
     if (body.action === "env-check-claim") {
-      const ok = !liveBusy(agentId) && !agentHasActiveJob(agentId) && claimAgentEnvCheck(agentId, connectionId, checkId);
+      const ok = !pendingUpdate(agentId) && !liveBusy(agentId) && !agentHasActiveJob(agentId) && claimAgentEnvCheck(agentId, connectionId, checkId);
       if (ok) console.info("[cloud-agent] environment check claimed", { at: onlineAt, agentId, checkId });
       return json({ ok });
     }
@@ -228,6 +250,7 @@ export async function POST(req: Request) {
       agentTaskOptions: body.agentTaskCoverage === true && body.agentTaskOptions === true,
       wakeCheckControl: body.wakeCheckControl === true,
       liveExperience: body.liveExperience === true,
+      assistantUpdateSupported: body.assistantUpdateSupported === true,
     };
     const previousDeviceOk = getAgentState(agentId)?.deviceOk;
     const updated = updateAgentState({ agentId, connectionId, onlineAt, deviceOk,
@@ -239,7 +262,7 @@ export async function POST(req: Request) {
     if (!deviceOk) endDeviceLive(agentId, connectionId);
     if (previousDeviceOk !== deviceOk) console.info("[cloud-agent] S50 state changed", { at: onlineAt, agentId, deviceOk });
     if (body.action === "heartbeat") return json({ ok: true });
-    if (liveBusy(agentId) || pendingAgentEnvCheck(agentId, connectionId)) return json({ job: null });
+    if (liveBusy(agentId) || pendingUpdate(agentId) || pendingAgentEnvCheck(agentId, connectionId)) return json({ job: null });
     const jobs = listActiveRemoteJobs(agentId);
     const active = jobs.find((job) => job.status === "running");
     if (active) return json({ job: null, blocked: active.id });
@@ -417,6 +440,15 @@ export async function GET(req: Request) {
   if (!agentId) return json({ error: "Agent 认证失败" }, 401);
   const q = new URL(req.url).searchParams;
   const kind = q.get("kind") || "dataset";
+  if (kind === "assistant-apk") {
+    const connection = req.headers.get("x-echo-agent-connection");
+    if (!connection || getAgentState(agentId)?.connectionId !== connection) return staleConnection();
+    const file = updateDownload(agentId, connection, q.get("job") || "", q.get("claim") || "");
+    if (!file || !fs.existsSync(file)) return lostClaim();
+    return new NextResponse(Readable.toWeb(fs.createReadStream(file)) as ReadableStream<Uint8Array>, {
+      headers: { "Content-Type": "application/octet-stream", "Cache-Control": "no-store" },
+    });
+  }
   const name = q.get("name");
   const job = getClaim(req, q.get("job") || "", q.get("claim") || "", { includeMetrics: !(kind === "tts" && name) });
   if (!job) return claimError(req, agentId);

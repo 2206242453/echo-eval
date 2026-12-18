@@ -3,6 +3,7 @@
 import { type FormEvent, useEffect, useRef, useState } from "react";
 import { Network } from "lucide-react";
 import { PageHeading } from "@/components/page-heading";
+import { AssistantUpdater } from "@/components/assistant-updater";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -205,6 +206,11 @@ export function CloudAgentDevices() {
                 ) : "从未连接"}</dd>
               </div>
             </dl>
+            <AssistantUpdater device={device} onQueued={update => {
+              mutationVersion.current += 1;
+              setItems(current => current?.map(item => item.agentId === device.agentId
+                ? { ...item, assistantUpdate: update } : item) ?? []);
+            }} />
             {editing?.agentId === device.agentId ? (
               <form onSubmit={saveName} className="flex flex-wrap items-end gap-2 border-t pt-4">
                 <label className="block min-w-0 flex-1 space-y-2 text-sm">
