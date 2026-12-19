@@ -1,6 +1,9 @@
 """Unit tests for scrcpy capture config and command building."""
 from __future__ import annotations
 
+import os
+import subprocess
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -102,6 +105,60 @@ def test_scrcpy_stop_status_for_usable_mp4(tmp_path, monkeypatch, exit_before_st
     assert bool(result["stop_warning"]) is (exit_before_stop or signal_failed)
     assert interrupt.call_count == int(not exit_before_stop)
     proc.communicate.assert_called_once_with(timeout=15)
+
+
+def test_scrcpy_timeout_distinguishes_stop_from_initialization(tmp_path, monkeypatch):
+    meta = ScrcpyRecording(str(tmp_path / "capture.mp4"), 1, 0, 83, [], stop_early=True)
+    proc = Mock()
+    proc.poll.return_value = None
+    proc.communicate.side_effect = [subprocess.TimeoutExpired("scrcpy", 15), ("", "")]
+    monkeypatch.setattr(scrcpy_record, "_interrupt_scrcpy", Mock())
+    with pytest.raises(ScrcpyError, match="已请求停录.*15 秒"):
+        scrcpy_record.wait_scrcpy_record(proc, meta, timeout_sec=15)
+    proc.kill.assert_called_once_with()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows console control events")
+def test_agent_worker_can_stop_recorder_in_its_own_console(tmp_path):
+    # Use the Agent's process flags in a separate worker. Only replace scrcpy
+    # itself so Windows must deliver the real Ctrl+C to the recorder child.
+    worker = r'''
+import sys
+from pathlib import Path
+from unittest.mock import patch
+from echo_eval.capture import scrcpy_record as capture
+
+out = Path(sys.argv[1])
+recorder = """
+import signal, sys, time
+from pathlib import Path
+signal.signal(signal.SIGINT, lambda *_: sys.exit(0))
+Path(sys.argv[1]).write_bytes(b'ready')
+time.sleep(20)
+sys.exit(3)
+"""
+cmd = [sys.executable, "-c", recorder, str(out)]
+with patch.object(capture, "build_scrcpy_cmd", return_value=cmd):
+    proc, meta = capture.start_scrcpy_record(
+        out, serial="test", scrcpy_path=sys.executable, duration_sec=20, stop_early=True,
+    )
+try:
+    capture.wait_scrcpy_started(proc, meta, timeout_sec=5)
+    with patch.object(capture, "probe_has_audio", return_value=True):
+        result = capture.wait_scrcpy_record(proc, meta, timeout_sec=4)
+    assert result["stop_requested"] and result["returncode"] == 0
+finally:
+    if proc.poll() is None:
+        capture.stop_scrcpy_record(proc)
+'''
+    src = str(Path(scrcpy_record.__file__).resolve().parents[2])
+    env = {**os.environ, "PYTHONPATH": os.pathsep.join(filter(None, [src, os.getenv("PYTHONPATH")]))}
+    result = subprocess.run(
+        [sys.executable, "-c", worker, str(tmp_path / "recording.mp4")],
+        env=env, capture_output=True, text=True, errors="replace", timeout=25,
+        creationflags=subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW,
+    )
+    assert result.returncode == 0, result.stderr
 
 
 def test_record_session_passes_resolved_client_to_scrcpy(tmp_path, monkeypatch):

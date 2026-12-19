@@ -255,8 +255,6 @@ def test_cloud_capture_enables_live_scoring(tmp_path, monkeypatch, video):
     cfg = SimpleNamespace(adb=SimpleNamespace(resolved_serial="S50", adb_path="adb"),
                           capture=SimpleNamespace(dialogue_case_video=video, dialogue_reply_quiet_sec=9,
                                                   dialogue_auto_disable_mic_effects=not video))
-    interrupt = Mock()
-    monkeypatch.setattr(cloud_voice, "enable_recorder_interrupt", interrupt)
     monkeypatch.setattr(cloud_voice, "load_config", lambda _: cfg)
     monkeypatch.setattr(cloud_voice, "voice_serial_lock", lambda _: nullcontext())
     monkeypatch.setattr(cloud_voice, "find_model_config_path", lambda: tmp_path / "model.yaml")
@@ -264,7 +262,6 @@ def test_cloud_capture_enables_live_scoring(tmp_path, monkeypatch, video):
         assert args.case_video is video and args.reply_quiet_seconds == 9
         assert args.turn_wait_seconds == cloud_voice.TURN_WAIT_SECONDS
         assert args.auto_disable_mic_effects is (not video)
-        assert interrupt.call_count == int(video)
         assert args.case_id == "12" and args.wait_for_quality and args.wake.is_file()
         assert not getattr(args, "no_quality", False)
         assert args.quality_model_config == tmp_path / "model.yaml"

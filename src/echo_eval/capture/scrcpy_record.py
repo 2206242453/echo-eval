@@ -157,6 +157,15 @@ def start_scrcpy_record(
     startupinfo = None
     creationflags = 0
     if stop_early and os.name == "nt":
+        # CREATE_NEW_PROCESS_GROUP makes the Agent worker ignore Ctrl+C.
+        # Even a child with a new console inherits that flag at process creation.
+        import ctypes
+
+        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        if not kernel.SetConsoleCtrlHandler(None, False):
+            error = ctypes.WinError(ctypes.get_last_error())
+            print(f"[echo-eval][warn] 无法恢复录屏停止信号：{error}", flush=True)
+
         # Give this recorder its own hidden console, even when the web worker
         # has no console. A Ctrl+C sent there cannot interrupt the runner.
         startupinfo = subprocess.STARTUPINFO()
@@ -279,6 +288,8 @@ def wait_scrcpy_record(
             proc.communicate(timeout=10)
         except Exception:
             pass
+        if stop_requested:
+            stop_warning = f"已请求停录，等待 {limit:g} 秒后录屏进程仍未完成退出"
         reason = f"（{stop_warning}）" if stop_warning else ""
         raise ScrcpyError(f"scrcpy 录制超时{reason}") from e
 
