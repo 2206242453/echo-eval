@@ -9,6 +9,17 @@
 3. 云端「设备管理」登记 PC2，取得 Agent ID 和令牌。在 PC2 的 `configs/device.yaml` 填写 `adb.host`、`adb.port` 和工具路径。若已有 `adb.serial`，它优先于 host。首次可从 `configs/device.yaml.example` 复制。在项目根目录运行 `.\start-agent.cmd -Configure`，按提示填写云端地址、Agent ID 和令牌。之后可用 `.\start-agent.cmd` 启动。旧版 Agent 需要升级才能领取主对话任务。
 4. 在网站「系统配置 → 模型配置」选择「音频评分（audio_mos）」，填写 DashScope 原生多模态生成接口的完整 URL、支持音频输入的模型 ID 和 API 密钥，点击「保存配置」。TTS 播报 MOS 和端到端 MOS 共用此项。Agent 领取新任务时启用云端转发，实际模型密钥保存在网站所在机器。文本回复质量单独使用 `vl_eval`。未配置网页音频密钥时，Agent 继续使用其原有音频配置。模型调用失败时，在评分报告中查看对应字段及原因。
 
+## 测试前注册声纹（可选）
+
+适用于具备 ADB 调试权限的 S50 测试机。已验证中文调试版 v84 和配套测试 APK。网页和 Windows Agent 需要同步升级。旧任务与未勾选的任务保持原行为。
+
+1. 在 PC2 的 Agent 运行根目录准备 `artifacts/voiceprints/<reference_voice>.wav`。未填写 `reference_voice` 时使用 `speaker_id`。每人提供一份已获授权的专用注册音频，格式为 16 kHz、16 bit、单声道 PCM WAV，使用前 10 秒。文件名对应说话人标识，不含目录。不要把注册录音放进仓库或问答音频目录。
+2. 创建主对话语音任务时勾选「测试前注册并启用声纹」。默认均衡分组，4 人时为 2+2，也可选优先 3 人一组，即 3+1。按说话人首次出现顺序分组，每组最多 3 人。组内保持用例原序，同一用例各轮须为同一位说话人。重跑时按实际选中的用例重新分组。
+3. 开测前会校验全部样本。S50 调用现有 APK 的登录配置和 SDK，向当前登录网关同源的 `/v1/AudioNREnroll` 提交注册音频。按音频内容复用应用私有目录 `no_backup/echo-eval-v1` 内的加密测试记录。该缓存随测试设备保留。遇到其他成员、样本缺失、不同人音频重复、注册或写入失败时停止，避免无声纹继续采集。
+4. 每组开测前通过应用成员接口切换测试成员，核对已启用成员和开话参数，重启语音助手并确认待唤醒。完成或异常退出时恢复开测前的成员及开关。批次目录的 `voiceprint.json` 记录分组人数、新增和复用数、切组及还原结果。若强制终止，Agent 会根据 `voiceprint.pending` 核对设备并尝试恢复。断电或 ADB 中断后如仍有该文件，保留文件并复核同一设备的成员、开关及就绪状态后再运行。
+
+独立命令行运行 `echo_eval.runner.dialogue_voice` 时添加 `--voiceprint-dir 注册音频目录`，分组参数为 `--voiceprint-grouping balanced` 或 `--voiceprint-grouping three-first`。调试工具通过应用的 run-as 权限运行，校验后使用，结束时移除。重新构建需准备 JDK 11+、Android 构建工具 d8，设置 `ANDROID_JAR` 和 `AISF_LIBS` 后运行 `bash tools/s50-voiceprint/build.sh`。compile-only 内为编译签名，运行时使用已安装 APK 的实现。
+
 ## PC2 麦克风检查
 
 主对话语音任务在批次启动和每个用例开始前检查 Windows 默认录音麦克风，包括等待上一用例结束或从暂停恢复之后。同一用例的多轮对话期间不会切换开关。秒控与文字任务不执行这项检查。

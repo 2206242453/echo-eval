@@ -184,6 +184,16 @@ def stopped_process(worker: subprocess.Popen) -> None:
 
 
 def cleanup_case_apps(folder: Path) -> None:
+    for pending in (folder / "captures").glob("voice-*/voiceprint.pending"):
+        from echo_eval.runner.voiceprint import restore_interrupted
+        from echo_eval.runner.pc2_local import voice_serial_lock
+        try:
+            cfg = load_config(folder / "device.json")
+            adb = AdbClient(cfg.adb.resolved_serial, cfg.adb.adb_path)
+            with voice_serial_lock(adb.serial):
+                restore_interrupted(adb, pending)
+        except (OSError, RuntimeError, ValueError, subprocess.TimeoutExpired) as error:
+            agent_log(f"声纹开关恢复失败，请复查设备，{type(error).__name__}。", level="WARN")
     journal = folder / "case-apps.json"
     if journal.exists():
         try:
@@ -342,6 +352,10 @@ def start_worker(client: CloudClient, job: dict, folder: Path, config_path: Path
         args = ([sys.executable, "--internal-voice", str(log_path)] if getattr(sys, "frozen", False)
                 else [sys.executable, "-B", "-m", "echo_eval.runner.cloud_voice"])
         args.extend(["--data", str(dataset), "--config", str(device), "--output", str(folder / "captures")])
+        if (job.get("params") or {}).get("dialogue_voiceprint") is True:
+            args.append("--voiceprint")
+            if job["params"].get("voiceprint_grouping") == "three-first":
+                args.extend(["--voiceprint-grouping", "three-first"])
         adb_wake = (job.get("params") or {}).get("dialogue_adb_wake")
         if isinstance(adb_wake, bool):
             args.extend(["--wake-mode", "adb" if adb_wake else "voice"])
@@ -985,7 +999,9 @@ def check_device(config: Path) -> tuple[bool, str]:
 
 def report_device(client: CloudClient, action: str, ok: bool, detail: str, s50_ip: str | None) -> dict:
     return client.post(action, deviceOk=ok, detail=detail, s50Ip=s50_ip if ok else None,
-                       envCheckSupported=True, voiceBatch=os.name == "nt", agentTask=True, agentTaskCoverage=True, agentTaskOptions=True,
+                       envCheckSupported=True, voiceBatch=os.name == "nt",
+                       voiceprintBatch=os.name == "nt" and (REPO_ROOT / "artifacts" / "voiceprints").is_dir(),
+                       agentTask=True, agentTaskCoverage=True, agentTaskOptions=True,
                        wakeCheckControl=True, resumableRun=True, liveExperience=True, assistantUpdateSupported=True)
 
 

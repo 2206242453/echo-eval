@@ -5,6 +5,8 @@ import { repoRoot } from "./paths";
 
 /** Flat overrides the console can pass for a single job (not written to device.yaml). */
 export type RunParamOverrides = {
+  dialogue_voiceprint?: boolean;
+  voiceprint_grouping?: "balanced" | "three-first";
   dialogue_adb_wake?: boolean;
   dialogue_case_video?: boolean;
   dialogue_reply_quiet_sec?: number;
@@ -184,6 +186,10 @@ export function sanitizeOverrides(input: RunParamOverrides | null | undefined): 
   if (!input) return {};
   const out: RunParamOverrides = {};
   if (typeof input.dialogue_case_video === "boolean") out.dialogue_case_video = input.dialogue_case_video;
+  if (input.dialogue_voiceprint === true) {
+    out.dialogue_voiceprint = true;
+    out.voiceprint_grouping = input.voiceprint_grouping === "three-first" ? "three-first" : "balanced";
+  }
   if (typeof input.dialogue_adb_wake === "boolean") out.dialogue_adb_wake = input.dialogue_adb_wake;
   if (typeof input.wake_check_enabled === "boolean") out.wake_check_enabled = input.wake_check_enabled;
   if (typeof input.asr_semantic_enabled === "boolean") out.asr_semantic_enabled = input.asr_semantic_enabled;

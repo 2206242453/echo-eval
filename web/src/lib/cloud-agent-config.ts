@@ -25,6 +25,7 @@ export type CloudAgentDevice = Omit<CloudAgentRegistration, "authorizationChange
   liveBusy?: boolean;
   agentTask?: boolean;
   agentTaskCoverage?: boolean;
+  voiceprintBatch?: boolean;
   agentTaskOptions?: boolean;
   wakeCheckControl?: boolean;
   s50Ip: string | null;

@@ -42,12 +42,13 @@ function agentFor(req: Request): string | null {
 function queuedForAgent(
   job: JobMeta,
   agentId: string,
-  capabilities: Pick<AgentState, "agentTask" | "agentTaskCoverage" | "agentTaskOptions" | "wakeCheckControl">,
+  capabilities: Pick<AgentState, "agentTask" | "agentTaskCoverage" | "agentTaskOptions" | "voiceprintBatch" | "wakeCheckControl">,
 ): boolean {
   const { status, remote, taskType, agentTask } = job;
   return status === "queued" && !!remote && !remote.command &&
     (taskType !== "agent-task" || (capabilities.agentTask === true && (!agentTask?.selection || capabilities.agentTaskCoverage === true))) &&
     (!(agentTask?.options?.goal || agentTask?.options?.useTextInterface === false) || capabilities.agentTaskOptions === true) &&
+    (!job.params?.dialogue_voiceprint || capabilities.voiceprintBatch === true) &&
     (!needsWakeCheckControl(job) || capabilities.wakeCheckControl === true) &&
     (!remote.targetAgentId || remote.targetAgentId === agentId);
 }
@@ -245,6 +246,7 @@ export async function POST(req: Request) {
   if (body.action === "heartbeat" || body.action === "claim") {
     const deviceOk = body.deviceOk === true;
     const capabilities = {
+      voiceprintBatch: body.voiceBatch === true && body.voiceprintBatch === true,
       agentTask: body.agentTask === true,
       agentTaskCoverage: body.agentTask === true && body.agentTaskCoverage === true,
       agentTaskOptions: body.agentTaskCoverage === true && body.agentTaskOptions === true,

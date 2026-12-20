@@ -43,6 +43,7 @@ $buildArgs = @(
     '--workpath', (Join-Path $buildRoot 'work'),
     '--specpath', $buildRoot,
     '--add-data', ((Join-Path $repoRoot 'assets/wake.wav') + ':assets'),
+    '--add-data', ((Join-Path $repoRoot 'src/echo_eval/runner/s50_voiceprint.dex') + ':echo_eval/runner'),
     '--hidden-import', 'echo_eval.runner.cloud_voice',
     '--hidden-import', 'echo_eval.runner.agent_task',
     '--hidden-import', 'echo_eval.cli',

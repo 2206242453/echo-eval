@@ -1,0 +1,253 @@
+"""Opt-in S50 debug APK enrollment. Registration PCM stays off the command line and out of reports."""
+from __future__ import annotations
+
+import base64
+import hashlib
+import json
+import re
+import secrets
+import subprocess
+import time
+import wave
+from contextlib import contextmanager
+from dataclasses import dataclass
+from pathlib import Path
+
+from echo_eval.device.logs import receipt_fields, write_json
+from echo_eval.runner import progress
+
+PACKAGE = "com.huawei.aisf.voiceassistant"
+HELPER = PACKAGE + ".login.S50Voiceprint"
+DEX = Path(__file__).with_name("s50_voiceprint.dex")
+FRAMES = 160_000
+
+
+def speaker(case):
+    names = {str(r.metadata.get("reference_voice") or r.metadata.get("speaker_id") or "").strip()
+             for r in case.rounds}
+    if len(names) != 1 or not re.fullmatch(r"[\w-][\w. -]{0,119}", next(iter(names))):
+        raise ValueError(f"用例 {case.case_id} 需使用同一位说话人并提供有效的 reference_voice 或 speaker_id")
+    return next(iter(names))
+
+
+def plan_groups(cases, strategy="balanced"):
+    """Use the fewest groups of up to three, retaining input order within each group."""
+    names = list(dict.fromkeys(map(speaker, cases)))
+    if not names or strategy not in ("balanced", "three-first"):
+        raise ValueError("缺少说话人或声纹分组方式无效")
+    count = (len(names) + 2) // 3
+    base, remainder = divmod(len(names), count)
+    groups = []
+    start = 0
+    for index in range(count):
+        size = 3 if strategy == "three-first" else base + int(index < remainder)
+        groups.append(tuple(names[start:start + size]))
+        start += size
+    return groups
+
+
+def grouped(cases, groups):
+    ranks = {name: index for index, group in enumerate(groups) for name in group}
+    return sorted(cases, key=lambda case: ranks[speaker(case)])
+
+
+def samples(cases, directory):
+    """Only explicitly staged reference recordings are eligible, never the evaluated questions."""
+    root = Path(directory).resolve()
+    voices = {}
+    for case in cases:
+        name = speaker(case)
+        row = case.rounds[0]
+        if name in voices:
+            continue
+        path = root / (name + ".wav")
+        if not path.is_file() or path.resolve().parent != root:
+            raise ValueError(f"第 {row.source_row} 行未匹配到本地声纹注册 WAV")
+        try:
+            with wave.open(str(path), "rb") as wav:
+                if (wav.getnchannels(), wav.getsampwidth(), wav.getframerate()) != (1, 2, 16000):
+                    raise ValueError("注册 WAV 需要 16 kHz 单声道 16 bit PCM")
+                pcm = wav.readframes(FRAMES)
+        except (wave.Error, EOFError, OSError) as exc:
+            raise ValueError(f"第 {row.source_row} 行注册 WAV 读取失败") from exc
+        if len(pcm) != FRAMES * 2 or not any(pcm):
+            raise ValueError(f"第 {row.source_row} 行注册音频不足 10 秒或全为静音")
+        voices[name] = pcm
+    result = {name: ("Echo" + hashlib.sha256(pcm).hexdigest()[:16], pcm) for name, pcm in voices.items()}
+    if not result or len({alias for alias, _ in result.values()}) != len(result):
+        raise ValueError("未提供说话人或不同说话人的声纹注册音频重复")
+    return result
+
+
+@dataclass(frozen=True)
+class State:
+    enabled: bool
+    members: int
+    supplied: int
+    aliases: tuple
+
+
+def parse_state(output):
+    match = re.search(r"^STATE (true|false) (\d+) (\d+)(?: ([A-Za-z0-9,]*))?\r?$", output, re.M)
+    if not match:
+        raise RuntimeError("S50 声纹成员状态缺失")
+    aliases = tuple(filter(None, (match[4] or "").split(",")))
+    return State(match[1] == "true", int(match[2]), int(match[3]), aliases)
+
+
+class S50:
+    def __init__(self, adb):
+        self.adb = adb
+        self.name = "cache/echo-vp-" + secrets.token_hex(8) + ".dex"
+
+    def transfer(self, command, data=b"", timeout=30):
+        # Some Windows ADB builds transform binary stdin even with shell -T.
+        if data:
+            command = "base64 -d | " + command
+            data = base64.b64encode(data) + b"\n"
+        proc = subprocess.run([self.adb.adb_bin, "-s", self.adb.serial, "shell", "-T", command],
+                              input=data, capture_output=True, timeout=timeout)
+        output = proc.stdout.decode("utf8", "replace")
+        # SDK diagnostics can include device identifiers. Only surface the typed receipt.
+        receipt = re.search(r"^ENROLL ([A-Z_]+) (-?\d+) (-?\d+)\r?$", output, re.M)
+        if receipt:
+            print(f"S50 声纹注册 {receipt[1]}，HTTP {receipt[2]}，业务码 {receipt[3]}", flush=True)
+        if proc.returncode:
+            if receipt and receipt.groups() == ("NONE", "201", "0"):
+                raise RuntimeError("云端声纹注册成功，但本机保存未确认，请检查 S50 成员库")
+            reason = re.search(r"^FAIL (\w+)\r?$", output, re.M)
+            raise RuntimeError("S50 声纹操作失败，" + (reason[1] if reason else "请检查调试 APK 和 ADB"))
+        return output
+
+    @contextmanager
+    def installed(self):
+        apk = self.adb.shell("pm path " + PACKAGE, timeout=8).stdout.strip()
+        if not re.fullmatch(r"package:/data/app/[\w./=+~-]+/base\.apk", apk):
+            raise RuntimeError("未找到受支持的 S50 语音助手 APK")
+        path = f"/data/user/0/{PACKAGE}/{self.name}"
+        self.command = f"run-as {PACKAGE} env CLASSPATH={path}:{apk[8:]} app_process / {HELPER} "
+        try:
+            self.transfer(f"run-as {PACKAGE} sh -c 'cat > {self.name} && chmod 400 {self.name}'", DEX.read_bytes())
+            digest = self.adb.shell(f"run-as {PACKAGE} sha256sum {self.name}", timeout=8).stdout
+            if not digest.startswith(hashlib.sha256(DEX.read_bytes()).hexdigest() + " "):
+                raise RuntimeError("S50 声纹工具传输校验失败")
+            yield self
+        finally:
+            self.adb.shell(f"run-as {PACKAGE} unlink {self.name}", check=False, timeout=8)
+
+    def state(self, action="status", pcm=b""):
+        return parse_state(self.transfer(self.command + action, pcm, timeout=100 if pcm else 30))
+
+    def stage(self, alias, pcm):
+        data = self.transfer(self.command + "stage " + alias, pcm, timeout=100)
+        if "PROFILE SAVED" in data:
+            return True
+        if "PROFILE REUSED" in data:
+            return False
+        raise RuntimeError("未确认声纹注册结果已加密保存")
+
+    def idle(self):
+        from echo_eval.runner.dialogue_voice import dialogue_component
+        pid = self.adb.shell("pidof " + PACKAGE, check=False, timeout=5).stdout.strip()
+        if not pid.isdecimal():
+            return False
+        result = self.adb.shell(f"am instrument -w --no-restart -e adbVoice probe -e expectedPid {pid} "
+                                + dialogue_component(self.adb), check=False, timeout=12)
+        f = receipt_fields(result.stdout)
+        required = dict(pid=pid, outcome="PROBED", backgroundEnabled="true", runtimeAvailable="true",
+                        listening="true", activeMedia="false")
+        return result.returncode == 0 and all(f.get(k) == v for k, v in required.items())
+
+    def identity(self):
+        serial = self.adb.shell("getprop ro.serialno", timeout=6).stdout.strip()
+        if not serial:
+            raise RuntimeError("无法确认设备序列号")
+        return hashlib.sha256(serial.encode()).hexdigest()
+
+    def restart(self):
+        self.adb.shell("am force-stop --user 0 " + PACKAGE, timeout=10)
+        # Android 12 can report a late AppOps error after accepting the service start.
+        try:
+            self.transfer(self.command + "start")
+        except RuntimeError:
+            pass
+        for _ in range(10):
+            time.sleep(1.5)
+            if self.idle():
+                return
+        raise RuntimeError("切换声纹后语音助手未恢复待唤醒")
+
+
+def select(device, aliases, enabled):
+    if any(not re.fullmatch(r"Echo[0-9a-f]{16}", alias) for alias in aliases):
+        raise ValueError("声纹测试成员标记无效")
+    device.state(" ".join(["select", "on" if enabled else "off", *aliases]))
+    saved = device.state("verify")
+    expected = State(enabled, len(aliases), len(aliases) if enabled else 0, tuple(aliases))
+    if saved != expected:
+        raise RuntimeError("声纹成员、开关或开话参数复核失败")
+    device.restart()
+
+
+@contextmanager
+def prepare(adb, cases, directory, report, marker=None, *, groups=None):
+    profiles = samples(cases, directory)
+    groups = groups or plan_groups(cases)
+    active_sets = {name: tuple(profiles[m][0] for m in group) for group in groups for name in group}
+    report["group_sizes"] = [len(group) for group in groups]
+    progress.set_batch_phase(phase="device_running", phase_label="检查 S50 声纹并注册测试说话人")
+    with S50(adb).installed() as device:
+        if not device.idle():
+            raise RuntimeError("S50 未处于待唤醒状态，未注册声纹")
+        initial = device.state()
+        if initial.members != len(initial.aliases):
+            raise RuntimeError("S50 含其他成员，已停止，未修改本机声纹")
+        device.state("verify")
+        report.update(speakers=len(profiles), reused=0, registered=0, groups=0, enabled_before=initial.enabled)
+        for alias, pcm in profiles.values():
+            added = device.stage(alias, pcm)
+            report["registered" if added else "reused"] += 1
+        print(f"S50 声纹准备完成，共 {len(profiles)} 位，本次新增 {report['registered']} 位", flush=True)
+        current = None
+        changed = False
+        identity = device.identity()
+
+        def activate(case):
+            nonlocal current, changed
+            aliases = active_sets[speaker(case)]
+            if current == aliases:
+                return False
+            report["switch_pending"] = True
+            if not device.idle() or device.identity() != identity:
+                raise RuntimeError("S50 忙碌或设备已变化，未切换测试成员")
+            if not changed and marker is not None:
+                write_json(marker, dict(identity=identity, aliases=initial.aliases, enabled=initial.enabled))
+            changed = True
+            select(device, aliases, True)
+            report.pop("switch_pending")
+            current = aliases
+            report["groups"] += 1
+            print(f"声纹组 {report['groups']}/{len(groups)} 已确认，开话携带 {len(aliases)} 位成员", flush=True)
+            return True
+
+        try:
+            yield activate
+        finally:
+            if changed:
+                report["restored"] = False
+                if device.identity() != identity:
+                    raise RuntimeError("恢复声纹前设备已变化，未修改新设备")
+                select(device, initial.aliases, initial.enabled)
+                if marker is not None:
+                    marker.unlink(missing_ok=True)
+            report["restored"] = True
+
+
+def restore_interrupted(adb, marker):
+    """A Windows taskkill does not unwind the worker's context managers."""
+    original = json.loads(marker.read_bytes())
+    with S50(adb).installed() as device:
+        if original["identity"] != device.identity():
+            raise RuntimeError("设备与开测前不一致，未修改声纹开关")
+        select(device, original["aliases"], original["enabled"])
+    marker.unlink()

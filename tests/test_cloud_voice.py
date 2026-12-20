@@ -313,3 +313,28 @@ def test_offline_worker_stops_after_grace(tmp_path, monkeypatch):
     assert cloud_agent.monitor_worker(client, {"id": "job_test", "claimId": "test"}, tmp_path, worker, set())
     assert now[0] == 60
     stop.assert_called_once_with(worker)
+
+
+@pytest.mark.parametrize("strategy", [None, "balanced", "three-first"])
+def test_voiceprint_job_reaches_runner_only_when_requested(tmp_path, monkeypatch, strategy):
+    job = dict(id="job_test", extension=".zip", claimId="test", taskType="dialogue-voice", backend="vl")
+    if strategy:
+        job["params"] = dict(dialogue_voiceprint=True, voiceprint_grouping=strategy)
+    client = Mock()
+    client.post.return_value = {}
+    monkeypatch.setattr(cloud_agent, "dataset_dir", lambda *a: tmp_path)
+    launch = Mock()
+    monkeypatch.setattr(cloud_agent.subprocess, "Popen", launch)
+    with ExitStack() as resources:
+        cloud_agent.start_worker(client, job, tmp_path, cloud_agent.REPO_ROOT/"configs/device.yaml.example",
+                                 tmp_path/"marker.json", ("http://127.0.0.1:18181/v1", "test-token"),
+                                 resources=resources)
+    cmd = launch.call_args.args[0]
+    monkeypatch.setattr(sys, "argv", cmd[cmd.index("echo_eval.runner.cloud_voice"):])
+    monkeypatch.setattr(cloud_voice, "voice_serial_lock", lambda _: nullcontext())
+    runner = Mock(return_value=0)
+    monkeypatch.setattr(cloud_voice, "run", runner)
+    assert cloud_voice.main() == 0
+    args = runner.call_args.args[0]
+    assert args.voiceprint_dir == (cloud_voice.REPO_ROOT / "artifacts/voiceprints" if strategy else None)
+    assert args.voiceprint_grouping == (strategy or "balanced")

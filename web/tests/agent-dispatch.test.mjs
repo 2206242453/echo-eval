@@ -324,3 +324,20 @@ test("a legacy untargeted job goes to exactly one Agent without blocking the oth
   assert.equal((await idle("claim")).job.id, "job_dialogue");
   assert.equal((await active("signal")).jobId, "job_legacy");
 });
+
+test("voiceprint batches require explicit support at submission and claim", async t => {
+  const {a} = await devices(t);
+  await dataset("dialogue-voice");
+  const create = value => runs.POST(request({
+    agentId: "s50-a", datasetId: "dialogue-voice", backend: "mock", params: {dialogue_voiceprint: value},
+  }));
+  assert.equal((await create("true")).status, 400);
+  assert.equal((await create(true)).ok, false);
+  await a("heartbeat", {voiceprintBatch: true});
+  const response = await create(true);
+  assert.equal(response.ok, true, JSON.stringify(await response.clone().json()));
+  assert.equal((await a("claim")).job, null);
+  const {job} = await a("claim", {voiceprintBatch: true});
+  assert.equal(job.params.dialogue_voiceprint, true);
+  assert.equal(job.params.voiceprint_grouping, "balanced");
+});

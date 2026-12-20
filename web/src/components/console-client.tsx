@@ -323,6 +323,8 @@ export function ConsoleClient({ section, cloud = false }: { section: ConsoleSect
   });
   const [caseId, setCaseId] = useState("");
   const [voiceVideo, setVoiceVideo] = useState("agent");
+  const [voiceprintGrouping, setVoiceprintGrouping] = useState("balanced");
+  const [voiceprint, setVoiceprint] = useState(false);
   const [dialogueAdbWake, setDialogueAdbWake] = useState(true);
   const [voiceQuiet, setVoiceQuiet] = useState("");
   const [modelJudgeEnabled, setModelJudgeEnabled] = useState(true);
@@ -1331,6 +1333,7 @@ export function ConsoleClient({ section, cloud = false }: { section: ConsoleSect
                   ...(showAsrSemantic ? { asr_semantic_enabled: params.asr_semantic_enabled } : {}),
                   ...(!voiceSelected && !params.use_text_interface ? { wake_enabled: params.wake_enabled } : {}),
                   ...(!voiceSelected && wakeActive ? { wake_check_enabled: params.wake_check_enabled } : {}),
+                  ...(cloud && voiceSelected && voiceprint ? {dialogue_voiceprint: true, voiceprint_grouping: voiceprintGrouping} : {}),
                   ...(cloud && voiceSelected ? {dialogue_adb_wake: dialogueAdbWake} : {}),
                   ...(cloud && voiceSelected && voiceVideo !== "agent" ? {dialogue_case_video: voiceVideo === "on"} : {}),
                   ...(cloud && voiceSelected && voiceQuiet ? {dialogue_reply_quiet_sec: Number(voiceQuiet)} : {}),
@@ -2031,6 +2034,25 @@ export function ConsoleClient({ section, cloud = false }: { section: ConsoleSect
                   <p id="dialogue-wake-help" className="text-xs text-muted-foreground">
                     {dialogueAdbWake ? "每个用例开始时调用一次 ADB，跳过唤醒词播放。" : "每个用例开始时只播放语音唤醒词。"}
                   </p>
+                  <label className="flex items-center gap-2 text-sm font-medium">
+                    <input type="checkbox" role="switch" checked={voiceprint}
+                      onChange={e => setVoiceprint(e.target.checked)} aria-describedby="voiceprint-help" />
+                    测试前注册并启用声纹
+                  </label>
+                  <p id="voiceprint-help" className="text-xs text-muted-foreground">
+                    {selectedAgent?.voiceprintBatch
+                      ? "使用现场专用音频，复用已注册的测试声纹。分组切换时重启语音助手，结束后恢复原成员和开关。"
+                      : "需更新现场 Agent 并准备专用声纹音频。"}
+                  </p>
+                  {voiceprint && <>
+                    <Label htmlFor="voiceprint-grouping">声纹分组</Label>
+                    <select id="voiceprint-grouping" className="w-full rounded border p-2"
+                      value={voiceprintGrouping} onChange={e => setVoiceprintGrouping(e.target.value)}>
+                      <option value="balanced">均衡分组（4 人时 2+2）</option>
+                      <option value="three-first">优先 3 人一组（4 人时 3+1）</option>
+                    </select>
+                    <p className="text-xs text-muted-foreground">每组最多 3 人，组内保持原用例顺序。</p>
+                  </>}
                   <Label htmlFor="dialogue-video">整条用例录屏（带现场声音）</Label>
                   <select id="dialogue-video" className="w-full rounded border p-2" value={voiceVideo} onChange={e => setVoiceVideo(e.target.value)}>
                     <option value="agent">使用 Agent 配置</option><option value="on">开启</option><option value="off">关闭</option>

@@ -2467,6 +2467,10 @@ def load_batch(args):
 
 def run(args):
     cases = load_batch(args)
+    if getattr(args, "voiceprint_dir", None):
+        from echo_eval.runner.voiceprint import grouped, plan_groups, prepare
+        groups = plan_groups(cases, getattr(args, "voiceprint_grouping", "balanced"))
+        cases = grouped(cases, groups)
     args.output.mkdir(parents=True, exist_ok=True)
     batch = Path(mkdtemp(prefix="voice-", dir=args.output)).resolve()
     print(f"批次目录：{batch}", flush=True)
@@ -2504,6 +2508,7 @@ def run(args):
     except AudioEnhancementsEnabled as exc:
         return report_audio_block(str(exc))
     save_summary(batch, cases, records, stopped, audio_checks=audio_checks)
+    vp_report = {}
     quality = None
     if not getattr(args, "no_quality", False):
         from echo_eval.judge.dialogue_quality import BackgroundQuality
@@ -2516,6 +2521,11 @@ def run(args):
                 raise
             print(f"后台评测未启动，可独立回评：{exc}", file=sys.stderr)
     try:
+        voiceprint = nullcontext()
+        if getattr(args, "voiceprint_dir", None):
+            progress.wait_if_paused()
+            voiceprint = prepare(connected_adb(args), cases, args.voiceprint_dir, vp_report,
+                                 batch / "voiceprint.pending", groups=groups)
         monitor_context = nullcontext()
         mixed = any(len(c.rounds) > 1 for c in cases)
         if mixed:
@@ -2526,7 +2536,7 @@ def run(args):
             state_dir.mkdir()
             monitor_type = DialogueMonitor if mixed or getattr(args, "recover_ready_timeout", False) else WakeMonitor
             monitor_context = monitor_type(connected_adb(args), state_dir)
-        with monitor_context as monitor:
+        with voiceprint as activate, monitor_context as monitor:
             previous_start = None
             from echo_eval.runner.voice_state import can_request_new_admission
             allowed = ("已就绪", "未观察到新会话", "仅可请求新会话")
@@ -2603,6 +2613,10 @@ def run(args):
                     if proof["status"] not in allowed:
                         stopped = "未确认上一轮已退出并恢复待唤醒：" + proof["status"]
                         break
+                if activate and activate(case):
+                    if records and records[-1].get("wake_handover"):
+                        records[-1]["wake_handover"].update(process_replaced=True, voiceprint_group_changed=True)
+                    progress.wait_if_paused()
                 # Waiting for a previous session or a pause can outlast a settings change.
                 check_input_effects(audio_checks, case.case_id, auto_disable=auto_disable_mic)
                 print(f"[{i}/{len(cases)}] {case.case_id}  {case.rounds[0].input_text}", flush=True)
@@ -2665,6 +2679,15 @@ def run(args):
         finally:
             if quality:
                 quality.checkpoint(len(records), closed=True)
+    if vp_report:
+        write_json(batch / "voiceprint.json", vp_report)
+    if (stopped and getattr(args, "voiceprint_dir", None)
+            and (vp_report.get("switch_pending") or not vp_report.get("restored"))):
+        save_summary(batch, cases, records, stopped, audio_checks=audio_checks)
+        write_results_csv(batch, cases, records, stopped)
+        progress.set_batch_phase(phase="finished", phase_label=stopped)
+        print(f"run: FAIL\n{stopped}", flush=True)
+        return 2
     if pid_timeout:
         progress.set_batch_phase(phase="pid_timeout", phase_label=stopped)
     if quality and getattr(args, "wait_for_quality", False):
@@ -2704,6 +2727,8 @@ def main():
     parser.add_argument("--adb")
     parser.add_argument("--wake", type=Path)
     parser.add_argument("--audio-dir", type=Path)
+    parser.add_argument("--voiceprint-grouping", choices=("balanced", "three-first"), default="balanced")
+    parser.add_argument("--voiceprint-dir", type=Path, help="批测前按说话人注册声纹，指定专用 WAV 目录")
     parser.add_argument("--wake-timeout", type=int, default=10)
     parser.add_argument("--observe", type=int, default=35)
     parser.add_argument("--playback-timeout", type=int, default=180)

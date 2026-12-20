@@ -1244,8 +1244,13 @@ export function createAndStartJob(opts: {
   } else {
     delete params.asr_semantic_enabled;
   }
+  if (taskType !== "dialogue-voice") {
+    delete params.dialogue_voiceprint;
+    delete params.voiceprint_grouping;
+  }
   const targetAgentId = cloudMode()
-    ? selectReadyCloudAgent(opts.agentId, { wakeCheckControl: needsWakeCheckControl({ taskType, backend, params }) })
+    ? selectReadyCloudAgent(opts.agentId, { voiceprintBatch: params.dialogue_voiceprint === true,
+        wakeCheckControl: needsWakeCheckControl({ taskType, backend, params }) })
     : undefined;
 
   if (ds.kind === "dialogue-voice" && !targetAgentId) throw Error("主对话云端任务需要 Windows Agent");
@@ -1410,9 +1415,13 @@ function rerunTargetAgent(job: JobMeta): string {
   const previous = job.remote?.agentId;
   const agentId = target ?? (previous && getCloudAgent(previous)?.enabled ? previous : undefined);
   const wakeCheckControl = needsWakeCheckControl(job);
-  if (!agentId) return selectReadyCloudAgent(undefined, { wakeCheckControl });
-  const state = wakeCheckControl ? getAgentState(agentId) : null;
-  if (state && state.wakeCheckControl !== true) {
+  const voiceprintBatch = job.params?.dialogue_voiceprint === true;
+  if (!agentId) return selectReadyCloudAgent(undefined, { wakeCheckControl, voiceprintBatch });
+  const state = wakeCheckControl || voiceprintBatch ? getAgentState(agentId) : null;
+  if (voiceprintBatch && state && !state.voiceprintBatch) {
+    throw new Error("重跑前请更新现场 Agent 并准备声纹注册音频");
+  }
+  if (wakeCheckControl && state && state.wakeCheckControl !== true) {
     throw new Error("原任务的现场 Agent 不支持所选唤醒确认方式，请更新 Agent");
   }
   return agentId;

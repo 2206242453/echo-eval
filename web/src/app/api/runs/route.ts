@@ -106,6 +106,13 @@ export async function POST(req: Request) {
   if (body.params?.asr_semantic_enabled !== undefined && typeof body.params.asr_semantic_enabled !== "boolean") {
     return NextResponse.json({ error: "无效的 ASR 转写语义评判开关" }, { status: 400 });
   }
+  if (body.params?.dialogue_voiceprint !== undefined && typeof body.params.dialogue_voiceprint !== "boolean") {
+    return NextResponse.json({error: "无效的声纹注册开关"}, {status: 400});
+  }
+  const grouping = body.params?.voiceprint_grouping;
+  if (grouping !== undefined && grouping !== "balanced" && grouping !== "three-first") {
+    return NextResponse.json({error: "无效的声纹分组方式"}, {status: 400});
+  }
   const quiet = body.params?.dialogue_reply_quiet_sec;
   if (body.params?.dialogue_adb_wake !== undefined && typeof body.params.dialogue_adb_wake !== "boolean") {
     return NextResponse.json({error: "无效的 ADB 唤醒开关"}, {status: 400});
