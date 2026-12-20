@@ -2682,7 +2682,8 @@ def run(args):
     if vp_report:
         write_json(batch / "voiceprint.json", vp_report)
     if (stopped and getattr(args, "voiceprint_dir", None)
-            and (vp_report.get("switch_pending") or not vp_report.get("restored"))):
+            and (vp_report.get("switch_pending") or vp_report.get("registration_pending")
+                 or not vp_report.get("restored"))):
         save_summary(batch, cases, records, stopped, audio_checks=audio_checks)
         write_results_csv(batch, cases, records, stopped)
         progress.set_batch_phase(phase="finished", phase_label=stopped)

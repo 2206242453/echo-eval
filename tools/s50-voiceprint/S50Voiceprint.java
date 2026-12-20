@@ -63,7 +63,10 @@ public final class S50Voiceprint {
 
     static File profileDir(Context app, String name) throws Exception {
         File root = (File) Context.class.getMethod("getNoBackupFilesDir").invoke(app);
-        File dir = new File(new File(root, "echo-eval-v1"), name);
+        // The two site APKs share a package and private storage across an in-place update.
+        String version = app.getPackageManager().getPackageInfo(APP, 0).versionName;
+        String namespace = version.endsWith("-egypt") ? "echo-eval-egypt-v1" : "echo-eval-v1";
+        File dir = new File(new File(root, namespace), name);
         if (!dir.isDirectory() && !dir.mkdirs()) throw new IllegalStateException("PROFILE_DIR");
         return dir;
     }
@@ -87,9 +90,11 @@ public final class S50Voiceprint {
         return values.get(0);
     }
 
-    static void stage(Context app, String alias) throws Exception {
+    static void stage(Context app, String alias, int bytes) throws Exception {
         if (!alias.matches("Echo[0-9a-f]{16}")) throw new IllegalArgumentException();
-        byte[] pcm = new byte[320000];
+        // Accept real capture durations from the APK's 8 s minimum up to its 10 s target.
+        if (bytes < 256000 || bytes > 320000 || bytes % 2 != 0) throw new IllegalArgumentException("DURATION");
+        byte[] pcm = new byte[bytes];
         new DataInputStream(System.in).readFully(pcm);
         byte[] digest = java.security.MessageDigest.getInstance("SHA-256").digest(pcm);
         StringBuilder expected = new StringBuilder("Echo");
@@ -195,7 +200,7 @@ public final class S50Voiceprint {
             switch (args[0]) {
                 case "status": break;
                 case "check": deployment(app); break;
-                case "stage": stage(app, args[1]); break;
+                case "stage": stage(app, args[1], Integer.parseInt(args[2])); break;
                 case "verify": verifyManaged(app, feature); break;
                 case "select": select(app, feature, args); break;
                 default: throw new IllegalArgumentException();

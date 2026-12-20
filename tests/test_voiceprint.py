@@ -34,7 +34,7 @@ def test_reference_selection(tmp_path):
     wav(tmp_path, "other")
     with pytest.raises(ValueError, match="重复"):
         vp.samples(cases("alice", "other"), tmp_path)
-    for kwargs in ({"length": 159999}, {"sample": 0}):
+    for kwargs in ({"length": 127999}, {"sample": 0}):
         wav(tmp_path, **kwargs)
         with pytest.raises(ValueError):
             vp.samples(rows, tmp_path)
@@ -202,3 +202,113 @@ def test_batch_switches_only_between_groups(monkeypatch, tmp_path, fake, fail_se
         assert "切组失败" in result["stop_reason"] and result["remaining_case_ids"] == ["3", "5"]
     else:
         assert result["results"][2]["wake_handover"]["voiceprint_group_changed"]
+
+
+@pytest.mark.parametrize("frames", [128000, 143680, 159999, 160000, 168000])
+def test_real_duration_is_preserved_up_to_target(tmp_path, frames):
+    wav(tmp_path, length=frames)
+    alias, pcm = vp.samples(cases("alice"), tmp_path)["alice"]
+    assert len(pcm) == min(frames, 160000) * 2
+    device = vp.S50(None)
+    device.command = "run "
+    device.transfer = Mock(return_value="PROFILE SAVED")
+    assert device.stage(alias, pcm)
+    device.transfer.assert_called_once_with(f"run stage {alias} {len(pcm)}", pcm, timeout=100)
+
+
+@pytest.mark.parametrize("language,expected", [("en-US", []), ("ar_EG", ["ar-EG", "en-US"])])
+def test_site_language_switch_and_restore(tmp_path, fake, language, expected):
+    wav(tmp_path)
+    rows = cases("alice")
+    rows[0].rounds[0].metadata["language"] = language
+    fake.check_site.return_value = "en-US"
+    marker = tmp_path / "pending"
+    report = {}
+    with vp.prepare(None, rows, tmp_path, report, marker) as activate:
+        activate(rows[0])
+        assert json.loads(marker.read_bytes())["locale"] == ("en-US" if expected else None)
+    assert [c.args[0] for c in fake.set_locale.call_args_list] == expected
+    assert not marker.exists() and report["restored"] and report["language"] == language[:2]
+
+
+def test_language_recovery_when_registration_fails(tmp_path, fake):
+    wav(tmp_path)
+    rows = cases("alice")
+    rows[0].rounds[0].metadata["language"] = "ar"
+    fake.check_site.return_value = "en-US"
+    fake.stage.side_effect = RuntimeError("gateway")
+    report = {}
+    with pytest.raises(RuntimeError, match="gateway"):
+        with vp.prepare(None, rows, tmp_path, report):
+            pytest.fail()
+    assert [c.args[0] for c in fake.set_locale.call_args_list] == ["ar-EG", "en-US"]
+    assert report["registration_pending"] and report["restored"]
+    assert not fake.enabled and not fake.aliases
+
+
+def test_english_plan_and_mixed_language_rejection():
+    rows = cases(*(f"p{i:03d}" for i in range(17)))
+    assert [len(g) for g in vp.plan_groups(rows)] == [3, 3, 3, 3, 3, 2]
+    for item in rows:
+        item.rounds[0].metadata["language"] = "en"
+    rows[-1].rounds[0].metadata["language"] = "ar"
+    with pytest.raises(ValueError, match="语言"):
+        vp.batch_language(rows)
+
+
+def test_failed_language_restore_still_disables_group_and_keeps_journal(tmp_path, fake):
+    marker = tmp_path / "voiceprint.pending"
+    marker.write_text(json.dumps(dict(identity="device", aliases=[], enabled=False, locale="en-US")))
+    fake.set_locale.side_effect = RuntimeError("locale")
+    fake.enabled = True
+    with pytest.raises(RuntimeError, match="locale"):
+        vp.restore_interrupted(None, marker)
+    assert marker.exists() and not fake.enabled
+
+
+def test_egypt_restart_requires_desktop_and_connection(monkeypatch):
+    adb = Mock()
+    device = vp.S50(adb)
+    device.transfer = Mock()
+    device.command = "test "
+    device.idle = Mock(side_effect=[False, True])
+    monkeypatch.setattr(vp.time, "sleep", Mock())
+    monkeypatch.setattr(dialogue_voice, "dialogue_component", lambda _: "test.EgyptUiInstrumentation")
+    device.restart()
+    assert any("LANUCHER_SHOW" in c.args[0] for c in adb.shell.call_args_list)
+    assert device.idle.call_count == 2 and all(c.kwargs["connected"] for c in device.idle.call_args_list)
+
+
+def test_site_must_match_main_apk_and_instrumentation(monkeypatch):
+    adb = Mock()
+    adb.shell.return_value.stdout = "versionName=example-egypt"
+    device = vp.S50(adb)
+    device.locale = Mock(return_value="en-US")
+    monkeypatch.setattr(dialogue_voice, "dialogue_component", lambda _: "test.EgyptUiInstrumentation")
+    assert device.check_site("ar") == "en-US"
+    with pytest.raises(RuntimeError, match="站点"):
+        device.check_site("zh")
+    adb.shell.return_value.stdout = "versionName=example"
+    with pytest.raises(RuntimeError, match="站点"):
+        device.check_site("en")
+
+
+def test_import_selects_only_dedicated_references(tmp_path):
+    from echo_eval.cases.voiceprint_import import export
+    from zipfile import ZipFile
+    dataset, source = tmp_path / "data.zip", tmp_path / "source.zip"
+    dest = tmp_path / "out"
+    wav(tmp_path, length=143680)
+    with ZipFile(dataset, "w") as z:
+        z.writestr("cases.csv", "id,turn,expected_text,speaker_id\n1,1,hello,alice\n")
+    with ZipFile(source, "w") as z:
+        z.write(tmp_path / "alice.wav", "audio/alice.wav")
+    with pytest.raises(ValueError, match="参考音"):
+        export(dataset, source, dest)
+    with ZipFile(source, "a") as z:
+        z.write(tmp_path / "alice.wav", "voiceprints/alice_orig_v1.wav")
+    assert export(dataset, source, dest) == export(dataset, source, dest) == 1
+    assert len(vp.samples(cases("alice"), dest)["alice"][1]) == 287360
+    wav(dest, sample=2)
+    with pytest.raises(ValueError, match="已有不同"):
+        export(dataset, source, dest)

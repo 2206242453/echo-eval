@@ -20,6 +20,16 @@ PACKAGE = "com.huawei.aisf.voiceassistant"
 HELPER = PACKAGE + ".login.S50Voiceprint"
 DEX = Path(__file__).with_name("s50_voiceprint.dex")
 FRAMES = 160_000
+MIN_FRAMES = 128_000
+EGYPT_LOCALES = {"en": "en-US", "ar": "ar-EG"}
+
+
+def batch_language(cases):
+    languages = {str(row.metadata.get("language") or "").strip().lower().replace("_", "-").split("-")[0]
+                 for case in cases for row in case.rounds}
+    if len(languages) != 1 or not languages <= {"zh", "en", "ar", ""}:
+        raise ValueError("声纹批次需使用同一种语言，支持中文、英语或埃及阿语")
+    return languages.pop()
 
 
 def speaker(case):
@@ -67,11 +77,12 @@ def samples(cases, directory):
             with wave.open(str(path), "rb") as wav:
                 if (wav.getnchannels(), wav.getsampwidth(), wav.getframerate()) != (1, 2, 16000):
                     raise ValueError("注册 WAV 需要 16 kHz 单声道 16 bit PCM")
-                pcm = wav.readframes(FRAMES)
+                frames = min(wav.getnframes(), FRAMES)
+                pcm = wav.readframes(frames)
         except (wave.Error, EOFError, OSError) as exc:
             raise ValueError(f"第 {row.source_row} 行注册 WAV 读取失败") from exc
-        if len(pcm) != FRAMES * 2 or not any(pcm):
-            raise ValueError(f"第 {row.source_row} 行注册音频不足 10 秒或全为静音")
+        if frames < MIN_FRAMES or len(pcm) != frames * 2 or not any(pcm):
+            raise ValueError(f"第 {row.source_row} 行注册音频不足 8 秒、不完整或全为静音")
         voices[name] = pcm
     result = {name: ("Echo" + hashlib.sha256(pcm).hexdigest()[:16], pcm) for name, pcm in voices.items()}
     if not result or len({alias for alias, _ in result.values()}) != len(result):
@@ -139,14 +150,14 @@ class S50:
         return parse_state(self.transfer(self.command + action, pcm, timeout=100 if pcm else 30))
 
     def stage(self, alias, pcm):
-        data = self.transfer(self.command + "stage " + alias, pcm, timeout=100)
+        data = self.transfer(f"{self.command}stage {alias} {len(pcm)}", pcm, timeout=100)
         if "PROFILE SAVED" in data:
             return True
         if "PROFILE REUSED" in data:
             return False
         raise RuntimeError("未确认声纹注册结果已加密保存")
 
-    def idle(self):
+    def idle(self, *, connected=False):
         from echo_eval.runner.dialogue_voice import dialogue_component
         pid = self.adb.shell("pidof " + PACKAGE, check=False, timeout=5).stdout.strip()
         if not pid.isdecimal():
@@ -156,6 +167,8 @@ class S50:
         f = receipt_fields(result.stdout)
         required = dict(pid=pid, outcome="PROBED", backgroundEnabled="true", runtimeAvailable="true",
                         listening="true", activeMedia="false")
+        if connected:
+            required["connected"] = "true"
         return result.returncode == 0 and all(f.get(k) == v for k, v in required.items())
 
     def identity(self):
@@ -164,6 +177,46 @@ class S50:
             raise RuntimeError("无法确认设备序列号")
         return hashlib.sha256(serial.encode()).hexdigest()
 
+    def locale(self):
+        return self.adb.shell("getprop persist.sys.locale", timeout=5).stdout.strip()
+
+    def check_site(self, language):
+        if not language:
+            return None
+        from echo_eval.runner.dialogue_voice import dialogue_component
+        egypt = dialogue_component(self.adb).endswith(".EgyptUiInstrumentation")
+        version = self.adb.shell("dumpsys package " + PACKAGE + " | grep versionName=", timeout=10).stdout
+        if not version.strip() or egypt != version.strip().endswith("-egypt") or egypt != (language in EGYPT_LOCALES):
+            raise RuntimeError("声纹批次语言与主包或测试包的站点不一致，未注册")
+        if not egypt:
+            return None
+        current = self.locale()
+        if current not in EGYPT_LOCALES.values():
+            raise RuntimeError("埃及版需先设置英语或埃及阿语，未修改系统语言")
+        return current
+
+    def set_locale(self, value):
+        if value not in EGYPT_LOCALES.values():
+            raise ValueError("无效的 S50 测试语言")
+        if self.locale() == value:
+            return
+        # This command uses the test device shell, independently of the assistant UID.
+        path = "/data/local/tmp/" + self.name.split("/")[-1]
+        try:
+            dex = DEX.read_bytes()
+            self.transfer(f"sh -c 'set -C; cat > {path} && chmod 400 {path}'", dex)
+            checksum = self.adb.shell(f"sha256sum {path}", timeout=8).stdout
+            if not checksum.startswith(hashlib.sha256(dex).hexdigest() + " "):
+                raise RuntimeError("语言切换工具传输校验失败")
+            self.transfer(f"env CLASSPATH={path} app_process /system/bin {HELPER}Locale {value}")
+            for _ in range(10):
+                time.sleep(1)
+                if self.locale() == value and self.idle():
+                    return
+            raise RuntimeError("语言切换未生效或语音助手未就绪")
+        finally:
+            self.adb.shell(f"unlink {path}", check=False, timeout=8)
+
     def restart(self):
         self.adb.shell("am force-stop --user 0 " + PACKAGE, timeout=10)
         # Android 12 can report a late AppOps error after accepting the service start.
@@ -171,11 +224,16 @@ class S50:
             self.transfer(self.command + "start")
         except RuntimeError:
             pass
-        for _ in range(10):
+        from echo_eval.runner.dialogue_voice import dialogue_component
+        egypt = dialogue_component(self.adb).endswith(".EgyptUiInstrumentation")
+        if egypt:
+            # Egypt starts the microphone before the desktop is attached and WSS connects.
+            self.adb.shell("am broadcast -a com.huawei.action.LANUCHER_SHOW -p " + PACKAGE, timeout=12)
+        for _ in range(15):
             time.sleep(1.5)
-            if self.idle():
+            if self.idle(connected=True):
                 return
-        raise RuntimeError("切换声纹后语音助手未恢复待唤醒")
+        raise RuntimeError("切换声纹后语音助手未恢复连接和待唤醒状态")
 
 
 def select(device, aliases, enabled):
@@ -189,8 +247,23 @@ def select(device, aliases, enabled):
     device.restart()
 
 
+def restore(device, original):
+    if original["identity"] != device.identity():
+        raise RuntimeError("设备与开测前不一致，未修改声纹开关")
+    try:
+        if original.get("locale"):
+            device.set_locale(original["locale"])
+    finally:
+        # A failed locale change must not leave the test group enabled.
+        if original.get("members_changed", True):
+            if original["identity"] != device.identity():
+                raise RuntimeError("恢复声纹前设备已变化，未修改新设备")
+            select(device, original["aliases"], original["enabled"])
+
+
 @contextmanager
 def prepare(adb, cases, directory, report, marker=None, *, groups=None):
+    language = batch_language(cases)
     profiles = samples(cases, directory)
     groups = groups or plan_groups(cases)
     active_sets = {name: tuple(profiles[m][0] for m in group) for group in groups for name in group}
@@ -199,30 +272,35 @@ def prepare(adb, cases, directory, report, marker=None, *, groups=None):
     with S50(adb).installed() as device:
         if not device.idle():
             raise RuntimeError("S50 未处于待唤醒状态，未注册声纹")
+        original_locale = device.check_site(language) if language else None
+        target_locale = EGYPT_LOCALES.get(language)
+        switch_locale = original_locale != target_locale
         initial = device.state()
         if initial.members != len(initial.aliases):
             raise RuntimeError("S50 含其他成员，已停止，未修改本机声纹")
         device.state("verify")
         report.update(speakers=len(profiles), reused=0, registered=0, groups=0, enabled_before=initial.enabled)
-        for alias, pcm in profiles.values():
-            added = device.stage(alias, pcm)
-            report["registered" if added else "reused"] += 1
-        print(f"S50 声纹准备完成，共 {len(profiles)} 位，本次新增 {report['registered']} 位", flush=True)
+        report["language"] = language
         current = None
-        changed = False
         identity = device.identity()
+        original = dict(identity=identity, aliases=initial.aliases, enabled=initial.enabled,
+                        locale=original_locale if switch_locale else None, members_changed=False)
+
+        def remember(*, members):
+            if marker is not None:
+                write_json(marker, dict(original, members_changed=members))
+            original["members_changed"] = members
 
         def activate(case):
-            nonlocal current, changed
+            nonlocal current
             aliases = active_sets[speaker(case)]
             if current == aliases:
                 return False
             report["switch_pending"] = True
             if not device.idle() or device.identity() != identity:
                 raise RuntimeError("S50 忙碌或设备已变化，未切换测试成员")
-            if not changed and marker is not None:
-                write_json(marker, dict(identity=identity, aliases=initial.aliases, enabled=initial.enabled))
-            changed = True
+            if not original["members_changed"]:
+                remember(members=True)
             select(device, aliases, True)
             report.pop("switch_pending")
             current = aliases
@@ -231,13 +309,20 @@ def prepare(adb, cases, directory, report, marker=None, *, groups=None):
             return True
 
         try:
+            report["registration_pending"] = True
+            if switch_locale:
+                remember(members=False)
+                device.set_locale(target_locale)
+            for alias, pcm in profiles.values():
+                added = device.stage(alias, pcm)
+                report["registered" if added else "reused"] += 1
+            print(f"S50 声纹准备完成，共 {len(profiles)} 位，本次新增 {report['registered']} 位", flush=True)
+            report.pop("registration_pending")
             yield activate
         finally:
-            if changed:
+            if original["members_changed"] or switch_locale:
                 report["restored"] = False
-                if device.identity() != identity:
-                    raise RuntimeError("恢复声纹前设备已变化，未修改新设备")
-                select(device, initial.aliases, initial.enabled)
+                restore(device, original)
                 if marker is not None:
                     marker.unlink(missing_ok=True)
             report["restored"] = True
@@ -247,7 +332,5 @@ def restore_interrupted(adb, marker):
     """A Windows taskkill does not unwind the worker's context managers."""
     original = json.loads(marker.read_bytes())
     with S50(adb).installed() as device:
-        if original["identity"] != device.identity():
-            raise RuntimeError("设备与开测前不一致，未修改声纹开关")
-        select(device, original["aliases"], original["enabled"])
+        restore(device, original)
     marker.unlink()

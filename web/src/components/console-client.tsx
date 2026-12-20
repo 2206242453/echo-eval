@@ -2041,7 +2041,7 @@ export function ConsoleClient({ section, cloud = false }: { section: ConsoleSect
                   </label>
                   <p id="voiceprint-help" className="text-xs text-muted-foreground">
                     {selectedAgent?.voiceprintBatch
-                      ? "使用现场专用音频，复用已注册的测试声纹。分组切换时重启语音助手，结束后恢复原成员和开关。"
+                      ? "使用现场专用录音，复用已注册的测试声纹。切组时重启语音助手。埃及版按批次切换英语或阿语，结束后恢复原语言、成员和开关。"
                       : "需更新现场 Agent 并准备专用声纹音频。"}
                   </p>
                   {voiceprint && <>
