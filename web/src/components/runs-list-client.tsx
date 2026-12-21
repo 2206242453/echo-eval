@@ -270,7 +270,7 @@ export function RunsListClient({ initialJobs }: { initialJobs: JobSummary[] }) {
       ) : null}
       <ul className="divide-y" data-dialogue-view={labelFilter==="dialogue-voice" || undefined}>
         {visibleJobs.map((j) => {
-          const active = j.status === "running" || j.status === "queued";
+          const active = j.status === "scheduled" || j.status === "running" || j.status === "queued";
           const deletable = !j.demo && ["passed", "failed", "error", "cancelled"].includes(j.status);
           const elapsedTime = formatElapsedTime(j.startedAt, j.finishedAt);
           const jobLatency = pathLatency.status === "ready" ? pathLatency.items[j.id] : undefined;
@@ -303,6 +303,10 @@ export function RunsListClient({ initialJobs }: { initialJobs: JobSummary[] }) {
                   <span className="font-mono">{j.id}</span> · {j.backend}{j.demo ? " · 演示" : ""}{j.mediaPurged ? " · 媒体已清理" : ""}
                 </p>
                 <dl className="mt-2 flex flex-wrap gap-x-3 gap-y-1 text-xs tabular-nums" aria-label="任务执行时间（北京时间）和媒体占用">
+                  {j.scheduledAt && <div className="flex items-baseline gap-1">
+                    <dt className="text-muted-foreground">预约（北京）</dt>
+                    <dd>{formatExecutionTime(j.scheduledAt)}</dd>
+                  </div>}
                   <div className="flex items-baseline gap-1">
                     <dt className="text-muted-foreground">开始</dt>
                     <dd>{formatExecutionTime(j.startedAt)}</dd>
@@ -413,6 +417,7 @@ export function RunsListClient({ initialJobs }: { initialJobs: JobSummary[] }) {
 }
 
 function DialogueSummary({job}:{job:JobSummary}) {
+  if (job.status === "scheduled") return <p className="text-xs text-muted-foreground xl:col-span-2">等待预约时间，可进入任务详情取消预约。</p>;
   const data=job.dialogue;
   const percent=(n:number)=>(100*n).toFixed(2)+"%";
   if (!data) return <p className="text-xs text-muted-foreground xl:col-span-2">

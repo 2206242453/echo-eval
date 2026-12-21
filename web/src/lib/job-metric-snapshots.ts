@@ -8,7 +8,7 @@ export type JobMetric = "case-success" | "path-success" | "path-latency";
 const schemaVersions: Record<JobMetric, number> = { "case-success": 1, "path-success": 5, "path-latency": 13 };
 
 export function completedMetricKey(job: JobMeta, metric: JobMetric): string | undefined {
-  if (job.status === "queued" || job.status === "running") return undefined;
+  if (job.status === "scheduled" || job.status === "queued" || job.status === "running") return undefined;
   const verdicts = Object.entries(job.manualVerdicts ?? {}).sort();
   return JSON.stringify([schemaVersions[metric], job.status, job.createdAt, job.startedAt, job.finishedAt, job.summaryPath, job.remote?.attempt, verdicts]);
 }

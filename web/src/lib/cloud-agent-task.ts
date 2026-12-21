@@ -15,7 +15,7 @@ const maxRawLogChars = 24_000;
 const imageNamePattern = /^(?:initial|step-(?:0[1-9]|1[0-2])-attempt-0[1-4])\.png$/;
 const coverageImageNamePattern = /^(?:initial|restore)-[0-9]{2}-0[1-4]\.png$|^(?:before-[0-9]{2,3}|step-(?:0[1-9]|1[0-9]|2[0-4])-attempt-0[1-4])\.png$/;
 const statusByJob: Record<JobMeta["status"], AgentTaskStatus> = {
-  queued: "queued", running: "running", passed: "succeeded",
+  scheduled: "queued", queued: "queued", running: "running", passed: "succeeded",
   failed: "interrupted", error: "error", cancelled: "cancelled",
 };
 

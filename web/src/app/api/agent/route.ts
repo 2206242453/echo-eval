@@ -12,6 +12,7 @@ import { claimUpdate, finishUpdate, interruptUpdate, pendingUpdate, startInstall
 import { prepareAsrReview } from "@/lib/asr-semantic";
 import { suspendStreams } from "@/lib/concurrency";
 import { beijingIsoTimestamp } from "@/lib/beijing-time";
+import { startWindow } from "@/lib/run-schedule";
 import { authenticateAgentBearer } from "@/lib/cloud-agent-config";
 import { agentTaskImagePath, agentTaskResult, mergeAgentTaskEvents } from "@/lib/cloud-agent-task";
 import type { EnvCheckItem } from "@/lib/env-check";
@@ -45,7 +46,8 @@ function queuedForAgent(
   capabilities: Pick<AgentState, "agentTask" | "agentTaskCoverage" | "agentTaskOptions" | "voiceprintBatch" | "wakeCheckControl">,
 ): boolean {
   const { status, remote, taskType, agentTask } = job;
-  return status === "queued" && !!remote && !remote.command &&
+  const due = status === "scheduled" && remote?.targetAgentId === agentId && startWindow(job.scheduledAt) === "due";
+  return (status === "queued" || due) && !!remote && !remote.command &&
     (taskType !== "agent-task" || (capabilities.agentTask === true && (!agentTask?.selection || capabilities.agentTaskCoverage === true))) &&
     (!(agentTask?.options?.goal || agentTask?.options?.useTextInterface === false) || capabilities.agentTaskOptions === true) &&
     (!job.params?.dialogue_voiceprint || capabilities.voiceprintBatch === true) &&
@@ -270,7 +272,7 @@ export async function POST(req: Request) {
     if (active) return json({ job: null, blocked: active.id });
     if (body.deviceOk !== true) return json({ job: null });
     const job = jobs.filter((entry) => queuedForAgent(entry, agentId, capabilities) && (entry.taskType !== "dialogue-voice" || body.voiceBatch === true))
-      .sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt))[0];
+      .sort((a, b) => Date.parse(a.scheduledAt ?? a.createdAt) - Date.parse(b.scheduledAt ?? b.createdAt))[0];
     if (!job?.remote) return json({ job: null });
     // Claim and write occur synchronously in the single control-plane process.
     const resumableRun = body.resumableRun === true && (!job.taskType || job.taskType === "sec-control");

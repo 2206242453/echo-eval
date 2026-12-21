@@ -20,6 +20,7 @@ import { getCloudAgent } from "@/lib/cloud-agent-config";
 import { RunCaseRow } from "@/components/run-case-row";
 import { RunExportButton } from "@/components/run-export-button";
 import { RunRerunControls } from "@/components/run-rerun-controls";
+import { formatBeijingTime } from "@/lib/beijing-time";
 import { RunAutoRefresh, RunStatusBadge, RunTaskControls } from "@/components/run-task-controls";
 import { measuredPath } from "@/lib/secperf-path";
 
@@ -170,7 +171,8 @@ export default async function RunDetailPage({ params, searchParams }: {
   const progressCases = job.progress?.cases || [];
   const resultById = new Map((job.results || []).map((r) => [r.case_id, r]));
   const progressById = new Map(progressCases.map((c) => [c.case_id, c]));
-  const running = ["queued", "running"].includes(job.status);
+  const scheduled = job.status === "scheduled";
+  const running = scheduled || ["queued", "running"].includes(job.status);
   const reviewingAsr = job.results.some(row => row.asrReview?.pending);
   const asrFallback = job.results.filter(row => row.asrReview?.fallback).length;
   const pidTimeout = job.taskType === "dialogue-voice" && job.progress?.phase === "pid_timeout";
@@ -301,6 +303,9 @@ export default async function RunDetailPage({ params, searchParams }: {
             {reviewingAsr && " · ASR 转写复核中，统计将自动更新"}
             {asrFallback > 0 && ` · ${asrFallback} 个用例复核异常，按保守规则比对`}
           </p>
+          {job.scheduledAt && <p className="text-sm font-medium">
+            预约时间 {formatBeijingTime(job.scheduledAt, { seconds: false })}（北京时间）
+          </p>}
           {reviewingAsr && !running && <RunAutoRefresh enabled />}
           {agentId ? (
             <p className="text-xs text-muted-foreground">测试设备 {agentName && agentName !== agentId ? <>{agentName} · </> : null}<span className="font-mono">{agentId}</span></p>
@@ -312,6 +317,7 @@ export default async function RunDetailPage({ params, searchParams }: {
         </div>
         {running && !job.demo ? (
           <RunTaskControls
+            scheduled={scheduled}
             job={{ id: job.id, pauseState: job.pauseState, pauseSupported: job.pauseSupported, recoveryState: job.recoveryState }}
             phase={job.progress?.phase}
           />
@@ -328,7 +334,7 @@ export default async function RunDetailPage({ params, searchParams }: {
         ) : null}
       </Card>
 
-      {job.taskType === "dialogue-voice" ? <CloudVoiceResults job={job} /> : (
+      {scheduled ? null : job.taskType === "dialogue-voice" ? <CloudVoiceResults job={job} /> : (
         <>
           <div className={hasQualityMetrics ? "grid grid-cols-3 gap-2 sm:gap-3 xl:grid-cols-5" : "grid grid-cols-3 gap-2 sm:gap-3"}>
             <MetricTile label="GUI 通过" value={resultCounts.get("passed") ?? 0} Icon={CircleCheck} color="bg-emerald-50 text-emerald-700" />

@@ -65,6 +65,7 @@ export async function GET(req: Request) {
 export async function POST(req: Request) {
   const body = (await req.json().catch(() => null)) as {
     datasetId?: string;
+    scheduledAt?: string;
     agentId?: unknown;
     concurrency?: number;
     caseId?: string | null;
@@ -76,6 +77,9 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: "无效的开测请求" }, { status: 400 });
   }
 
+  if (body.scheduledAt !== undefined && (typeof body.scheduledAt !== "string" || !body.agentId || body.demo || !cloudMode())) {
+    return NextResponse.json({ error: "请指定云端设备与有效的预约时间" }, { status: 400 });
+  }
   if (body.demo) {
     // Always re-copy fixtures so「打开演示任务」不会卡在旧的单用例缓存上。
     const job = ensureDemoJob({ force: true });
@@ -149,6 +153,7 @@ export async function POST(req: Request) {
     if (background) await checkBackgroundPlan(background);
     const job = createAndStartJob({
       datasetId,
+      scheduledAt: body.scheduledAt,
       agentId,
       background,
       caseId: body.caseId || null,

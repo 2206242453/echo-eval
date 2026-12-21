@@ -17,7 +17,7 @@ export async function GET(request: Request) {
   const completed = listJobsForMetrics(...(kind === "sec-control" ? ["path-success", "path-latency"] as const : []))
     .flatMap((job) => {
       const jobKind = job.taskType ?? "sec-control";
-      if (jobKind !== kind || job.demo || job.status === "queued" || job.status === "running") return [];
+      if (jobKind !== kind || job.demo || ["scheduled", "queued", "running"].includes(job.status)) return [];
       const at = parseBeijingTimestamp(job.startedAt ?? job.createdAt);
       return Number.isFinite(at) ? [{ job, at }] : [];
     })

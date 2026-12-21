@@ -26,6 +26,8 @@ const updates = await import("../src/app/api/assistant-update/route.ts");
 const agentConfig = await import("../src/app/api/config/agent/route.ts");
 const { updateDir, lastUpdate, maxApkBytes } = await import("../src/lib/assistant-update.ts");
 const runs = await import("../src/app/api/runs/route.ts");
+const runControl = await import("../src/app/api/runs/[id]/route.ts");
+const { nextBeijingStart } = await import("../src/lib/run-schedule.ts");
 const reruns = await import("../src/app/api/runs/[id]/rerun/route.ts");
 const { datasetsRoot } = await import("../src/lib/paths.ts");
 const { queueAgentEnvCheck } = await import("../src/lib/agent-env-check.ts");
@@ -340,4 +342,158 @@ test("voiceprint batches require explicit support at submission and claim", asyn
   const {job} = await a("claim", {voiceprintBatch: true});
   assert.equal(job.params.dialogue_voiceprint, true);
   assert.equal(job.params.voiceprint_grouping, "auto");
+});
+
+const overnight = "2026-12-22T03:00";
+const due = Date.parse(overnight + ":00+08:00");
+const schedule = (overrides = {}) => runs.POST(request({
+  agentId: "s50-a", datasetId: "dialogue-voice", caseId: "239", backend: "mock",
+  scheduledAt: overnight, params: { dialogue_reply_quiet_sec: 12 }, ...overrides,
+}));
+const cancelAppointment = id => runControl.DELETE(
+  new Request(url + "/" + id + "?scheduleOnly=1", { method: "DELETE" }), { params: Promise.resolve({ id }) },
+);
+
+async function evening(t) {
+  t.mock.timers.enable({apis: ["Date"], now: Date.parse("2026-12-21T21:00:00+08:00")});
+  const connections = await devices(t);
+  await dataset("dialogue-voice");
+  return connections;
+}
+
+test("Beijing presets choose the next occurrence, including midnight and year rollover", () => {
+  assert.equal(nextBeijingStart(3, due - 1), overnight);
+  assert.equal(nextBeijingStart(3, due), "2026-12-23T03:00");
+  assert.equal(nextBeijingStart(4, due), "2026-12-22T04:00");
+  assert.equal(nextBeijingStart(4, Date.parse("2026-12-31T16:30:00Z")), "2027-01-01T04:00");
+});
+
+test("appointment survives a closed browser, respects the chosen device and can be claimed only once", async t => {
+  const { a, b } = await evening(t);
+  const response = await schedule();
+  assert.equal(response.status, 200);
+  const job = await response.json();
+  assert.equal(job.status, "scheduled");
+  assert.equal(job.scheduledAt, overnight + ":00.000+08:00");
+  assert.equal((await active("s50-a")).job, null);
+  assert.equal((await a("signal")).ready, false);
+  assert.equal((await a("claim")).job, null);
+  assert.equal((await rerun(job.id)).ok, false);
+  assert.equal((await schedule()).status, 409);
+  await writeFile(path.join(datasetsRoot(), "dialogue-voice", "dataset.zip"), "replacement");
+  assert.equal(readFileSync(job.datasetSourcePath, "utf8"), "test");
+  await a("socket-disconnect");
+  t.mock.timers.setTime(due - 1);
+  await a("socket-connect");
+  await a("heartbeat");
+  assert.equal((await a("claim")).job, null);
+  t.mock.timers.setTime(due);
+  assert.equal((await b("signal")).ready, false);
+  assert.equal((await b("claim")).job, null);
+  assert.equal((await a("signal")).ready, true);
+  assert.equal((await a("claim", { deviceOk: false })).job, null);
+  assert.equal((await a("claim", { voiceBatch: false })).job, null);
+  const attempts = await Promise.all([a("claim"), a("claim")]);
+  const claimed = attempts.filter(x => x.job);
+  assert.equal(claimed.length, 1);
+  assert.equal(claimed[0].job.id, job.id);
+  assert.equal(claimed[0].job.caseId, "239");
+  assert.equal(claimed[0].job.params.dialogue_reply_quiet_sec, 12);
+  assert.equal((await cancelAppointment(job.id)).status, 409);
+  assert.equal((await a("signal")).command, null);
+  await a("finish", { id: job.id, claimId: claimed[0].job.claimId, stopped: true });
+  t.mock.timers.setTime(due + 86400000);
+  assert.equal((await a("claim")).job, null);
+});
+
+test("scheduled run does not reserve the Agent and waits behind a manual job", async t => {
+  const { a } = await evening(t);
+  const scheduled = await (await schedule()).json();
+  const manual = await (await start("s50-a", "dialogue-voice")).json();
+  assert.equal(manual.status, "queued");
+  t.mock.timers.setTime(due);
+  const { job } = await a("claim");
+  assert.equal(job.id, manual.id);
+  assert.equal((await a("claim")).blocked, manual.id);
+  assert.equal(readJob(scheduled.id).status, "scheduled");
+  await a("finish", { id: job.id, claimId: job.claimId, stopped: true });
+  t.mock.timers.setTime(due + 60000);
+  assert.equal((await a("claim")).job.id, scheduled.id);
+});
+
+test("offline appointments expire even without an Agent and cannot start late", async t => {
+  const { a } = await evening(t);
+  const { id } = await (await schedule()).json();
+  await a("socket-disconnect");
+  t.mock.timers.setTime(due + 15 * 60000);
+  const sweep = await POST(new Request("http://localhost/api/agent", {
+    method: "POST", headers: { "x-echo-agent-bridge-key": process.env.ECHO_EVAL_AGENT_BRIDGE_KEY },
+    body: JSON.stringify({action: "sweep-offline"}),
+  }));
+  assert.equal(sweep.status, 200);
+  const missed = JSON.parse(readFileSync(path.join(jobDir(id), "job.json"), "utf8"));
+  assert.equal(missed.status, "error");
+  assert.match(missed.note, /错过预约时间/);
+  await a("socket-connect");
+  await a("heartbeat");
+  assert.equal((await a("claim")).job, null);
+});
+
+test("cancelled appointments cannot be dispatched, even after a prior ready signal", async t => {
+  const { a } = await evening(t);
+  const { id } = await (await schedule()).json();
+  t.mock.timers.setTime(due);
+  await a("heartbeat");
+  assert.equal((await a("signal")).ready, true);
+  assert.equal((await cancelAppointment(id)).status, 200);
+  assert.equal(readJob(id).status, "cancelled");
+  assert.equal((await a("claim")).job, null);
+});
+
+test("a missing target, invalid date, past time or demo must not start an immediate job", async t => {
+  const { a } = await evening(t);
+  for (const options of [{agentId: undefined}, {scheduledAt: null}, {scheduledAt: ""}, {demo: true},
+    {scheduledAt: "2027-02-30T03:00"}, {scheduledAt: "2026-12-21T21:00"}, {scheduledAt: "2026-12-21T03:00"}]) {
+    assert.equal((await schedule(options)).ok, false);
+  }
+  assert.equal((await a("claim")).job, null);
+});
+
+test("a custom daytime schedule starts at the selected minute in Beijing, independently of host time zone", async t => {
+  const { a } = await evening(t);
+  const when = "2026-12-22T14:37";
+  const ms = Date.parse(when + ":00+08:00");
+  const {id} = await (await schedule({scheduledAt: when})).json();
+  assert.equal(readJob(id).scheduledAt, "2026-12-22T14:37:00.000+08:00");
+  t.mock.timers.setTime(ms - 1);
+  await a("heartbeat");
+  assert.equal((await a("signal")).ready, false);
+  assert.equal((await a("claim")).job, null);
+  t.mock.timers.setTime(ms);
+  assert.equal((await a("signal")).ready, true);
+  assert.equal((await a("claim")).job.id, id);
+});
+
+test("a scheduled control run can be booked during another run and stays bound to its own Agent", async t => {
+  const { a, b } = await evening(t);
+  await dataset("sec-control");
+  const manual = await (await start("s50-a")).json();
+  const first = await a("claim");
+  assert.equal(first.job.id, manual.id);
+  const params = { datasetId: "sec-control", params: {use_text_interface: true} };
+  const scheduled = await (await schedule(params)).json();
+  const second = await (await schedule({...params, agentId: "s50-b"})).json();
+  assert.equal(scheduled.status, "scheduled");
+  assert.equal(second.status, "scheduled");
+  assert.equal((await active("s50-a")).job.id, manual.id);
+  t.mock.timers.setTime(due);
+  await a("heartbeat");
+  await b("heartbeat");
+  assert.equal((await a("signal")).ready, false);
+  assert.equal((await b("claim")).job.id, second.id);
+  await a("finish", { id: first.job.id, claimId: first.job.claimId, stopped: true });
+  assert.equal((await a("claim")).job.id, scheduled.id);
+  t.mock.timers.setTime(due + 16 * 60000);
+  await a("heartbeat");
+  assert.equal(readJob(scheduled.id).status, "running");
 });

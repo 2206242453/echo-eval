@@ -18,6 +18,7 @@ export function RunStatusBadge({ status, completed, pauseState, recoveryState }:
   pauseState?: JobPauseState;
   recoveryState?: JobMeta["recoveryState"];
 }) {
+  if (status === "scheduled") return <Badge variant="secondary">已预约</Badge>;
   if (recoveryState === "stop_pending") return <Badge variant="secondary">停止待确认</Badge>;
   if (recoveryState === "waiting_agent") return <Badge variant="secondary">等待重连</Badge>;
   if (pauseState) return <Badge variant="secondary">{pauseLabels[pauseState]}</Badge>;
@@ -30,17 +31,18 @@ export function RunStatusBadge({ status, completed, pauseState, recoveryState }:
   return <Badge variant="secondary">未完成</Badge>;
 }
 
-export function RunAutoRefresh({ enabled }: { enabled: boolean }) {
+export function RunAutoRefresh({ enabled, interval = 1500 }: { enabled: boolean; interval?: number }) {
   const router = useRouter();
   useEffect(() => {
     if (!enabled) return;
-    const timer = setInterval(() => router.refresh(), 1500);
+    const timer = setInterval(() => router.refresh(), interval);
     return () => clearInterval(timer);
-  }, [enabled, router]);
+  }, [enabled, interval, router]);
   return null;
 }
 
-export function RunTaskControls({ job, phase, disabled, onUpdate }: {
+export function RunTaskControls({ job, phase, disabled, onUpdate, scheduled }: {
+  scheduled?: boolean;
   job: Pick<JobMeta, "id" | "pauseSupported" | "pauseState" | "recoveryState">;
   phase?: string;
   disabled?: boolean;
@@ -58,7 +60,7 @@ export function RunTaskControls({ job, phase, disabled, onUpdate }: {
     setPending(action);
     setError("");
     try {
-      const response = await fetch(`/api/runs/${encodeURIComponent(job.id)}`, action === "stop"
+      const response = await fetch(`/api/runs/${encodeURIComponent(job.id)}${scheduled ? "?scheduleOnly=1" : ""}`, action === "stop"
         ? { method: "DELETE" }
         : { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action }) });
       const result = (await response.json()) as JobMeta;
@@ -74,16 +76,16 @@ export function RunTaskControls({ job, phase, disabled, onUpdate }: {
 
   return (
     <div className="space-y-1">
-      <RunAutoRefresh key={job.id} enabled={!onUpdate} />
+      <RunAutoRefresh key={job.id} enabled={!onUpdate} interval={scheduled ? 15000 : undefined} />
       <div className="flex flex-wrap gap-2">
-        {job.pauseSupported && (wantsResume || !deviceDone) && (
+        {!scheduled && job.pauseSupported && (wantsResume || !deviceDone) && (
           <Button type="button" variant="outline" disabled={busy || job.pauseState === "resuming"}
             onClick={() => void send(wantsResume ? "resume" : "pause")}>
             {wantsResume ? "继续测试" : "暂停测试"}
           </Button>
         )}
-        <Button type="button" variant="destructive" disabled={busy} onClick={() => void send("stop")}>
-          {pending === "stop" || stopPending ? "正在停止…" : "停止测试"}
+        <Button type="button" variant={scheduled ? "outline" : "destructive"} disabled={busy} onClick={() => void send("stop")}>
+          {scheduled ? (pending ? "取消中…" : "取消预约") : pending === "stop" || stopPending ? "正在停止…" : "停止测试"}
         </Button>
       </div>
       {stopPending ? <p role="status" className="text-xs text-muted-foreground">已提交停止指令，等待现场 Agent 确认。</p>

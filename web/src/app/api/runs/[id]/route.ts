@@ -26,10 +26,10 @@ export async function PATCH(req: Request, ctx: { params: Promise<{ id: string }>
   }
 }
 
-export async function DELETE(_: Request, ctx: { params: Promise<{ id: string }> }) {
+export async function DELETE(req: Request, ctx: { params: Promise<{ id: string }> }) {
   const { id } = await ctx.params;
   try {
-    const job = cancelJob(id);
+    const job = cancelJob(id, { scheduleOnly: new URL(req.url).searchParams.get("scheduleOnly") === "1" });
     if (!job) return NextResponse.json({ error: "任务不存在" }, { status: 404 });
     return NextResponse.json(job);
   } catch (error) {

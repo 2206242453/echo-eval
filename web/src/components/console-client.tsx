@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { Activity, AudioLines, CircleCheck, Database, Download, FileSpreadsheet, ListChecks, Play, RefreshCw, SlidersHorizontal, Terminal, Trash2, Upload } from "lucide-react";
+import { Activity, AudioLines, CircleCheck, Clock3, Database, Download, FileSpreadsheet, ListChecks, Play, RefreshCw, SlidersHorizontal, Terminal, Trash2, Upload } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -18,6 +18,7 @@ import type { VoiceScoringStatus } from "@/lib/voice-scoring";
 import { PageHeading } from "@/components/page-heading";
 import { RunStatusBadge, RunTaskControls } from "@/components/run-task-controls";
 import { beijingIsoTimestamp, formatBeijingLog, formatBeijingTime } from "@/lib/beijing-time";
+import { RunSchedule } from "@/components/run-schedule";
 import { aggregateJobMetrics } from "@/lib/metrics-aggregate";
 import type { RemoteRun } from "@/lib/cloud-mode";
 import { evaluationLabels, isEvaluationLabel, type EvaluationLabel } from "@/lib/evaluation-label";
@@ -352,6 +353,7 @@ export function ConsoleClient({ section, cloud = false }: { section: ConsoleSect
   const [msg, setMsg] = useState("");
   const { devices: agents, loadError: agentLoadError } = useCloudDevices(cloud && section === "run");
   const [pickedAgentId, setPickedAgentId] = useState("");
+  const [scheduling, setScheduling] = useState(false);
   const readyAgents = !agentLoadError && agents
     ? agents.filter(({ enabled, online, deviceOk }) => enabled && online && deviceOk === true)
     : [];
@@ -1142,7 +1144,7 @@ export function ConsoleClient({ section, cloud = false }: { section: ConsoleSect
     return datasetLabelFilter === "unlabeled" ? !label : label === datasetLabelFilter;
   });
 
-  function getDeviceBlock() {
+  function getDeviceBlock(forSchedule = false) {
     if (!cloud) return;
     if (agentLoadError) return { status: "状态未知", reason: "无法读取设备状态，正在重试。" };
     if (!agents) return { status: "查询中", reason: "正在读取设备…" };
@@ -1153,6 +1155,7 @@ export function ConsoleClient({ section, cloud = false }: { section: ConsoleSect
     };
     if (!currentActivity) return { status: "查询中", reason: "正在确认该设备的任务状态…" };
     if (currentActivity.unavailable) return { status: "状态未知", reason: "读取设备任务状态失败，正在重试。" };
+    if (forSchedule) return;
     if (runRunning) return { status: "占用中", reason: "该设备已有测试任务，可切换到其他空闲设备。" };
     if (currentActivity.busyReason) return { status: "占用中", reason: currentActivity.busyReason };
   }
@@ -1291,7 +1294,7 @@ export function ConsoleClient({ section, cloud = false }: { section: ConsoleSect
     }
   }
 
-  async function startRun(demo = false) {
+  async function startRun(demo = false, scheduledAt?: string) {
     if (!demo && cloud && !voiceSelected && (!Number.isInteger(Number(concurrency)) || Number(concurrency) < 1 || Number(concurrency) > 21)) {
       setMsg("总并发数需为 1 至 21 的整数");
       return;
@@ -1300,8 +1303,9 @@ export function ConsoleClient({ section, cloud = false }: { section: ConsoleSect
       setMsg("主对话追问等待秒数必须是正整数");
       return;
     }
-    if (!demo && deviceBlock) {
-      setMsg(deviceBlock.reason);
+    const block = getDeviceBlock(scheduledAt !== undefined);
+    if (!demo && block) {
+      setMsg(block.reason);
       return;
     }
     if (!demo && calibrateRunning) {
@@ -1326,7 +1330,7 @@ export function ConsoleClient({ section, cloud = false }: { section: ConsoleSect
                 datasetId,
                 caseId: caseId || null,
                 backend: voiceSelected || modelJudgeEnabled ? "vl" : "mock",
-                ...(cloud ? { agentId: selectedAgentId } : {}),
+                ...(cloud ? { agentId: selectedAgentId, scheduledAt } : {}),
                 ...(cloud && !voiceSelected ? { concurrency: Number(concurrency) } : {}),
                 params: {
                   ...changedRunParams(),
@@ -1345,7 +1349,8 @@ export function ConsoleClient({ section, cloud = false }: { section: ConsoleSect
       });
       const data = (await res.json()) as Job;
       if (!res.ok) throw new Error((data as { error?: string }).error || "启动失败");
-      if (data.demo) {
+      if (data.demo || data.status === "scheduled") {
+        setScheduling(false);
         router.push(`/runs/${encodeURIComponent(data.id)}`);
         return;
       }
@@ -1397,9 +1402,16 @@ export function ConsoleClient({ section, cloud = false }: { section: ConsoleSect
               <Button type="button" variant="outline" disabled={busy || (!cloud && runRunning)} onClick={() => void startRun(true)}>
                 打开演示任务
               </Button>
+              {cloud && (
+                <Button type="button" variant="outline" disabled={busy}
+                  aria-expanded={scheduling} aria-controls="schedule-run"
+                  onClick={() => { setMsg(""); setScheduling(open => !open); }}>
+                  <Clock3 aria-hidden="true" className="size-4" />{scheduling ? "收起定时" : "定时开始"}
+                </Button>
+              )}
               <Button
                 type="button"
-                disabled={busy || runRunning || calibrateRunning || needsAudioLibrary || !!deviceBlock}
+                disabled={busy || scheduling || runRunning || calibrateRunning || needsAudioLibrary || !!deviceBlock}
                 title={deviceHelp ?? (needsAudioLibrary ? "请先预合成语音库音色" : calibrateRunning ? "请先停止预置校准" : undefined)}
                 onClick={() => void startRun(false)}
               >
@@ -1408,6 +1420,14 @@ export function ConsoleClient({ section, cloud = false }: { section: ConsoleSect
             </>
           ) : undefined}
         />
+        {section === "run" && cloud && scheduling && (
+          <RunSchedule busy={busy}
+            disabled={!datasetId || needsAudioLibrary || calibrateRunning || !!getDeviceBlock(true)}
+            summary={[selectedAgentId || "请选择现场设备", datasets.find(d => d.id === datasetId)?.name || "请选择测试集",
+              caseId ? `用例 ${caseId}` : "全部用例"].join(" · ")}
+            onSchedule={time => void startRun(false, time)}
+          />
+        )}
         {section === "run" && msg ? <p role="status" className="rounded-lg border bg-card px-3 py-2 text-sm text-muted-foreground">{msg}</p> : null}
       </div>
 

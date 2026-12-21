@@ -14,6 +14,7 @@ import { hasActiveAgentTask } from "./agent-tasks";
 import { agentOfflineSince, getAgentState, selectReadyCloudAgent } from "./agent-state";
 import { liveBusy } from "./live-session";
 import { beijingIsoTimestamp } from "./beijing-time";
+import { parseScheduledStart, startGraceMinutes, startWindow } from "./run-schedule";
 import { getCloudAgent } from "./cloud-agent-config";
 import { cloudMode, type RemoteRun } from "./cloud-mode";
 import { syncStreams } from "./concurrency";
@@ -34,7 +35,7 @@ import { measuredPath, type MeasuredPath } from "./secperf-path";
 
 export { aggregateJobMetrics } from "./metrics-aggregate";
 
-export type JobStatus = "queued" | "running" | "passed" | "failed" | "error" | "cancelled";
+export type JobStatus = "scheduled" | "queued" | "running" | "passed" | "failed" | "error" | "cancelled";
 export type JobPauseState = "pausing" | "paused" | "resuming";
 export type JobRecoveryState = "waiting_agent" | "stop_pending";
 export type JobRerunMode = "case" | "non_success" | "pending" | "failed" | "error";
@@ -124,6 +125,7 @@ export type JobMeta = {
   caseId: string | null;
   backend: "auto" | "vl" | "mock";
   status: JobStatus;
+  scheduledAt?: string;
   completed?: boolean;
   createdAt: string;
   startedAt?: string;
@@ -263,8 +265,19 @@ function reconcileStaleRunningJob(job: JobMeta): void {
   writeJob(job);
 }
 
+// The gateway sweeps even when no browser or Agent is connected. Never
+// replay a missed overnight appointment hours later after a restart.
+function expireMissedStart(job: JobMeta) {
+  if (job.status !== "scheduled" || startWindow(job.scheduledAt) !== "expired") return;
+  job.status = "error";
+  job.finishedAt = beijingIsoTimestamp();
+  job.error = job.note = `已错过预约时间，指定设备在 ${startGraceMinutes} 分钟内未领取任务。未执行测试。`;
+  writeJob(job);
+}
+
 export function reconcileOfflineAgentJobs() {
   for (const job of storedRunJobs()) {
+    expireMissedStart(job);
     if (job.remote && job.status === "running") reconcileStaleRunningJob(job);
   }
 }
@@ -753,6 +766,7 @@ function getRunRecoveryState(job: JobMeta): JobRecoveryState | undefined {
 
 function hydrateJob(job: JobMeta, includeMetrics: boolean): JobMeta {
   // Recovery also works on the first read after a cloud restart.
+  expireMissedStart(job);
   schedulePendingReviews(job);
   reconcileStaleRunningJob(job);
   job.recoveryState = getRunRecoveryState(job);
@@ -804,7 +818,7 @@ export function readJobDashboardNote(id: string): string {
 export function setJobDashboardNote(id: string, note: string): boolean {
   if (!id.startsWith("job_") || safeId(id) !== id) return false;
   const job = readStoredRunJob(id);
-  if (!job || job.id !== id || job.demo || job.taskType === "agent-task" || job.status === "queued" || job.status === "running") return false;
+  if (!job || job.id !== id || job.demo || job.taskType === "agent-task" || job.status === "scheduled" || job.status === "queued" || job.status === "running") return false;
 
   const destination = path.join(jobDir(id), "dashboard-note.txt");
   if (!note) {
@@ -824,7 +838,7 @@ export function setJobDashboardNote(id: string, note: string): boolean {
 export function setJobCaseVerdict(id: string, caseId: string, verdict: ManualCaseVerdict | null): boolean {
   const job = readStoredRunJob(id);
   if (!job) return false;
-  if (job.demo || job.status === "queued" || job.status === "running") {
+  if (job.demo || job.status === "scheduled" || job.status === "queued" || job.status === "running") {
     throw new Error("请在实际评测任务结束后标记结果");
   }
   const progress = readProgress(job.id) || job.progress;
@@ -894,19 +908,29 @@ export function jobTargetsAgent(job: JobMeta, agentId: string): boolean {
   return (job.remote?.agentId ?? job.remote?.targetAgentId) === agentId;
 }
 
-function* activeRunJobs(agentId?: string, allowUnassigned = false): Generator<JobMeta> {
+function* activeRunJobs(agentId?: string, forDispatch = false): Generator<JobMeta> {
   for (const job of storedRunJobs()) {
+    // An appointment never reserves the device. Only the nominated Agent's
+    // signal/claim can see it, and only during its start window.
+    if (job.status === "scheduled") {
+      if (forDispatch && agentId && job.remote?.targetAgentId === agentId && startWindow(job.scheduledAt) === "due") yield job;
+      continue;
+    }
     if (job.status !== "queued" && job.status !== "running") continue;
     // Untargeted legacy jobs can be claimed by a free Agent, but don't reserve all devices.
     const unassigned = job.status === "queued" && job.remote && !job.remote.targetAgentId && !job.remote.agentId;
-    if (agentId && !jobTargetsAgent(job, agentId) && !(allowUnassigned && unassigned)) continue;
+    if (agentId && !jobTargetsAgent(job, agentId) && !(forDispatch && unassigned)) continue;
     reconcileStaleRunningJob(job);
     if (job.status === "running" || job.status === "queued") yield job;
   }
 }
 
 export function listActiveRemoteJobs(agentId: string): JobMeta[] {
-  return [...activeRunJobs(agentId, true)].sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
+  const jobs = [...activeRunJobs(agentId, true)];
+  // Never jump ahead of an immediate job that already owns the queue.
+  const reserved = jobs.some((job) => job.status !== "scheduled" && jobTargetsAgent(job, agentId));
+  return jobs.filter((job) => !reserved || job.status !== "scheduled")
+    .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
 }
 
 export function agentHasActiveJob(agentId: string, includeQueued = false): boolean {
@@ -997,6 +1021,7 @@ export function listJobSummaries() {
       backend: job.backend,
       status: job.status,
       completed: job.completed,
+      scheduledAt: job.scheduledAt,
       startedAt: job.startedAt,
       finishedAt: job.finishedAt,
       pauseState: job.pauseState,
@@ -1209,6 +1234,7 @@ export function ensureDemoJob(opts?: { force?: boolean }): JobMeta {
 }
 
 export function createAndStartJob(opts: {
+  scheduledAt?: string;
   datasetId: string;
   agentId?: string;
   background?: BackgroundPlan;
@@ -1217,6 +1243,10 @@ export function createAndStartJob(opts: {
   forceDemo?: boolean;
   params?: RunParamOverrides;
 }): JobMeta {
+  const scheduledAt = opts.scheduledAt === undefined ? undefined : parseScheduledStart(opts.scheduledAt);
+  if (scheduledAt && (!cloudMode() || !opts.agentId || opts.forceDemo || process.env.ECHO_EVAL_DEMO === "1")) {
+    throw new Error("定时测试必须指定云端现场设备");
+  }
   if (opts.forceDemo || process.env.ECHO_EVAL_DEMO === "1") {
     return ensureDemoJob();
   }
@@ -1254,7 +1284,13 @@ export function createAndStartJob(opts: {
     : undefined;
 
   if (ds.kind === "dialogue-voice" && !targetAgentId) throw Error("主对话云端任务需要 Windows Agent");
-  if (targetAgentId) assertDeviceAvailable(targetAgentId);
+  if (scheduledAt && targetAgentId) {
+    for (const existing of storedRunJobs()) {
+      if (existing.status === "scheduled" && existing.scheduledAt === scheduledAt && jobTargetsAgent(existing, targetAgentId)) {
+        throw new DeviceBusyError("这台设备在该时间已有预约，请在任务管理中查看");
+      }
+    }
+  } else if (targetAgentId) assertDeviceAvailable(targetAgentId);
   const id = newJobId();
   const dir = jobDir(id);
   ensureDir(dir);
@@ -1285,6 +1321,13 @@ export function createAndStartJob(opts: {
     pauseSupported: true,
     ...(targetAgentId ? { remote: { attempt: 1, targetAgentId }, note: "已加入队列，等待指定现场 Agent 领取" } : {}),
   };
+  if (scheduledAt && targetAgentId) {
+    job.status = "scheduled";
+    job.scheduledAt = scheduledAt;
+    job.note = `仅执行一次，预约后可关闭网页。请保持 Agent 在线并连接 S50。设备忙碌或离线时最多等待 ${startGraceMinutes} 分钟。`;
+    persistJob(job);
+    return job;
+  }
   writeJob(job);
   if (job.remote) {
     console.info("[cloud-job] queued", { at: job.createdAt, jobId: job.id, agentId: job.remote.targetAgentId, attempt: job.remote.attempt, backend: job.backend });
@@ -1447,8 +1490,8 @@ export function rerunJobOverwrite(
   if (!job) throw new Error("任务不存在");
   if (job.demo) throw new Error("演示任务不可重跑");
   // Allow finished (passed/failed/error) and cancelled; block only in-flight.
-  if (["queued", "running"].includes(job.status)) {
-    throw new Error("任务仍在运行");
+  if (["scheduled", "queued", "running"].includes(job.status)) {
+    throw new Error("预约或执行中的任务不可重跑");
   }
   const targetAgentId = job.remote || cloudMode() ? rerunTargetAgent(job) : undefined;
   if (targetAgentId) assertDeviceAvailable(targetAgentId);
@@ -1548,6 +1591,7 @@ export function rerunJobOverwrite(
     recountJob(job, results.filter((row) => !rerunIds.has(row.case_id)));
     job.remote = { attempt: (job.remote?.attempt ?? 0) + 1, caseIds, targetAgentId };
     job.status = "queued";
+    delete job.scheduledAt;
     job.completed = false;
     job.startedAt = job.finishedAt = job.error = undefined;
     job.datasetSourcePath = datasetSourcePath;
@@ -1805,7 +1849,7 @@ export function purgeJobMedia(id: string): PurgeMediaResult {
   if (!job) {
     return { jobId: id, ok: false, reason: "not found", bytesFreed: 0, pathsRemoved: 0 };
   }
-  if (job.status === "queued" || job.status === "running") {
+  if (job.status === "scheduled" || job.status === "queued" || job.status === "running") {
     return {
       jobId: id,
       ok: false,
@@ -1886,13 +1930,14 @@ export function formatBytes(n: number): string {
   return `${(n / (1024 * 1024 * 1024)).toFixed(2)} GB`;
 }
 
-export function cancelJob(id: string, options?: { includeAgentTasks?: boolean }): JobMeta | null {
+export function cancelJob(id: string, options?: { includeAgentTasks?: boolean; scheduleOnly?: boolean }): JobMeta | null {
   const job = readJob(id, options);
   if (!job) return null;
-  if (job.demo || !["queued", "running"].includes(job.status)) return job;
+  if (options?.scheduleOnly && job.status !== "scheduled") throw new Error("预约状态已变化，请刷新后查看任务");
+  if (job.demo || !["scheduled", "queued", "running"].includes(job.status)) return job;
   if (job.remote) {
     const alreadyStopping = job.remote.command === "stop";
-    if (job.status === "queued") {
+    if (job.status === "queued" || job.status === "scheduled") {
       job.status = "cancelled";
       job.finishedAt = beijingIsoTimestamp();
       delete job.note;
