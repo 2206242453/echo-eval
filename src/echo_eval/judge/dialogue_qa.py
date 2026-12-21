@@ -56,6 +56,8 @@ def decide(meta, asr, timing):
         if meta.get("question_playback_started"):
             return "失败", "问句未播完"
         return "未执行", "未播放"
+    if meta.get("recording_end_reason") == "playback_timeout":
+        return "失败", "播报等待超时"
     if meta.get("missing_asr_kind") == "empty_final" and not meta.get("asr_text"):
         return "失败", "空识别"
     if asr.get("status") != "scored" or not asr.get("reference_units"):

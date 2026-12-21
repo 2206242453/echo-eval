@@ -786,8 +786,13 @@ def test_empty_final_rechecks_capture_after_cached_confirmation_expires(tmp_path
     assert "开播前复核" in c["rounds"][0]["followup_basis"]
 
 
-@pytest.mark.parametrize("audible_until", [0, 32])
-def test_reply_idle_watchdog(monkeypatch, audible_until):
+@pytest.mark.parametrize("audible_until,limit,moving,expected,seconds", [
+    (0, 180, False, "no_progress_timeout", 20),
+    (32, 180, False, "no_progress_timeout", 20),
+    (32, 15, False, "playback_timeout", 15),
+    (100, 45, True, "playback_timeout", 45),
+])
+def test_reply_idle_watchdog(monkeypatch, audible_until, limit, moving, expected, seconds):
     clock = [0.0]
     monkeypatch.setattr(voice.time, "monotonic", lambda: clock[0])
     monkeypatch.setattr(voice.time, "sleep", lambda n: clock.__setitem__(0, clock[0] + n))
@@ -808,10 +813,15 @@ def test_reply_idle_watchdog(monkeypatch, audible_until):
     levels = SimpleNamespace(mark=lambda: 0, status=lambda _: (
         bool(audible_until), max(0.0, clock[0] - audible_until)))
     idle = dict(last=0.0, source="start")
+    def tracks(*args):
+        frame = 1 + int(clock[0]) if moving else 1
+        return f"69 yes 5 233 44 I 0x209 00000001 00000001 16000 11 10 1 -11 0 0 0 {frame:08x} 1296 25 f 0 0 0"
+    monkeypatch.setattr(voice, "audio_track_dump", tracks)
     end, _ = voice.wait_for_reply(Stream(), 0, "hello", {"request_id": "w"}, None,
-                                  5, {}, 10, 15, lambda _: None, levels, True, idle=idle)
-    assert end == "no_progress_timeout"
-    assert clock[0] == audible_until + 20
+                                  5, {}, 10, limit, lambda _: None, levels, True, idle=idle)
+    assert end == expected and clock[0] == seconds
+    if moving:
+        assert idle["source"] == "S50 音轨播放位置前进"
 
 
 @pytest.mark.parametrize("speaking_until, end_at", [(0, 7), (12, 20)])
@@ -890,3 +900,23 @@ def test_mistranscribed_wake_is_not_the_body_first_text():
     voice.record_window_asr(row, events, 0, "喝什么？")
     assert row["asr_text"] == "喝什么？"
     assert first_text(row, events, 0)[2] == "ASR_FINAL"
+
+
+def test_playback_deadline_ends_multi_turn_case_without_followup(tmp_path, monkeypatch):
+    from echo_eval.judge.dialogue_qa import decide
+
+    def capture(*args, **kw):
+        assert kw["row"].turn == 1
+        return dict(outcome="playback_end_unconfirmed", turn=1, question_playback_completed=True,
+                    wake_event=dict(event="WAKE_ACCEPTED", request_id="r", device_pid=51),
+                    recording_end_reason="playback_timeout", session_close=dict(ok=True, status="CLOSED"))
+
+    monitor = SimpleNamespace(items=[], adb=object())
+    monkeypatch.setattr(voice, "review_case_scores", lambda *_: None)
+    monkeypatch.setattr(voice, "capture_case", capture)
+    case = DialogueCase("c", [DialogueRound(i, "正文", i, {}) for i in (1, 2)])
+    record = voice.capture_multi(SimpleNamespace(), case, 1, tmp_path, set(), monitor, None)
+    assert record["played_rounds"] == 1 and record["planned_rounds"] == 2
+    assert record["session_close"]["ok"]
+    assert decide(record["rounds"][0], {}, {}) == ("失败", "播报等待超时")
+    assert not voice.stop_reason(record, monitors_readiness=True)

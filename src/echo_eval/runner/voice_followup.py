@@ -102,6 +102,11 @@ def utterance_key(e):
 
 def drained_tracks(dump, pid):
     """Frame positions of current, empty assistant output tracks on this S50 build."""
+    return output_tracks(dump, pid, require_empty=True)
+
+
+def output_tracks(dump, pid, *, require_empty=False):
+    """Track positions for this process, including queued audio when measuring progress."""
     tracks = {}
     for line in dump.splitlines():
         row = re.match(r"^\s*(?:F\d+\s+[A-Za-z]\s+)?(\d+)\s+(?:yes|no)\s+(\d+)\s+(\d+)\s+\d+\s+\w+"
@@ -109,7 +114,7 @@ def drained_tracks(dump, pid):
         if not row or int(row[2]) != pid or row[4].lower() != "10":
             continue
         counts = re.search(r"\s([\dA-Fa-f]{8})\s+\d+\s+(\d+)\s+[A-Za-z-]\s+\d+\s+\d+\s+", line)
-        if not counts or int(counts[2]):
+        if not counts or (require_empty and int(counts[2])):
             return None
         tracks[(row[1], row[3])] = counts[1]
     return tracks or None

@@ -7,7 +7,7 @@ import time
 from echo_eval.runner.voice_capture import TimingStream, timing_event, wake_identity
 
 HEADER = re.compile(r"^(\d\d-\d\d\s+[\d:.]+)\s+(\d+)\s+\d+\s+[A-Z]\s+(\w+)\s*:\s*(.*)$")
-WAKE_REQUEST = re.compile(r"WAKE_REQUESTED attempt=(\d+) source=VOICE\b")
+WAKE_REQUEST = re.compile(r"WAKE_REQUESTED attempt=(\d+) source=(?:VOICE|REMOTE)\b")
 FINISHED = re.compile(r"ROUND_FINISHED attempt=(\d+) stopped=true\b")
 SERVICE = re.compile(r"SERVICE_STATE state=(\w+)")
 

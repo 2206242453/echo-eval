@@ -29,7 +29,7 @@ from echo_eval.judge.dialogue_wer import normalized, word_error
 from echo_eval.judge.voice_first_sound import analyze as analyze_first_sound
 from echo_eval.runner.voice_capture import WindowsMicrophone, assistant_players, timing_event, wake_identity
 from echo_eval.runner.voice_state import CaseTimingStream, WakeMonitor, readiness
-from echo_eval.runner.voice_followup import DialogueMonitor, drained_tracks, follow_status, logcat_wall_ms, playback_signal, wait_followup, utterance_key, write_turns
+from echo_eval.runner.voice_followup import DialogueMonitor, drained_tracks, output_tracks, follow_status, logcat_wall_ms, playback_signal, wait_followup, utterance_key, write_turns
 
 
 ASSISTANT_PACKAGE = "com.huawei.aisf.voiceassistant"
@@ -142,6 +142,9 @@ def recover_handover(monitor, start, previous):
     pid = natural.get("device_pid")
     if natural["status"] != "未见完整就绪信号" or not pid or not natural.get("attempt"):
         return natural
+    wake = previous.get("wake_event") or {}
+    if wake.get("event") == "WAKE_ACCEPTED" and admitted_tail(monitor.items[start:index], wake) is None:
+        return dict(natural, status="恢复期间设备或会话已变化")
     if wake_service_pid(monitor.adb) != pid:
         return dict(natural, status="唤醒服务进程已变化")
     print("等待自然就绪超时，尝试一次正常重启唤醒服务", flush=True)
@@ -482,16 +485,23 @@ NO_AUDIBLE_REPLY_SECONDS = 20
 SILENCE_TIMEOUTS = ("reply_silence_timeout", "no_audible_reply_timeout")
 
 
-def local_output_positions(adb, pid, require_capture=False, output_epoch=None, generation=None, device_only=False):
-    """Return the frame positions only when the assistant output queues are empty."""
+def audio_track_dump(adb, pid):
     if adb is None:
-        return None
+        return ""
     try:
         command = ("dumpsys -t 2 media.audio_flinger | awk -v pid=" + str(int(pid))
                    + """ '($2=="yes" || $2=="no") && $3==pid {print} $1~/^F[0-9]+$/ && $5==pid {print} $1=="yes" && $3==pid {print}'""")
         dump = shell_bytes(adb, command, timeout=3)
     except (OSError, AdbError, subprocess.TimeoutExpired):
         dump = ""
+    return dump
+
+
+def local_output_positions(adb, pid, require_capture=False, output_epoch=None, generation=None, device_only=False):
+    """Return the frame positions only when the assistant output queues are empty."""
+    if adb is None:
+        return None
+    dump = audio_track_dump(adb, pid)
     capture = re.search(r"(?m)^\s*yes\s+\d+\s+" + str(pid) + r"\s+", dump)
     if capture and not device_only:
         tracks = drained_tracks(dump, pid)
@@ -641,7 +651,11 @@ def mic_capture_active(adb, pid):
 def wait_for_reply(stream, index, expected, wake, adb, pid, baseline, first_wait, playback_limit, action,
                    levels=None, require_identity=False, excluded=(), next_phase=None, idle=None, close_at_end=False):
     first_deadline = time.monotonic() + first_wait
+    # The absolute deadline is independent of the rolling inactivity timer.
     playback_deadline = None
+    hard_deadline = first_deadline + playback_limit
+    track_frames = {}
+    next_track_check = 0
     tracked = set()
     last_count = -1
     meter_start = levels.mark() if levels is not None else None
@@ -655,6 +669,10 @@ def wait_for_reply(stream, index, expected, wake, adb, pid, baseline, first_wait
     next_file_check = time.monotonic() + 1
     while True:
         stream.check_live()
+        if time.monotonic() >= hard_deadline:
+            reason = "playback_timeout" if playback_deadline is not None else "first_output_timeout"
+            action("本轮播报等待达到上限，停止追问" if playback_deadline is not None else "本轮等待首播达到上限")
+            return reason, sorted(tracked)
         rows = stream.items[index:]
         if excluded:
             rows = [e for e in rows if utterance_key(e) not in excluded]
@@ -720,6 +738,7 @@ def wait_for_reply(stream, index, expected, wake, adb, pid, baseline, first_wait
             next_state_check = time.monotonic() + 1
         if (info["tts_first_output"] or audio_started) and playback_deadline is None:
             playback_deadline = now + playback_limit
+            hard_deadline = min(hard_deadline, playback_deadline)
             next_report = now + 15
             action("已匹配正文首个播报输出，跟踪播放结束" if info["tts_first_output"] else "原会话已收到音频，跟踪播放器并核对正文归属")
         if playback_deadline is None:
@@ -767,11 +786,17 @@ def wait_for_reply(stream, index, expected, wake, adb, pid, baseline, first_wait
                     return ("local_playback_drained" if info["tts_first_output"] else "unlinked_playback_drained"), sorted(tracked)
             else:
                 drain_positions = drain_since = None
-            if idle is not None and heard and players and any(
-                    players.get(p, ("", None))[0] == "started" for p in tracked):
-                last_sound = time.monotonic() - silence
-                if last_sound > idle["last"]:
-                    idle.update(last=last_sound, source="正文播放器运行且麦克风有声")
+            # A started player plus room noise can persist long after playback.
+            # Sample real positions only when the regular progress signals fall silent.
+            if (idle is not None and players and now >= next_track_check and now - idle["last"] >= 4
+                    and any(players.get(p, ("", None))[0] == "started" for p in tracked)):
+                frames = output_tracks(audio_track_dump(adb, pid), pid) or {}
+                next_track_check = time.monotonic() + 3
+                for key, value in frames.items():
+                    frame = int(value, 16)
+                    if key in track_frames and frame > track_frames[key]:
+                        idle.update(last=time.monotonic(), source="S50 音轨播放位置前进")
+                    track_frames[key] = max(frame, track_frames.get(key, 0))
             if idle is None and heard and silence >= MIC_SILENCE_LIMIT_SECONDS:
                 return "reply_silence_timeout", sorted(tracked)
             if idle is None and not heard and silence >= NO_AUDIBLE_REPLY_SECONDS:
@@ -783,8 +808,6 @@ def wait_for_reply(stream, index, expected, wake, adb, pid, baseline, first_wait
                 state = ", ".join(f"{p}={players.get(p, ('unknown',))[0]}" for p in sorted(tracked)) if players else ""
                 action(f"仍在录音：{sound}；正文{'已定稿' if info.get('reply_text') else '未定稿'}；播放器 {state or '未知'}")
                 next_report = now + 15
-            if idle is None and now >= playback_deadline:
-                return "playback_timeout", sorted(tracked)
         if idle is not None and time.monotonic() - idle["last"] >= TURN_WAIT_SECONDS:
             if levels is not None:
                 _, quiet_seconds = levels.status(meter_start)
@@ -833,6 +856,63 @@ def close_session(adb, pid, events, wake):
         return dict(ok=ok, status="CLOSED" if ok else "close 未确认", receipt=fields)
     except (OSError, RuntimeError, subprocess.TimeoutExpired) as exc:
         return dict(ok=False, status="close 调用失败", error=str(exc))
+
+
+def admitted_tail(events, wake):
+    """Return events since our admission, never those of a replacement session."""
+    if wake.get("event") != "WAKE_ACCEPTED" or not wake_identity(wake) or not wake.get("device_pid"):
+        return None
+    for index, event in enumerate(events):
+        if (event["event"] == "WAKE_ACCEPTED" and event.get("device_pid") == wake["device_pid"]
+                and wake_identity(event) == wake_identity(wake) and request_scope(event, wake) == "本次请求"):
+            tail = events[index + 1:]
+            if any(e["event"] in ("wake_attempt", "WAKE_DETECTED", "WAKE_REQUESTED", "WAKE_ACCEPTED")
+                   or e.get("device_pid", wake["device_pid"]) != wake["device_pid"]
+                   or (e.get("event") == "interaction" and wake.get("generation") is not None
+                       and (e.get("fields") or {}).get("generation") not in (None, str(wake["generation"])))
+                   for e in tail):
+                return None
+            return tail
+    return None
+
+
+def probe_handover(monitor, events, previous, proof):
+    """A live idle check may allow a fresh ADB admission, never a new prompt by itself."""
+    wake = previous.get("wake_event") or {}
+    pid = wake.get("device_pid")
+    start = len(monitor.items)
+    if (proof["status"] not in ("未关联到上一轮", "未见完整就绪信号", "未确认重启就绪")
+            or previous.get("wake_mode") != "adb" or not (previous.get("adb_wake") or {}).get("ok")
+            or admitted_tail(events, wake) is None):
+        return proof
+    close = previous.get("session_close") or {}
+    receipt = close.get("receipt") or {}
+    if proof["status"] == "未关联到上一轮" and not (
+            close.get("ok") and receipt.get("pid") == str(pid) and receipt.get("outcome") == "CLOSED"
+            and receipt.get("remoteClosed") == receipt.get("stopSuccess") == receipt.get("listening") == "true"
+            and receipt.get("activeMedia") == "false"):
+        return proof
+    try:
+        response = monitor.adb.shell(
+            f"am instrument -w --no-restart -e adbVoice probe -e expectedPid {int(pid)} {dialogue_component(monitor.adb)}",
+            check=False, timeout=10)
+        fields = receipt_fields(response.stdout or "")
+        required = dict(pid=str(pid), outcome="PROBED", listening="true", activeMedia="false",
+                        connected="true", runtimeAvailable="true", backgroundEnabled="true")
+        if (response.returncode or not re.search(r"(?m)^INSTRUMENTATION_CODE: -1\s*$", response.stdout or "")
+                or any(fields.get(k) != v for k, v in required.items())):
+            return proof
+        end = monitor.mark()
+    except (OSError, RuntimeError, subprocess.TimeoutExpired):
+        return proof
+    for event in monitor.items[start:end]:
+        if (event.get("device_pid", pid) != pid or event["event"] in
+                ("wake_attempt", "WAKE_DETECTED", "WAKE_REQUESTED", "WAKE_ACCEPTED", "TTS_FIRST_OUTPUT")
+                or (event["event"] == "service_state" and event["state"] != "LISTENING")
+                or (event["event"] == "interaction" and event["fields"].get("admitted") == "true")):
+            return dict(proof, status="恢复期间设备或会话已变化")
+    return dict(proof, status="仅可请求新会话", recovery="idle_probe", device_pid=pid,
+                previous_status=proof["status"])
 
 
 def active_listening_context(adb, pid):
@@ -1144,7 +1224,9 @@ def capture_case(args, case, index, directory, seen_wakes, require_identity, bef
                     result.pop("note", None)
                 result.update(recording_end_reason=reason, playback_player_ids=players,
                               playback_timeout_seconds=playback_limit)
-                if reason == "unattributed_tail_ready":
+                if reason == "playback_timeout":
+                    result.update(outcome="playback_end_unconfirmed", note=f"已达播报等待上限 {playback_limit} 秒，未确认播完")
+                elif reason == "unattributed_tail_ready":
                     result.update(outcome="reply_unconfirmed", note="播报归属待确认；设备输入就绪、播放空闲，仅放行下一问")
                 elif reason == "interrupted_reply_ready":
                     result.update(outcome="reply_unconfirmed", note="设备确认停止播放后收到空终稿，本轮回复未确认完整")
@@ -1186,7 +1268,7 @@ def capture_case(args, case, index, directory, seen_wakes, require_identity, bef
                     elif not result.get("note"):
                         result["note"] = "未匹配到正文 TTS_FIRST_OUTPUT"
                 result["playback_end_confirmed"] = reason in ("player_finished", "local_playback_drained")
-                if close_at_end:
+                if close_at_end or reason == "playback_timeout":
                     recorder.close()
                     action("本用例结束录音，检查并关闭当前会话")
                     result["session_close"] = close_session(adb, service["pid"], stream.items[question_start:], wake)
@@ -2134,7 +2216,11 @@ def capture_multi(args, case, index, directory, seen, monitor, before_wake, on_c
         # positive device evidence may withhold the next stimulus after that budget.
         last_player = None
         last_change = time.monotonic()
+        deadline = rounds[-1].get("question_end_monotonic", last_change) + getattr(args, "playback_timeout", 180)
         while True:
+            if time.monotonic() >= deadline:
+                basis = "追问前等待播放器结束达到上限，停止本例追问"
+                return "等待追问窗口"
             status = handoff()
             if status != "等待追问窗口":
                 return status
@@ -2155,8 +2241,8 @@ def capture_multi(args, case, index, directory, seen, monitor, before_wake, on_c
             if last_player != fingerprint:
                 last_player, last_change = fingerprint, time.monotonic()
             elif time.monotonic() - last_change >= TURN_WAIT_SECONDS:
-                basis = "设备播放器持续活动，但帧数和媒体水位连续 20 秒无进展，仅放行下一问"
-                return "可追问"
+                basis = "设备播放器持续活动，但帧数和媒体水位连续 20 秒无进展，停止本例追问"
+                return "等待追问窗口"
             with monitor.condition:
                 monitor.check_live()
                 monitor.condition.wait(1)
@@ -2257,6 +2343,9 @@ def capture_multi(args, case, index, directory, seen, monitor, before_wake, on_c
         if state_logs is not None and result.get("question_playback_started"):
             result["followup_log_stats"] = state_logs.stats
         rounds.append(result)
+        if result.get("recording_end_reason") == "playback_timeout":
+            previous_failure = result.get("note") or "播报等待超时"
+            break
         if result["outcome"] in ("boundary_unconfirmed", "pid_changed", "pid_timeout"):
             previous_failure = result.get("error") or "追问前未确认原会话仍可追问"
             break
@@ -2530,6 +2619,7 @@ def run(args):
         mixed = any(len(c.rounds) > 1 for c in cases)
         if mixed:
             args.turn_wait_seconds = TURN_WAIT_SECONDS
+        if mixed or getattr(args, "recover_ready_timeout", False):
             timeout = min(timeout, TURN_WAIT_SECONDS)
         if len(cases) > 1 or mixed:
             state_dir = batch / "wake-state"
@@ -2544,6 +2634,8 @@ def run(args):
             def check_admission(events, previous, proof):
                 if getattr(args, "wake_mode", "auto") == "adb" and can_request_new_admission(events,previous,proof):
                     return dict(proof,status="仅可请求新会话",recovery="fresh_adb_admission")
+                if getattr(args, "recover_ready_timeout", False) and getattr(args, "wake_mode", "auto") == "adb":
+                    return probe_handover(monitor, events, previous, proof)
                 return proof
 
             def before_wake():
@@ -2569,7 +2661,8 @@ def run(args):
                     proof = check_admission(events,previous,proof)
                     handover.update(proof)
                     close = previous.get("session_close")
-                    require_admission = bool(handover.get("recovery") or (close and not close["ok"]))
+                    require_admission = bool(handover.get("recovery") or (close and not close["ok"])
+                                             or previous.get("outcome") == "capture_error")
                     if proof["status"] not in allowed:
                         raise WakeBoundaryError("开播前未确认设备仍可唤醒：" + proof["status"])
                     # A late admission in the previous window belongs to that stimulus.
@@ -2599,14 +2692,17 @@ def run(args):
                         proof = dict(status="已就绪", process_replaced=True, device_pid=old_pid)
                         print("原语音助手进程已退出，下一用例重新检查服务并唤醒", flush=True)
                     if (getattr(args, "recover_ready_timeout", False) and previous.get("wake_event")
-                            and proof["status"] == "未见完整就绪信号"):
-                        proof = check_admission(monitor.items[previous_start:],previous,proof)
+                            and proof["status"] in ("未见完整就绪信号", "未关联到上一轮")):
+                        proof = check_admission(monitor.items[previous_start:], previous, proof)
                         if proof["status"] == "未见完整就绪信号":
                             proof = recover_handover(monitor, previous_start, previous)
+                            if proof["status"] == "未确认重启就绪":
+                                proof = check_admission(monitor.items[previous_start:], previous, proof)
                     previous["wake_handover"] = dict(proof, waited_seconds=round(time.monotonic() - wait_start, 2))
                     print("下一条唤醒前状态：" + proof["status"], flush=True)
                     if proof["status"] in allowed and proof.get("recovery"):
-                        basis = {"fresh_adb_admission": "旧轮已结束且不可复用，须验证全新 ADB 会话",
+                        basis = {"idle_probe": "同一进程已恢复监听且媒体空闲，须验证全新 ADB 会话",
+                                 "fresh_adb_admission": "旧轮已结束且不可复用，须验证全新 ADB 会话",
                                  "inactive_listening": "原会话 INACTIVE → LISTENING",
                                  "listening_reusable": "ROUND_FINISHED → LISTENING → 同代 INACTIVE 且可复用"}
                         print("收尾恢复依据：" + basis.get(proof["recovery"], "服务 STARTING → LISTEN_READY → LISTENING"), flush=True)
@@ -2636,8 +2732,22 @@ def run(args):
                     stopped = result.get("error") or result.get("note") or "未确认用例开始边界"
                     break
                 records[i - 1:i] = [result]
+                # Recover a turn-local capture failure only after the question actually ran.
+                # Setup failures, a broken log stream or a changed session must still stop.
+                recover_capture = (result["outcome"] == "capture_error" and i < len(cases)
+                                   and monitor is not None and previous_start is not None
+                                   and getattr(args, "recover_ready_timeout", False) and result.get("wake_event")
+                                   and (result.get("rounds") or [result])[-1].get("question_playback_completed"))
+                if recover_capture and not result.get("session_close"):
+                    wake = result.get("wake_event") or {}
+                    tail = admitted_tail(monitor.items[previous_start:monitor.mark()], wake)
+                    if tail is not None:
+                        result["session_close"] = close_session(monitor.adb, wake["device_pid"], tail, wake)
                 # For a missed utterance, the batch monitor handles readiness after recording.
                 stopped = stop_reason(result, monitors_readiness=monitor is not None)
+                if recover_capture and (result.get("session_close") or {}).get("ok"):
+                    print("保留采集失败结果，下一条须重新确认就绪和新会话", flush=True)
+                    stopped = ""
                 pid_timeout = result["outcome"] == "pid_timeout"
                 if (monitor is not None and i < len(cases) and result.get("session_close")
                         and not result["session_close"]["ok"] and result.get("wake_event")

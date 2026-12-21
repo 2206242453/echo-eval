@@ -150,3 +150,131 @@ def test_v84_listening_precedes_last_inactive_snapshot_only_after_matching_finis
         assert readiness(before + [reusable, invalid], WAKE)["status"] != "已就绪"
     for incomplete in [interaction(), interaction(mic="READY", reusable="false"), interaction(mic="BUSY")]:
         assert readiness(before + [incomplete], WAKE)["status"] != "已就绪"
+
+
+@pytest.mark.parametrize("source", ["VOICE", "REMOTE"])
+def test_attempt_parser_pairs_both_wake_sources(source):
+    from echo_eval.runner.voice_state import state_event
+    prefix = f"12-21 10:13:37.600  {PID}  6157 I VoiceWake: "
+    requested = state_event(prefix + "WAKE_REQUESTED attempt=5 source=" + source)
+    done = state_event(prefix + "ROUND_FINISHED attempt=5 stopped=true elapsedMs=37000")
+    assert readiness([requested, WAKE, done, READY, LISTENING], WAKE)["status"] == "已就绪"
+    assert state_event(prefix + "WAKE_REQUESTED attempt=5 source=REMOTE_OTHER") is None
+    assert readiness([requested, WAKE, dict(done, attempt=6), READY, LISTENING], WAKE)["status"] != "已就绪"
+
+
+def closed_remote():
+    return dict(wake_mode="adb", adb_wake=dict(ok=True), wake_event=dict(WAKE, wake_source="REMOTE"),
+                session_close=dict(ok=True, receipt=dict(outcome="CLOSED", pid=str(PID),
+                    remoteClosed="true", stopSuccess="true", listening="true", activeMedia="false")))
+
+
+def probe_monitor(tmp_path, **changes):
+    monitor = DialogueMonitor(Mock(), tmp_path)
+    monitor.items = [WAKE]
+    monitor.mark = lambda: len(monitor.items)
+    monitor.check_live = Mock()
+    fields = dict(pid=str(PID), outcome="PROBED", listening="true", activeMedia="false",
+                  connected="true", runtimeAvailable="true", backgroundEnabled="true")
+    fields.update(changes)
+    text = "".join(f"INSTRUMENTATION_RESULT: {k}={v}\n" for k, v in fields.items())
+    monitor.adb.shell.return_value = SimpleNamespace(returncode=0, stdout=text + "INSTRUMENTATION_CODE: -1\n")
+    return monitor
+
+
+@pytest.mark.parametrize("change", [
+    dict(activeMedia="true"), dict(pid="123"), dict(listening="false"), dict(connected="false"),
+    dict(backgroundEnabled="false"), dict(runtimeAvailable="false"), dict(outcome="FAILED"),
+])
+def test_unbound_remote_rejects_unready_or_foreign_probe(tmp_path, change):
+    monitor = probe_monitor(tmp_path, **change)
+    old = closed_remote()
+    proof = readiness(monitor.items, WAKE)
+    assert runner.probe_handover(monitor, monitor.items, old, proof) == proof
+
+
+@pytest.mark.parametrize("bad", [dict(WAKE, request_id="next"), service("STARTING"),
+                                  interaction(admitted="true"), dict(event="wake_attempt", device_pid=PID)])
+def test_no_new_question_if_activity_during_probe(tmp_path, bad):
+    monitor = probe_monitor(tmp_path)
+    def mark():
+        monitor.items.append(bad)
+        return len(monitor.items)
+    monitor.mark = mark
+    result = runner.probe_handover(monitor, monitor.items[:], closed_remote(), readiness([WAKE], WAKE))
+    assert result["status"] == "恢复期间设备或会话已变化"
+
+
+def test_missing_attempt_requires_close_for_same_pid(tmp_path):
+    monitor = probe_monitor(tmp_path)
+    old = closed_remote()
+    proof = readiness(monitor.items, WAKE)
+    assert proof["status"] == "未关联到上一轮"
+    for key, value in (("remoteClosed", "false"), ("pid", "123"), ("activeMedia", "true")):
+        previous = closed_remote()
+        previous["session_close"]["receipt"][key] = value
+        assert runner.probe_handover(monitor, monitor.items, previous, proof) == proof
+    for events in [[], [WAKE, dict(WAKE, request_id="new")], [WAKE, interaction(generation="9")]]:
+        assert runner.probe_handover(monitor, events, old, proof) == proof
+    monitor.adb.shell.assert_not_called()
+    result = runner.probe_handover(monitor, monitor.items, old, proof)
+    assert result["status"] == "仅可请求新会话" and result["recovery"] == "idle_probe"
+
+
+@pytest.mark.parametrize("error", ["playback_end_unconfirmed", "capture_error"])
+def test_failed_case_recovers_with_missing_attempt_and_requires_fresh_wake(tmp_path, monkeypatch, error):
+    import json
+    from contextlib import nullcontext
+
+    monitor = probe_monitor(tmp_path)
+    monitor.items.clear()
+    monitor.wait_ready = Mock(return_value=dict(status="未关联到上一轮", attempt=None))
+    source = tmp_path / "cases.csv"
+    source.write_text("stub")
+    args = SimpleNamespace(output=tmp_path, excel=source, wake_mode="adb", ready_timeout=210,
+                           no_quality=True, recover_ready_timeout=True)
+    row = SimpleNamespace(input_text="问句", turn=1, metadata={})
+    cases = [SimpleNamespace(case_id=str(i), rounds=[row]) for i in (1, 2)]
+    monkeypatch.setattr(runner, "load_batch", lambda _: cases)
+    monkeypatch.setattr(runner, "check_input_effects", Mock())
+    monkeypatch.setattr(runner, "progress", Mock())
+    monkeypatch.setattr(runner, "connected_adb", Mock())
+    monkeypatch.setattr(runner, "assistant_pids", lambda _: [str(PID)])
+    monkeypatch.setattr(runner, "DialogueMonitor", lambda *_: nullcontext(monitor))
+    monkeypatch.setattr(runner, "close_session", Mock(return_value=closed_remote()["session_close"]))
+
+    def capture(args, case, index, directory, seen, strict, before_wake, **kw):
+        require_new = before_wake()
+        if index == 1:
+            assert not require_new
+            monitor.items.append(WAKE)
+            result = closed_remote()
+            if error == "capture_error":
+                del result["session_close"]
+            return dict(result, outcome=error, question_playback_completed=True)
+        assert require_new and ("request", "previous") in seen
+        return dict(outcome="reply_output_logged", question_playback_completed=True)
+
+    monkeypatch.setattr(runner, "capture_case", capture)
+    assert runner.run(args) == 1
+    summary = json.loads(next(tmp_path.glob("voice-*/summary.json")).read_bytes())
+    assert summary["executed"] == 2 and not summary["stop_reason"]
+    assert summary["failed"] == summary["passed"] == 1
+    assert summary["results"][0]["wake_handover"]["recovery"] == "idle_probe"
+    assert monitor.wait_ready.call_args.args[-1] == 20
+    assert runner.close_session.call_count == int(error == "capture_error")
+
+
+def test_failed_restart_can_use_fresh_probe_but_only_with_admission(tmp_path):
+    monitor = probe_monitor(tmp_path)
+    previous = closed_remote()
+    previous["session_close"] = dict(ok=False)
+    proof = runner.restart_proof([], PID)
+    assert proof["status"] == "未确认重启就绪"
+    assert runner.probe_handover(monitor, [], previous, proof) == proof
+    monitor.adb.shell.assert_not_called()
+    recovered = runner.probe_handover(monitor, monitor.items, previous, proof)
+    assert recovered["status"] == "仅可请求新会话"
+    monitor.adb.shell.return_value.stdout = monitor.adb.shell.return_value.stdout.replace(
+        "INSTRUMENTATION_CODE: -1", "INSTRUMENTATION_CODE: 0")
+    assert runner.probe_handover(monitor, monitor.items, previous, proof) == proof
