@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from echo_eval.device.secperf_cloud import SecPerfEvent, plan_log_events
+from echo_eval.device.secperf_cloud import SecPerfEvent, cloud_feedback, plan_log_events
 
 
 LOCAL_PLANS = ("turn_", "plan_is_")
@@ -60,10 +60,13 @@ def _phonetic_retry(
 
 def turn_scopes(
     events: list[SecPerfEvent], *, stop_at: int, intent_deadline: int, text_mode: bool,
+    allow_feedback_only: bool = True,
 ) -> list[TurnScope]:
     """Only an explicitly linked cloud plan may cross the next input boundary."""
     turns: dict[str, SecPerfEvent] = {}
     intents: dict[str, SecPerfEvent] = {}
+    final_turns: dict[str, SecPerfEvent] = {}
+    feedback_turns: set[str] = set()
     voice_turns: set[str] = set()
     superseded: set[str] = set()
     for entry in events:
@@ -78,10 +81,14 @@ def turn_scopes(
             turns[trace] = entry
         elif key == ("TURN", "ASR_FINAL"):
             voice_turns.add(trace)
+            if entry.epoch_ms < stop_at:
+                final_turns.setdefault(trace, entry)
         elif key == ("TURN", "END") and f.get("result") == "SUPERSEDED":
             superseded.add(trace)
         elif key == ("INTENT", "START") and entry.epoch_ms < stop_at:
             intents.setdefault(trace, entry)
+        elif cloud_feedback(f) and entry.epoch_ms < stop_at:
+            feedback_turns.add(trace)
 
     candidates = {}
     for turn, intent in intents.items():
@@ -96,6 +103,22 @@ def turn_scopes(
         if (text_mode and voice) or (not text_mode and adb):
             continue
         candidates[turn] = (intent, voice)
+
+    if allow_feedback_only and not candidates and not text_mode:
+        confirmed_turns = [
+            turn for turn, final in final_turns.items()
+            if turn not in superseded
+            and not final.fields.get("request", "").startswith("adb-asr-")
+            and not (turn in turns and (
+                turns[turn].fields.get("asr") == "false"
+                or turns[turn].fields.get("request", "").startswith("adb-asr-")
+            ))
+        ]
+        # With no intent log, only a unique voice turn carrying its own cloud
+        # feedback can own the reply. Its ASR acceptance time is not an intent time.
+        if len(confirmed_turns) == 1 and confirmed_turns[0] in feedback_turns:
+            turn = confirmed_turns[0]
+            candidates[turn] = (final_turns[turn], True)
 
     # A superseded turn can finish its intent scan after its replacement starts.
     # Keep a lone cancelled turn for diagnosis, but never give it an action.
@@ -119,6 +142,8 @@ def turn_scopes(
                 local_stop = min(local_stop, entry.epoch_ms + 1)
             elif key in (("CLOUD_DISPATCH", "END"), ("CLOUD", "RX_NOTIFY"), ("CLOUD", "SESSION_END")):
                 sessions.add(f.get("session"))
+            elif cloud_feedback(f):
+                sessions.add(f["clientSessionId"])
             elif key in (("CLOUD", "PREP_HIDE_START"), ("CLOUD", "PREP_HIDE_END")):
                 if f.get("plan", "").startswith("cloud_"):
                     plans.add(f["plan"])

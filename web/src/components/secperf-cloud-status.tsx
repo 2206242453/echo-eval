@@ -14,6 +14,7 @@ const requestLabels = {
   sent_with_image: "业务报文已发出（带图）",
   sent_without_image: "业务报文已发出（无图）",
   sent_image_unverified: "业务报文已发出（图片关联待确认）",
+  submitted: "已提交云端（WSS 写出待确认）",
   not_observed: "未见业务报文发出",
 } satisfies Record<CloudSecperfEvidence["request_status"], string>;
 
@@ -64,11 +65,13 @@ export function SecPerfCloudStatus({ evidence }: { evidence: CloudSecperfEvidenc
   const times = [
     { label: "会话状态时间", timestamp: evidence.observed_at },
     { label: "截图上传时间", timestamp: evidence.screenshot_at },
+    { label: "云端提交反馈时间", timestamp: evidence.submitted_at },
     { label: "WSS 写出时间", timestamp: evidence.request_at },
     { label: "云侧首次回包时间", timestamp: evidence.reply_at },
     { label: "首条业务输出时间", timestamp: evidence.first_output_at },
     { label: "云控开始时间", timestamp: evidence.execution_started_at },
     { label: "云控结束时间", timestamp: evidence.execution_finished_at },
+    { label: "云控执行反馈时间", timestamp: evidence.execution_feedback_at },
   ].filter((entry): entry is { label: string; timestamp: string } =>
     typeof entry.timestamp === "string" && Number.isFinite(parseBeijingTimestamp(entry.timestamp)),
   );

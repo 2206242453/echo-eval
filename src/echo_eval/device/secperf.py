@@ -11,7 +11,9 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 from urllib.parse import unquote_plus
 
-from echo_eval.device.secperf_cloud import SecPerfEvent, attach_raw_logs, control_paths, plan_log_events, summarize_cloud
+from echo_eval.device.secperf_cloud import (
+    SecPerfEvent, attach_raw_logs, cloud_feedback, control_paths, plan_log_events, summarize_cloud,
+)
 from echo_eval.device.secperf_turns import LOCAL_PLANS as _LOCAL_PLANS, TurnScope, turn_scopes
 from echo_eval.time_display import beijing_iso
 
@@ -191,6 +193,15 @@ def _match_compact_step(
     if len(intent_indices) > 1:
         return {"status": "ambiguous_trace"}, [], []
     if not intent_indices:
+        if turn_scope:
+            input_logs = tuple(entry for entry in events if entry.fields.get("stage") in {"ASR", "TURN"})
+            cloud, plan = summarize_cloud(events, traced=True, input_events=input_logs)
+            if cloud:
+                return {
+                    "status": "no_action", "trace": turn_scope.turn, "turn": turn_scope.turn,
+                    "match_source": "turn_feedback", "turn_final_cutoff_ms": turn_scope.final_cutoff_ms,
+                    "cloud": cloud,
+                }, [action for action in _target_actions(events) if plan and action.plan == plan], events
         return {}, [], []
     intent_index = intent_indices[0]
     intent_entry = events[intent_index]
@@ -285,7 +296,7 @@ def summarize_secperf(
     compact_events: list[SecPerfEvent] = []
     turn_events: list[SecPerfEvent] = []
     has_turns = False
-    cloud_replies: dict[str, list[SecPerfEvent]] = defaultdict(list)
+    cloud_wss: dict[str, list[SecPerfEvent]] = defaultdict(list)
     for line_number, line in enumerate(raw.splitlines(), start=1):
         fields = dict(_FIELD.findall(line))
         timestamp = fields.get("epochMs", "")
@@ -300,14 +311,14 @@ def summarize_secperf(
             continue
         event = SecPerfEvent(epoch_ms, fields, line_number, line)
         trace = fields.get("trace")
-        if fields.get("stage") in {"ASR", "TURN", "INTENT", "PHONETIC", "CLOUD", "CLOUD_DISPATCH", "CONTROL", "ACTION"}:
+        if fields.get("stage") in {"ASR", "TURN", "INTENT", "PHONETIC", "CLOUD", "CLOUD_DISPATCH", "CONTROL", "ACTION", "FEEDBACK"}:
             turn_events.append(event)
-            if trace and trace != "-" and _is_intent_start(fields):
+            if trace and trace != "-" and (_is_intent_start(fields) or cloud_feedback(fields)):
                 has_turns = True
         if fields.get("stage") == "CLOUD":
             session = fields.get("clientSessionId")
-            if session and session != "-" and fields.get("event") == "RX_RECEIVED":
-                cloud_replies[session].append(event)
+            if session and session != "-" and fields.get("event") in {"TX_WRITTEN", "RX_RECEIVED"}:
+                cloud_wss[session].append(event)
             # Some builds use the ACM session itself as the screenshot trace.
             if trace and trace != "-" and trace == session:
                 compact_events.append(event)
@@ -337,16 +348,18 @@ def summarize_secperf(
 
     voice_entries.sort(key=lambda entry: entry[0])
     voice_times = [entry[0] for entry in voice_entries]
-    # Gateway replies may carry a different trace (often "-") than the
-    # assignment. Only extend a scope with replies from its own sessions.
+    # Gateway WSS events can carry trace="-". Attach only sessions identified
+    # by the task assignment or explicit feedback from the associated turn.
     for scope in (compact_events, *traces.values()):
+        feedback_sessions = {entry.fields["clientSessionId"] for entry in scope if cloud_feedback(entry.fields)}
         sessions = {entry.fields.get("clientSessionId") for entry in scope
                     if entry.fields.get("stage") == "CLOUD" and entry.fields.get("event") == "TX_WRITTEN"
-                    and entry.fields.get("messageType") == "TaskAssignment"}
+                    and entry.fields.get("messageType") == "TaskAssignment"} | feedback_sessions
         if sessions:
             present = {entry.line_number for entry in scope}
-            scope.extend(reply for session in sessions if session for reply in cloud_replies.get(session, ())
-                         if reply.line_number not in present)
+            scope.extend(wss for session in sessions if session for wss in cloud_wss.get(session, ())
+                         if wss.line_number not in present
+                         and (wss.fields.get("event") == "RX_RECEIVED" or session in feedback_sessions))
     compact_events.sort(key=lambda event: event.epoch_ms)
     compact_times = [event.epoch_ms for event in compact_events]
     if has_turns:
@@ -443,6 +456,7 @@ def summarize_secperf(
                 scopes = turn_scopes(
                     turn_events[bisect_left(turn_times, input_ms):bisect_left(turn_times, reply_stop_at)],
                     stop_at=stop_at, intent_deadline=bracket_end, text_mode=text_mode,
+                    allow_feedback_only=not any(_is_intent_start(entry.fields) for entry in compact_events[first:last]),
                 ) if has_turns else []
                 if len(scopes) > 1:
                     evidence = {"status": "ambiguous_trace"}

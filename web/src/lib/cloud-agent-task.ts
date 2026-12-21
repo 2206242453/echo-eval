@@ -73,14 +73,15 @@ const coverageFields = ["discovered", "executed", "passed", "failed", "inconclus
 const cloudStatuses = {
   session_status: ["matched", "unavailable", "ambiguous", "unconfirmed"],
   screenshot_status: ["uploaded", "failed", "not_started", "not_observed"],
-  request_status: ["sent_with_image", "sent_without_image", "sent_image_unverified", "not_observed"],
+  request_status: ["sent_with_image", "sent_without_image", "sent_image_unverified", "submitted", "not_observed"],
   reply_status: ["received", "not_observed"],
   execution_status: ["succeeded", "failed", "started", "not_observed"],
 } as const;
 const cloudTextFields = [
   "client_session_id", "screenshot_reason", "screenshot_file_uuid", "request_file_uuid",
   "reply_message_type", "reply_task_id", "execution_plan", "observed_at", "screenshot_at",
-  "request_at", "reply_at", "first_output_at", "execution_started_at", "execution_finished_at",
+  "submitted_at", "request_at", "reply_at", "first_output_at",
+  "execution_started_at", "execution_finished_at", "execution_feedback_at",
 ] as const;
 
 function recordOf(value: unknown): Record<string, unknown> | null {
@@ -141,7 +142,7 @@ function parseCloudEvidence(value: unknown): CloudSecperfEvidence | undefined {
     output.wss_first_output_ms = row.wss_first_output_ms;
   }
   if (typeof row.wss_output_status === "string" &&
-      ["measured", "status_only", "no_output", "ambiguous_request"].includes(row.wss_output_status)) {
+      ["measured", "status_only", "no_output", "ambiguous_request", "unmatched_request"].includes(row.wss_output_status)) {
     output.wss_output_status = row.wss_output_status;
   }
   if (typeof row.execution_match === "string" && ["trace", "session_id", "window"].includes(row.execution_match)) {

@@ -35,6 +35,8 @@ ASR 默认 `capture_mode: offline`：录屏结束后按同样时间轴从 `captu
 
 本地直达计划 `turn_` 或 `plan_is_` 归为快路径。确认语料发往云端或关联到 `cloud_` 计划的目标动作时，归为慢路径，历史实测中路径也计入慢路径。只有准备截图时，实测路径留空。没有匹配的目标 `ACTION START` 时，操控时延的终点和时延均留空。
 
+仅有精简日志时，可以用唯一的 `TURN ASR_FINAL` 关联同一轮的 `FEEDBACK CLOUD_SUBMITTED` 或 `CLOUD_SUCCESS`。再按反馈携带的 `clientSessionId` 查找云端回包。云控成功反馈可显示执行结果，操控时延仍需要目标 `ACTION START`。对于只有 `metadata=LARGE`、缺少会话 ID 和报文类型的 WSS 写出行，保留原始证据，WSS 时延留空。
+
 开启时延后，语音和文字模式每句至少等待 `latency.window_sec`（默认 8 秒）。关闭时延后仍读取日志识别实测路径。GUI 判分继续使用录屏。
 
 日志出现云端处理证据时，用例详情和探索式评测详情会逐句显示截图上传、业务报文、云侧回包和云控执行，批量结果导出也包含这四项。同一 `clientSessionId` 用于关联上传、`TaskAssignment` 和业务回包。报文的 `fileUUID` 与上传记录一致时标为带图发出，显式的 `fileUUID=-` 标为无图发出。云控状态使用可关联的 `cloud_*` 执行计划及其 `CONTROL END` 结果。

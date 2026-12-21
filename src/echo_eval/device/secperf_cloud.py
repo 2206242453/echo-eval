@@ -53,6 +53,16 @@ def _business_reply(fields: dict[str, str]) -> bool:
             and fields.get("metadata") not in {"OVERSIZE", "INVALID_JSON"})
 
 
+def cloud_feedback(fields: dict[str, str]) -> bool:
+    return (
+        (fields.get("stage"), fields.get("event")) == ("FEEDBACK", "RECEIVED")
+        and fields.get("outcome") in {"CLOUD_SUBMITTED", "CLOUD_SUCCESS"}
+        and fields.get("success") == "true"
+        and _identifier(fields.get("trace")) is not None
+        and _identifier(fields.get("clientSessionId")) is not None
+    )
+
+
 def _summary(session_status: str) -> dict[str, Any]:
     return {
         "session_status": session_status,
@@ -162,6 +172,7 @@ def summarize_cloud(
     """Return evidence and the associated cloud plan, when either is observed."""
     uploads: list[int] = []
     requests: list[int] = []
+    feedback: list[int] = []
     unavailable: int | None = None
     plans: dict[str, list[int]] = {}
     for i, entry in enumerate(events):
@@ -176,8 +187,10 @@ def summarize_cloud(
                 unavailable = i
         elif stage == "CONTROL" and plan.startswith("cloud_") and event in ("START", "END"):
             plans.setdefault(plan, []).append(i)
+        elif traced and cloud_feedback(fields):
+            feedback.append(i)
 
-    seeds = uploads + requests
+    seeds = uploads + requests + feedback
     sessions = {
         session for i in seeds if (session := _identifier(events[i].fields.get("clientSessionId")))
     }
@@ -201,7 +214,16 @@ def summarize_cloud(
         session_requests = [i for i in requests if events[i].fields.get("clientSessionId") == session]
         request_index = session_requests[-1] if session_requests else None
         session_uploads = [i for i in uploads if events[i].fields.get("clientSessionId") == session]
-        related.extend(events[i] for i in (*session_uploads, *session_requests))
+        session_feedback = [i for i in feedback if events[i].fields.get("clientSessionId") == session]
+        submissions = [i for i in session_feedback if events[i].fields["outcome"] == "CLOUD_SUBMITTED"]
+        related.extend(events[i] for i in (*session_uploads, *session_requests, *session_feedback))
+        if session_feedback:
+            evidence["actual_path"] = "slow"
+            if submissions and request_index is None:
+                evidence.update(request_status="submitted", submitted_at=_time(events[submissions[0]].epoch_ms))
+            successful = next((events[i] for i in session_feedback if events[i].fields["outcome"] == "CLOUD_SUCCESS"), None)
+            if successful is not None:
+                evidence.update(execution_status="succeeded", execution_feedback_at=_time(successful.epoch_ms))
 
         attached = None
         matching_upload = None
@@ -240,7 +262,7 @@ def summarize_cloud(
             if upload.get("jpegBytes", "").isdigit():
                 evidence["screenshot_bytes"] = int(upload["jpegBytes"])
 
-        after = request_index if request_index is not None else min(session_uploads)
+        after = request_index if request_index is not None else min([*session_uploads, *submissions], default=0)
         # Once a unique session is identified, a reply can still be safely
         # attributed after another utterance starts. Untagged plans cannot.
         replies = [
@@ -262,6 +284,10 @@ def summarize_cloud(
                 )
             else:
                 evidence["wss_output_status"] = "status_only" if replies else "no_output"
+        elif session_feedback:
+            evidence["wss_output_status"] = "unmatched_request"
+            if output := next((entry for entry in replies if entry.fields["messageType"] == "UserOutput"), None):
+                evidence["first_output_at"] = _time(output.epoch_ms)
         if replies:
             reply = replies[0]
             fields = reply.fields

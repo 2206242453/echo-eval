@@ -44,7 +44,8 @@ CLOUD_STAGE_TEXT = {
     },
     "request_status": {
         "sent_with_image": "已发出（带图）", "sent_without_image": "已发出（未带图）",
-        "sent_image_unverified": "已发出（图片引用未核对）", "not_observed": "未观察到报文发出",
+        "sent_image_unverified": "已发出（图片引用未核对）", "submitted": "已提交（WSS 写出待确认）",
+        "not_observed": "未观察到报文发出",
     },
     "reply_status": {"received": "已收到回包", "not_observed": "未观察到回包"},
     "execution_status": {

@@ -55,6 +55,59 @@ def voice_step(index, text, before, after):
     }
 
 
+@pytest.mark.parametrize("with_request_metadata", [False, True])
+def test_compact_logcat_joins_cloud_feedback_by_turn_and_session(with_request_metadata):
+    lines = [
+        event(100, "-", "CLOUD", "RX_RECEIVED", "clientSessionId=previous messageType=TaskStatusReport"),
+        event(700, "asr-1", "ASR", "FINAL", "turn=u-1 textLen=7 suppressed=false timing=FOLLOW_UP"),
+        event(715, "u-1", "TURN", "ASR_FINAL", "request=req-1 textLen=7"),
+        event(1270, "u-1", "FEEDBACK", "RECEIVED", "outcome=CLOUD_SUBMITTED clientSessionId=current success=true"),
+        event(1524, "-", "CLOUD", "TX_WRITTEN", "wireMessage=1453 bytes=266713 " + (
+            "messageType=TaskAssignment clientSessionId=current" if with_request_metadata else "metadata=LARGE"
+        )),
+        event(2800, "-", "CLOUD", "RX_RECEIVED", "clientSessionId=other messageType=UserOutput"),
+        event(3770, "-", "CLOUD", "RX_RECEIVED", "clientSessionId=current messageType=UserOutput taskId=business"),
+        event(3853, "-", "CLOUD", "RX_RECEIVED", "clientSessionId=current messageType=TaskStatusReport"),
+        event(4192, "u-1", "PROMPT", "EXEC_RESULT", "success=true"),
+        event(4195, "u-1", "FEEDBACK", "RECEIVED", "outcome=CLOUD_SUCCESS clientSessionId=current success=true"),
+    ]
+    raw = "\n".join(f"12-02 14:00:00.000 6130 25830 I SecPerf : {line}" for line in lines)
+    steps = [voice_step(1, "点播放器右上角", 135, 600)]
+    summary = summarize_voice_secperf(steps, "", "", enabled=True, window_sec=8, secperf_logcat=raw)
+    [row] = summary["utterances"]
+    [asr] = summary["asr_tail"]["utterances"]
+    assert (asr["source"], asr["latency_ms"], asr["asr_text_length"]) == ("secperf_logcat", 100, 7)
+    assert asr["asr_text"] is None
+    assert (row["turn"], row["actual_path"], row["status"]) == ("u-1", "slow", "no_action")
+    assert row["action_started_at"] is row["device_control_ms"] is row["end_to_end_control_ms"] is None
+    cloud = row["cloud"]
+    assert cloud["client_session_id"] == "current" and cloud["reply_task_id"] == "business"
+    assert cloud["execution_status"] == "succeeded"
+    assert "execution_feedback_at" in cloud and "execution_finished_at" not in cloud
+    assert "clientSessionId=other" not in "\n".join(cloud["raw_log_lines"])
+    if with_request_metadata:
+        assert cloud["wss_first_output_ms"] == 2246
+        assert cloud["wss_output_status"] == "measured"
+    else:
+        assert cloud["request_status"] == "submitted"
+        assert cloud["wss_output_status"] == "unmatched_request"
+        assert "first_output_at" in cloud and "wss_first_output_ms" not in cloud
+
+
+def test_feedback_does_not_select_between_two_voice_turns():
+    raw = "\n".join([
+        event(700, "asr-1", "ASR", "FINAL", "turn=u-1 textLen=7"),
+        event(715, "u-1", "TURN", "ASR_FINAL", "request=req-1 textLen=7"),
+        event(760, "asr-2", "ASR", "FINAL", "turn=u-2 textLen=7"),
+        event(775, "u-2", "TURN", "ASR_FINAL", "request=req-2 textLen=7"),
+        event(1270, "u-2", "FEEDBACK", "RECEIVED", "outcome=CLOUD_SUBMITTED clientSessionId=other success=true"),
+    ])
+    steps = [voice_step(1, "点播放器右上角", 135, 600)]
+    summary = summarize_voice_secperf(steps, "", "", enabled=True, window_sec=8, secperf_logcat=raw)
+    assert summary["utterances"][0]["actual_path"] is None
+    assert summary["asr_tail"]["utterances"][0]["status"] == "ambiguous"
+
+
 def test_logcat_fallback_fills_the_missing_step_and_deduplicates_mirrored_lines():
     steps = [text_step(1, "返回", 100, 170), text_step(2, "下一首", 500, 570)]
     first_intent = event(150, "one", "INTENT", "START", "textLen=2")

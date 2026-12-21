@@ -185,6 +185,7 @@ function WssLatencyValue({ row }: { row: LatencyUtterance }) {
   const reason = missingDevice ? "缺少有效端侧操控时延，未计入统计"
     : cloud?.wss_output_status === "status_only" ? "仅收到任务状态"
     : cloud?.wss_output_status === "ambiguous_request" ? "同一会话有多次任务写出"
+    : cloud?.wss_output_status === "unmatched_request" ? "缺少可与本会话配对的 WSS 写出"
     : cloud?.wss_output_status === "no_output" ? "未收到业务输出" : "缺少可配对的日志";
   return <LatencyValue label="WSS 写出 → 首条业务输出" value={ms} status={ms == null ? reason : undefined} />;
 }
