@@ -13,6 +13,7 @@ export const segmentColumns = {
 } as const;
 export type Segment = keyof typeof segmentColumns;
 export type DialogueMetrics = {
+  perMetric: boolean;
   planned: number;
   played: number;
   success: number;
@@ -46,6 +47,7 @@ export function parseDialogueMetrics(report: ReturnType<typeof JSON.parse>): Dia
   const q = report?.qa;
   if (!count(q?.planned) || q.success !== count(q.success) || q.success > q.planned) return;
   return {
+    perMetric: report.metric_scope === "per_metric",
     planned: q.planned,
     success: q.success,
     played: count(q.played),
@@ -72,8 +74,12 @@ export function parseDialogueMetrics(report: ReturnType<typeof JSON.parse>): Dia
 }
 
 type Turn = Record<string, string>;
-function values(rows: Turn[], key: string) {
-  return latencyStatistics(rows.flatMap((r) => (r[key]?.trim() ? [Number(r[key])] : [])));
+function values(rows: Turn[], key: string, nonnegative = false) {
+  return latencyStatistics(rows.flatMap((r) => {
+    if (!r[key]?.trim()) return [];
+    const value = Number(r[key]);
+    return nonnegative && value < 0 ? [] : [value];
+  }));
 }
 function characters(rows: Turn[]) {
   let refs = 0,
@@ -96,6 +102,7 @@ function characters(rows: Turn[]) {
 // never average averages or count the repeated plan a second time.
 function merge(first: DialogueMetrics, dirs: string[]): DialogueMetrics | undefined {
   const distinct = new Map<string, Turn>();
+  const independent = new Set<Turn>();
   let running = false;
   for (const dir of dirs) {
     const file = path.join(dir, "turns.csv");
@@ -108,6 +115,7 @@ function merge(first: DialogueMetrics, dirs: string[]): DialogueMetrics | undefi
       const fields: Turn = Object.fromEntries(headers.map((key, i) => [key, row[i] ?? ""]));
       if (!["成功", "失败", "待确认", "未执行"].includes(fields["问答结果"]) || row.length !== headers.length) return;
       records++;
+      if (batch.metric_scope === "per_metric") independent.add(fields);
       distinct.set(JSON.stringify([row[0], Number(row[1])]), fields);
     }
     if (records !== batch.processed_rounds) return;
@@ -116,6 +124,8 @@ function merge(first: DialogueMetrics, dirs: string[]): DialogueMetrics | undefi
   if (rows.length > first.planned) return;
   const passed = rows.filter((r) => r["问答结果"] === "成功");
   const played = rows.filter((r) => r["正文已播放"] === "是");
+  // Older agents only certified successful rows. Keep each latest row's own rules.
+  const eligible = played.filter((r) => independent.has(r) || r["问答结果"] === "成功");
   const reasons = new Map<string, number>();
   for (const row of rows) {
     const reason = row["问答原因"];
@@ -124,6 +134,7 @@ function merge(first: DialogueMetrics, dirs: string[]): DialogueMetrics | undefi
   const missing = running ? 0 : first.planned - rows.length;
   if (missing) reasons.set("未播放", (reasons.get("未播放") ?? 0) + missing);
   return {
+    perMetric: rows.some((r) => independent.has(r)),
     planned: first.planned,
     threshold: first.threshold,
     merged: true,
@@ -138,14 +149,15 @@ function merge(first: DialogueMetrics, dirs: string[]): DialogueMetrics | undefi
     asr: characters(rows),
     successAsr: characters(passed),
     asrFirst: values(
-      passed.filter((r) => r["ASR文本事件"] !== "ASR_FINAL"),
-      "ASR 首字时延（ms）",
+      eligible.filter((r) => r["ASR文本事件"] !== "ASR_FINAL"),
+      "ASR 首字时延（ms）", true,
     ),
-    audio: values(passed, segmentColumns.tail_to_audio_ms),
-    text: values(passed, "文本回复质量（百分制）"),
-    mos: values(passed, "TTS 播报 MOS（5 分制）"),
+    audio: values(eligible, segmentColumns.tail_to_audio_ms, true),
+    text: values(eligible, "文本回复质量（百分制）"),
+    mos: values(eligible, "TTS 播报 MOS（5 分制）"),
     session: values(rows, "端到端 MOS（每场一次，5 分制）"),
-    segments: segments((k) => values(k === "tail_to_output_ms" || k === "tail_to_audio_ms" ? passed : rows, segmentColumns[k])),
+    segments: segments((k) => values(k === "tail_to_output_ms" || k === "tail_to_audio_ms" ? eligible : played,
+      segmentColumns[k], k === "tail_to_audio_ms")),
   };
 }
 

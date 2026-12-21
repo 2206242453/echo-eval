@@ -384,14 +384,21 @@ def _linked_timing(directory, meta, events):
     if calibrated:
         head, _, source = question_bounds(meta, ref, duration, first, last, lag)
         result.update(question_onset_ms=head, mark_source=source)
-        first_asr = first_text(meta, events, bounds[0]+head) if head is not None else None
-        if first_asr:
-            low = first_asr[0] - (bounds[1]+head)
-            high = first_asr[0] - (bounds[0]+head)
-            if low >= 0:
-                result.update(asr_first_ms=round((low+high)/2), asr_event=first_asr[2],
-                              asr_range_ms=[round(low),round(high)])
+        _measure_first_text(meta, events, result)
     return result
+
+
+def _measure_first_text(meta, events, result):
+    # Both callers verify the microphone clock interval before projecting an ASR time.
+    head = result.get("question_onset_ms")
+    bounds = meta["mic_start_device_bounds_ms"]
+    first_asr = first_text(meta, events, bounds[0]+head) if head is not None else None
+    if first_asr:
+        low = first_asr[0] - (bounds[1]+head)
+        high = first_asr[0] - (bounds[0]+head)
+        if low >= 0:
+            result.update(asr_first_ms=round((low+high)/2), asr_event=first_asr[2],
+                          asr_range_ms=[round(low),round(high)])
 
 
 def _followup_drain(meta, events, quiet_ms):
@@ -422,7 +429,7 @@ def _followup_drain(meta, events, quiet_ms):
                    for e in window)
 
 
-def independent_audio(directory, meta, events, result):
+def independent_audio(directory, meta, events, result, *, high_pass=False):
     """Use logs to reject conflicting ownership, not to place the acoustic onset."""
     from echo_eval.judge.dialogue_independent import window
     review = meta.get("attribution") or {}
@@ -442,7 +449,7 @@ def independent_audio(directory, meta, events, result):
         return
     media = directory/"steps" if (directory/"steps").is_dir() else directory
     ref, duration = read_levels(media/"question.wav")
-    mic, _ = read_levels(media/"microphone.wav")
+    mic, _ = read_levels(media/"microphone.wav", high_pass=high_pass)
     first,last = speech_bounds(ref)
     lag, confidence = align_question(ref,mic,first,last)
     head, projected, source = question_bounds(meta,ref,duration,first,last,lag)
@@ -458,6 +465,16 @@ def independent_audio(directory, meta, events, result):
               and all(s and seq is not None for s,seq,_ in owned))
     source = "推定·录音独立定位"
     hint = (meta.get("voice_metrics") or {}).get("first_output_from_tail_ms") if linked else None
+    if high_pass:
+        # Recalculate the cross-check on this alignment. A device time alone is never an onset.
+        bounds = meta.get("mic_start_device_bounds_ms")
+        if (not linked or not isinstance(bounds, list) or len(bounds) != 2
+                or not all(numeric(v) for v in bounds) or not 0 <= bounds[1] - bounds[0] <= 1000):
+            return
+        stamp = device_event_ms(outputs[0])
+        if stamp is None:
+            return
+        hint = round(stamp - sum(bounds)/2 - tail)
     start = _reply_search_start(result, ref, lag, tail, confidence, hint)
     onset = _first_reply_onset(media/"microphone.wav", mic, tail, candidates=candidates, search_start=start)
     if onset is None and linked:
@@ -467,6 +484,10 @@ def independent_audio(directory, meta, events, result):
             result["onset_candidates_ms"] = candidates
     if onset is None:
         return
+    if high_pass:
+        if not -250 <= onset-tail-hint <= 1500:
+            return
+        source += "（80 Hz 高通复核）"
     gate = max(18.,quantile(mic,.15)*4)
     result.update(first_audio_ms=onset-tail, audio_source=source)
     result.update(acoustic_onset_ms=onset,question_tail_ms=tail,alignment=confidence)
@@ -555,4 +576,19 @@ def turn_timing(directory, meta, events):
             independent_audio(directory,meta,events,result)
         except (OSError,ValueError,EOFError,wave.Error):
             pass
+    if (result.get("first_audio_ms") is None and meta.get("match_status") == "matched"
+            and meta.get("tts_first_output") and (meta.get("attribution") or {}).get("outputs")
+            and (meta.get("attribution") or {}).get("status") != "uncertain"
+            and not (meta.get("asr_ownership") or {}).get("inferred")):
+        retry = {}
+        try:
+            independent_audio(directory, meta, events, retry, high_pass=True)
+        except (OSError, ValueError, EOFError, wave.Error):
+            pass
+        if retry.get("first_audio_ms") is not None:
+            result.update(retry)
+            if result.get("asr_first_ms") is None:
+                _measure_first_text(meta, events, result)
+                if result.get("asr_first_ms") is not None:
+                    result["asr_high_pass"] = True
     return result

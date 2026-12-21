@@ -62,6 +62,24 @@ def test_dialogue_timing_percentiles_use_valid_rounds_per_metric(tmp_path):
     assert single["first_audio_ms_p50"] is single["first_audio_ms_p90"] is None
 
 
+def test_metrics_are_independent_when_no_qa_passes(tmp_path):
+    def record(i, status, played, event, first, audio):
+        return dict(case_id="a", turn=i, question="你好", played=played,
+                    qa=dict(status=status,reason="测试",truncated=False),
+                    asr=dict(status="skipped"), text=dict(status="skipped"), mos=dict(status="skipped"),
+                    timing=dict(asr_event=event, asr_first_ms=first, first_audio_ms=audio, tail_to_output_ms=600))
+    rows = [record(1,"失败",True,"ASR_FIRST_TEXT",0,None),
+            record(2,"待确认",True,"ASR_FINAL",99,810),
+            record(3,"未执行",False,"ASR_FIRST_TEXT",200,400)]
+    rows[0]["text"] = dict(status="scored",score=87)
+    s = publish(tmp_path, rows, 3, "completed")
+    assert s["metric_scope"] == "per_metric" and s["qa"]["success"] == 0
+    assert s["asr_first_ms_mean"] == 0 and s["first_audio_ms_mean"] == 810
+    assert s["coverage"]["first_audio_ms"] == dict(total=2,scored=1,inferred=0)
+    assert s["latency_segments"]["tail_to_output_ms"]["count"] == 2
+    assert s["text_mean"] == 87 and s["mos_mean"] is None
+
+
 def test_scoped_device_intervals_are_distinct_from_acoustic_metrics(tmp_path):
     from echo_eval.judge.dialogue_timing import turn_timing
     wake = dict(request_id="request", generation=2, session_id="session", run="run")

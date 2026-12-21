@@ -60,7 +60,7 @@ def test_weighted_accuracy_includes_failures_and_missing_rounds_only_affect_qa()
     assert (stats["planned"], stats["success"], stats["not_run"]) == (3, 1, 1)
     assert stats["asr_accuracy"] == 1 - 3/8
     assert stats["asr_success_accuracy"] == 1 - 1/6
-    assert summary["latency_segments"]["tail_to_audio_ms"]["count"] == 1
+    assert summary["latency_segments"]["tail_to_audio_ms"]["count"] == 2
 
 
 def test_signed_segments_exclude_other_sessions_and_uncertain_clock():
@@ -75,6 +75,20 @@ def test_signed_segments_exclude_other_sessions_and_uncertain_clock():
     t = dict(question_tail_ms=1500)
     qa.segments(dict(meta, mic_start_device_bounds_ms=[0, 1001]), events, t)
     assert "tail_to_output_ms" not in t
+
+
+def test_timeout_is_pending_after_output_unless_confirmed_interrupted():
+    meta, final, output, caption = evidence()
+    meta.update(recording_end_reason="no_progress_timeout", outcome="playback_end_unconfirmed",
+                playback_end_confirmed=False, asr_text="你好", expected_text="你好")
+    score = asr_score(meta, [])
+    stopped = dict(output, event="INTERRUPT_STOPPED", confirmed=True, record_seq=5)
+    for e in [dict(stopped, session_id="foreign"), dict(stopped, record_seq=1),
+              dict(caption, snapshot_reason="INTERRUPTED")]:
+        assert not qa.confirmed_interrupt(meta, [final, output, e])
+    assert qa.decide(meta, score, {})[0] == "待确认"
+    assert qa.confirmed_interrupt(meta, [final, output, stopped])
+    assert qa.decide(dict(meta,reply_interrupted=True), score, {}) == ("失败","回复被打断")
 
 
 def test_late_v2_captions_require_owned_drained_complete_revision(tmp_path):

@@ -920,3 +920,53 @@ def test_playback_deadline_ends_multi_turn_case_without_followup(tmp_path, monke
     assert record["session_close"]["ok"]
     assert decide(record["rounds"][0], {}, {}) == ("失败", "播报等待超时")
     assert not voice.stop_reason(record, monitors_readiness=True)
+
+
+@pytest.mark.parametrize("state,queue,reason", [
+    ("responsePending=false", 0, "local_playback_drained"),
+    ("responsePending=true", 0, "no_progress_timeout"),
+    ("responsePending=false", 5, "no_progress_timeout"),
+    ("responsePending=false epoch=8", 0, "no_progress_timeout"),
+    ("responsePending=false generation=9", 0, "no_progress_timeout"),
+])
+def test_noisy_last_turn_requires_same_empty_device_and_stable_frames(monkeypatch, state, queue, reason):
+    clock = [0.]
+    monkeypatch.setattr(voice.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(voice.time, "sleep", lambda n: clock.__setitem__(0, clock[0] + n))
+    monkeypatch.setattr(voice, "read_players", lambda *_: {1: ("started", "new")})
+    dump = ("yes 4 5 100\n69 yes 5 233 44 I 0x209 00000001 00000001 16000 11 10 1 -11 0 0 0 "
+            f"00000041 1296 {queue} f 0 0 0")
+    monkeypatch.setattr(voice, "audio_track_dump", lambda *_: dump)
+    def shell(*args, **kwargs):
+        return ("10000\n9500 stamp INFO 5-7 AISF_INTERACTION: stage=interaction generation=3 epoch=7 "
+                "lifecycle=ACTIVE admitted=true playback=IDLE drained=true mic=READY capture=CAPTURING "
+                "cloudBotVoice=false playedFrames=900 " + state)
+    monkeypatch.setattr(voice, "shell_bytes", shell)
+    scope = dict(session_id="s", request_id="w", utterance=1, generation=3)
+    stream = SimpleNamespace(check_live=lambda: None, items=[
+        dict(scope, event="ASR_FINAL", text="hello", turn="u"),
+        dict(scope, event="TTS_FIRST_OUTPUT", request_turn="u", output_epoch=7)])
+    levels = SimpleNamespace(mark=lambda: 0, status=lambda _: (True, 0.0))
+    idle = dict(last=0., playback_hard_limit=600)
+    result, _ = voice.wait_for_reply(stream, 0, "hello", scope, object(), 5, {}, 10, 180,
+                                     lambda _: None, levels, True, idle=idle)
+    assert result == reason
+    assert clock[0] == (7 if reason == "local_playback_drained" else 20)
+
+
+def test_advancing_frames_can_cross_180_but_not_absolute_cap(monkeypatch):
+    clock = [0.]
+    monkeypatch.setattr(voice.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(voice.time, "sleep", lambda n: clock.__setitem__(0, clock[0] + n))
+    monkeypatch.setattr(voice, "read_players", lambda *_: {1: ("started", "new")})
+    monkeypatch.setattr(voice, "audio_track_dump", lambda *_:
+        f"69 yes 5 233 44 I 0x209 00000001 00000001 16000 11 10 1 -11 0 0 0 {int(clock[0]):08x} 1296 25 f 0 0 0")
+    scope = dict(session_id="s", request_id="w", utterance=1)
+    stream = SimpleNamespace(check_live=lambda: None, items=[
+        dict(scope, event="ASR_FINAL", text="hello", turn="u"),
+        dict(scope, event="TTS_FIRST_OUTPUT", request_turn="u")])
+    idle = dict(last=0., playback_hard_limit=230)
+    result, _ = voice.wait_for_reply(stream, 0, "hello", scope, None, 5, {}, 10, 180,
+                                     lambda _: None, idle=idle)
+    assert result == "playback_timeout" and clock[0] == 230
+    assert idle["playback_extensions"] == 2

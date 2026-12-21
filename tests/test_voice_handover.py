@@ -261,7 +261,8 @@ def test_failed_case_recovers_with_missing_attempt_and_requires_fresh_wake(tmp_p
     assert summary["executed"] == 2 and not summary["stop_reason"]
     assert summary["failed"] == summary["passed"] == 1
     assert summary["results"][0]["wake_handover"]["recovery"] == "idle_probe"
-    assert monitor.wait_ready.call_args.args[-1] == 20
+    assert summary["results"][0]["wake_handover"]["early_probe"]
+    assert monitor.wait_ready.call_args.args[-1] == 2
     assert runner.close_session.call_count == int(error == "capture_error")
 
 
@@ -278,3 +279,24 @@ def test_failed_restart_can_use_fresh_probe_but_only_with_admission(tmp_path):
     monitor.adb.shell.return_value.stdout = monitor.adb.shell.return_value.stdout.replace(
         "INSTRUMENTATION_CODE: -1", "INSTRUMENTATION_CODE: 0")
     assert runner.probe_handover(monitor, monitor.items, previous, proof) == proof
+
+
+def test_fast_probe_busy_consumes_natural_wait_budget(tmp_path, monkeypatch):
+    monitor = probe_monitor(tmp_path, activeMedia="true")
+    monitor.wait_ready = Mock(side_effect=[readiness([WAKE], WAKE), dict(status="已就绪")])
+    monkeypatch.setattr(runner, "time", SimpleNamespace(monotonic=Mock(side_effect=[10., 14.])))
+    result = runner.wait_case_handover(monitor, 0, closed_remote(), 20, allow_probe=True)
+    assert result == dict(status="已就绪")
+    assert [call.args[-1] for call in monitor.wait_ready.call_args_list] == [2, 16]
+    assert monitor.adb.shell.call_args.kwargs["timeout"] == 3
+
+
+def test_no_early_probe_without_idle_receipt(tmp_path):
+    monitor = probe_monitor(tmp_path)
+    monitor.wait_ready = Mock(return_value=dict(status="未关联到上一轮"))
+    previous = closed_remote()
+    previous["session_close"]["receipt"]["activeMedia"] = "true"
+    result = runner.wait_case_handover(monitor, 0, previous, 20, allow_probe=True)
+    assert result["status"] == "未关联到上一轮"
+    monitor.wait_ready.assert_called_once_with(0, previous["wake_event"], 20)
+    monitor.adb.shell.assert_not_called()

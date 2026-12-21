@@ -49,6 +49,28 @@ def segments(meta, events, timing):
                       clock_width_ms=bounds[1]-bounds[0])
 
 
+def confirmed_interrupt(meta, events):
+    """Ignore cleanup captions and interruptions before the latest owned output."""
+    owner = meta.get("attribution") or {}
+    outputs = [o for o in owner.get("outputs", []) if o.get("source_turn") == meta.get("turn")
+               and type(o.get("record_seq")) is int]
+    if not outputs:
+        return False
+    last = max(outputs, key=lambda o: o["record_seq"])
+    found = [e for e in events if e.get("event") == "TTS_FIRST_OUTPUT" and None not in scope(e)
+             and e.get("session_id") == last.get("session_id") and e.get("record_seq") == last["record_seq"]
+             and e.get("output_epoch") == last.get("output_epoch")]
+    return len(found) == 1 and any(
+        e.get("event") == "INTERRUPT_STOPPED" and e.get("confirmed") is True and scope(e) == scope(found[0])
+        and type(e.get("record_seq")) is int and e["record_seq"] > last["record_seq"] for e in events)
+
+
+def playback_confirmed(meta, timing):
+    return bool(meta.get("playback_end_confirmed")
+                or (meta.get("followup_device_state") or {}).get("playback_confirmed")
+                or timing.get("local_drain_quiet_ms", 0) >= 2000)
+
+
 def decide(meta, asr, timing):
     if not meta.get("question_playback_completed"):
         if meta.get("outcome") == "wake_unconfirmed":
@@ -56,7 +78,8 @@ def decide(meta, asr, timing):
         if meta.get("question_playback_started"):
             return "失败", "问句未播完"
         return "未执行", "未播放"
-    if meta.get("recording_end_reason") == "playback_timeout":
+    if meta.get("recording_end_reason") == "playback_timeout" and not (
+            meta.get("match_status") == "matched" and meta.get("tts_first_output")):
         return "失败", "播报等待超时"
     if meta.get("missing_asr_kind") == "empty_final" and not meta.get("asr_text"):
         return "失败", "空识别"
@@ -66,13 +89,16 @@ def decide(meta, asr, timing):
         return "失败", "空识别"
     if 100 * asr["errors"] >= (100 - THRESHOLD) * asr["reference_units"]:
         return "失败", "ASR 准确率未超过 80%"
-    if meta.get("recording_end_reason") in ("interrupted_reply_ready","no_progress_timeout","no_audible_reply_timeout"):
-        return "失败", "回复打断或超时"
+    reason = meta.get("recording_end_reason")
+    if reason == "interrupted_reply_ready" or meta.get("reply_interrupted"):
+        return "失败", "回复被打断"
+    if reason in ("no_progress_timeout", "playback_timeout", "no_audible_reply_timeout"):
+        if meta.get("match_status") == "matched" and meta.get("tts_first_output"):
+            return "待确认", "播报达到上限，播完未确认" if reason == "playback_timeout" else "已首播，播完未确认"
+        return "失败", "等待回复超时"
     if meta.get("match_status") != "matched" or not meta.get("tts_first_output"):
         return "待确认", "未关联本轮播报"
-    if meta.get("outcome") != "reply_output_logged" or not (
-            meta.get("playback_end_confirmed") or (meta.get("followup_device_state") or {}).get("playback_confirmed")
-            or timing.get("local_drain_quiet_ms", 0) >= 2000):
+    if meta.get("outcome") != "reply_output_logged" or not playback_confirmed(meta, timing):
         return "待确认", "播完未确认"
     if timing.get("first_audio_ms") is None or timing["first_audio_ms"] < 0:
         return "待确认", "缺少可听回复证据"
@@ -99,6 +125,20 @@ def successful(r):
     return r.get("qa",{}).get("status") == "成功"
 
 
+def timing_value(record, key):
+    """Check the evidence for this metric independently of the final QA decision."""
+    timing = record["timing"]
+    value = timing.get(key)
+    if type(value) not in (int, float) or not isfinite(value):
+        return None
+    if "qa" in record:
+        if not record.get("played") or (key == "asr_first_ms" and timing.get("asr_event") == "ASR_FINAL"):
+            return None
+        if key in ("asr_first_ms", "first_audio_ms") and value < 0:
+            return None
+    return value
+
+
 def aggregate(summary, records, count_chars, percentile):
     valid = [r for r in records if successful(r)]
     def accuracy(rows):
@@ -118,11 +158,11 @@ def aggregate(summary, records, count_chars, percentile):
                          suspected_truncations=sum(r["qa"]["truncated"] for r in records),
                          pending=sum(r["qa"]["status"]=="待确认" for r in records),
                          not_run=reasons.get("未播放",0),reasons=dict(reasons))
+    summary["metric_scope"] = "per_metric"
     stats = summary["latency_segments"] = {}
     for name in ("tail_to_final_ms","final_to_output_ms","output_to_audio_ms","tail_to_output_ms","tail_to_audio_ms"):
-        rows = valid if name in ("tail_to_output_ms","tail_to_audio_ms") else records
         key = "first_audio_ms" if name == "tail_to_audio_ms" else name
-        values = sorted(r["timing"][key] for r in rows if r["timing"].get(key) is not None)
+        values = sorted(v for r in records if (v := timing_value(r, key)) is not None)
         stats[name] = dict(count=len(values),mean=sum(values)/len(values) if values else None,
                            p50=percentile(values,.5),p90=percentile(values,.9))
     return valid

@@ -77,7 +77,8 @@ function Delays({ metrics: m }: { metrics: DialogueMetrics }) {
         </table>
       </div>
       <p className="mt-2 text-xs leading-relaxed text-muted-foreground">
-        前三段统计全部可对齐轮，末两行仅看问答成功轮。设备首播取播放输出事件，录音首音取麦克风起音。
+        {m.perMetric ? "各段按有效样本统计，失败和待确认轮也可贡献时延。" : "前三段统计全部可对齐轮，末两行仅看问答成功轮。"}
+        设备首播取播放输出事件，录音首音取麦克风起音。
       </p>
     </Card>
   );
@@ -109,9 +110,10 @@ export function DialogueOverview({ metrics: m }: { metrics: DialogueMetrics }) {
       extra: "P50 " + value(m.asrFirst.p50) + " · P90 " + value(m.asrFirst.p90),
     },
   ];
+  const total = (m.perMetric ? m.played : m.success) + " 轮";
   const quality = [
-    { label: "文本回复质量", s: m.text, scale: 100, total: m.success + " 轮" },
-    { label: "TTS 播报 MOS · 端侧外放", s: m.mos, scale: 5, total: m.success + " 轮" },
+    { label: "文本回复质量", s: m.text, scale: 100, total },
+    { label: "TTS 播报 MOS · 端侧外放", s: m.mos, scale: 5, total },
     { label: "端到端 MOS · 整场", s: m.session, scale: 5, total: null },
   ];
   return (
