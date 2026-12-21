@@ -16,7 +16,7 @@ def main():
     parser.add_argument("--config", required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--case-id")
-    parser.add_argument("--voiceprint-grouping", choices=("balanced", "three-first"), default="balanced")
+    parser.add_argument("--voiceprint-grouping", choices=("auto", "balanced", "three-first"), default="auto")
     parser.add_argument("--voiceprint", action="store_true", help="在本机注册本批说话人的声纹")
     # Tasks queued before the wake switch used voice with an ADB fallback.
     parser.add_argument("--wake-mode", choices=("adb", "voice", "auto"), default="auto")

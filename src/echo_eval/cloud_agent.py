@@ -354,8 +354,8 @@ def start_worker(client: CloudClient, job: dict, folder: Path, config_path: Path
         args.extend(["--data", str(dataset), "--config", str(device), "--output", str(folder / "captures")])
         if (job.get("params") or {}).get("dialogue_voiceprint") is True:
             args.append("--voiceprint")
-            if job["params"].get("voiceprint_grouping") == "three-first":
-                args.extend(["--voiceprint-grouping", "three-first"])
+            if grouping := job["params"].get("voiceprint_grouping"):
+                args.extend(["--voiceprint-grouping", grouping])
         adb_wake = (job.get("params") or {}).get("dialogue_adb_wake")
         if isinstance(adb_wake, bool):
             args.extend(["--wake-mode", "adb" if adb_wake else "voice"])

@@ -17,6 +17,7 @@ import java.net.URI;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.HashMap;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
@@ -84,13 +85,40 @@ public final class S50Voiceprint {
     }
 
     static VoiceprintMember cached(Context app, String alias) throws Exception {
-        List<VoiceprintMember> values = profile(app, alias).load().toCompletableFuture().get(15, TimeUnit.SECONDS);
+        List<VoiceprintMember> values = profile(app, alias).load().toCompletableFuture().get(60, TimeUnit.SECONDS);
         if (values.isEmpty()) return null;
         if (values.size() != 1 || !alias.equals(values.get(0).name)) throw new IllegalStateException("PROFILE");
         return values.get(0);
     }
 
-    static void stage(Context app, String alias, int bytes) throws Exception {
+    static int capacity() throws Exception {
+        try {
+            Class<?> type = Class.forName(APP + ".voiceprint.store.MemberArchive");
+            java.lang.reflect.Field field = type.getDeclaredField("MAX_MEMBERS");
+            field.setAccessible(true);
+            if (field.getInt(null) == 32) return 32;
+            throw new IllegalStateException("UNSUPPORTED_MEMBER_LIMIT");
+        } catch (ClassNotFoundException oldApk) {
+            return 3;
+        }
+    }
+
+    static EncryptedVoiceprintStore archive(Context app, String key) throws Exception {
+        if (!key.matches("Set[0-9a-f]{32}") || capacity() != 32) throw new IllegalArgumentException();
+        return store(app, profileDir(app, key));
+    }
+
+    static Map<String,VoiceprintMember> readSet(EncryptedVoiceprintStore store) throws Exception {
+        Map<String,VoiceprintMember> saved = new HashMap<>();
+        for (VoiceprintMember m : store.load().toCompletableFuture().get(60, TimeUnit.SECONDS)) {
+            if (!m.name.matches("Echo[0-9a-f]{16}") || saved.put(m.name, m) != null) {
+                throw new IllegalStateException("INVALID_TEST_SET");
+            }
+        }
+        return saved;
+    }
+
+    static void stage(Context app, String alias, int bytes, String key) throws Exception {
         if (!alias.matches("Echo[0-9a-f]{16}")) throw new IllegalArgumentException();
         // Accept real capture durations from the APK's 8 s minimum up to its 10 s target.
         if (bytes < 256000 || bytes > 320000 || bytes % 2 != 0) throw new IllegalArgumentException("DURATION");
@@ -100,28 +128,36 @@ public final class S50Voiceprint {
         StringBuilder expected = new StringBuilder("Echo");
         for (int i = 0; i < 8; i++) expected.append(String.format("%02x", digest[i]));
         if (!expected.toString().equals(alias)) throw new IllegalArgumentException("AUDIO_ID");
-        VoiceprintMember member = cached(app, alias);
+        EncryptedVoiceprintStore batch = key == null ? null : archive(app, key);
+        VoiceprintMember member = batch == null ? cached(app, alias) : readSet(batch).get(alias);
         boolean reused = member != null;
         if (member == null) {
             member = enroll(app, alias, pcm);
-            profile(app, alias).save(member).toCompletableFuture().get(20, TimeUnit.SECONDS);
-            if (!member.userId.equals(cached(app, alias).userId)) throw new IllegalStateException("SAVE");
+            EncryptedVoiceprintStore dest = batch == null ? profile(app, alias) : batch;
+            dest.save(member).toCompletableFuture().get(60, TimeUnit.SECONDS);
+            VoiceprintMember copy = batch == null ? cached(app, alias) : readSet(batch).get(alias);
+            if (copy == null || !member.userId.equals(copy.userId)) throw new IllegalStateException("SAVE");
         }
         Arrays.fill(pcm, (byte) 0);
         System.out.println(reused ? "PROFILE REUSED" : "PROFILE SAVED");
     }
 
     static VoiceprintMember enroll(Context app, String alias, byte[] pcm) throws Exception {
-        LoginRequest request = deployment(app);
+        DeviceLoginConfig.Deployment site = new DeviceLoginConfig(app, false).load();
+        LoginRequest request = site.login;
         String id = UUID.randomUUID().toString();
         URI acm = request.getEnv().getAcmUri();
         if (!"https".equals(acm.getScheme())) throw new IllegalStateException("HTTPS");
-        String url = acm.resolve("/v1/AudioNREnroll").toString();
+        VoiceprintEnrollmentConfig configured = site.voiceprint;
+        if (configured == null || configured.endpoint == null) {
+            // Older debug builds did not populate the enrollment endpoint.
+            if (capacity() != 3) throw new IllegalStateException("MISSING_ENROLLMENT_ENDPOINT");
+            configured = new VoiceprintEnrollmentConfig(acm.resolve("/v1/AudioNREnroll").toString());
+        }
         try (Timeline.SystemTime clock = new Timeline.SystemTime();
              CommunicationSession session = CommunicationSession.create(clock, Runnable::run)) {
             if (!session.login().configure(request)) throw new IllegalStateException("LOGIN_CONFIG");
-            VoiceprintEnrollmentConfig config = new VoiceprintEnrollmentConfig(url)
-                .withAuthentication(request, session.login());
+            VoiceprintEnrollmentConfig config = configured.withAuthentication(request, session.login());
             try (VoiceprintEnrollmentApi api = VoiceprintEnrollmentApi.create(config)) {
                 VoiceprintEnrollmentResult result = api.enroll(new VoiceprintEnrollmentRequest(id, pcm))
                     .result().toCompletableFuture().get(55, TimeUnit.SECONDS);
@@ -145,8 +181,11 @@ public final class S50Voiceprint {
 
     // A name alone never authorizes changing a member. Require a matching saved
     // test profile and the same registration UUID before any modification.
-    static void verifyManaged(Context app, VoiceprintFeature feature) throws Exception {
+    static void verifyManaged(Context app, VoiceprintFeature feature,
+            List<Map<String,VoiceprintMember>> sets) throws Exception {
         for (VoiceprintMember m : feature.members().snapshot().members) {
+            if (sets.stream().anyMatch(set -> set.containsKey(m.name)
+                    && set.get(m.name).userId.equals(m.userId))) continue;
             VoiceprintMember copy = cached(app, m.name);
             if (copy == null || !copy.userId.equals(m.userId)) {
                 throw new IllegalStateException("UNMANAGED_MEMBER");
@@ -154,33 +193,58 @@ public final class S50Voiceprint {
         }
     }
 
-    static void select(Context app, VoiceprintFeature feature, String[] args) throws Exception {
-        verifyManaged(app, feature);
+    static void select(Context app, VoiceprintFeature feature, String[] args,
+            List<Map<String,VoiceprintMember>> sets) throws Exception {
+        verifyManaged(app, feature, sets);
         boolean enable = "on".equals(args[1]);
         if (!enable && !"off".equals(args[1])) throw new IllegalArgumentException();
         List<VoiceprintMember> target = new ArrayList<>();
         for (int i = 2; i < args.length; i++) {
-            VoiceprintMember member = cached(app, args[i]);
+            VoiceprintMember member = args[0].equals("activate")
+                ? sets.get(sets.size() - 1).get(args[i]) : cached(app, args[i]);
             if (member == null) throw new IllegalStateException("MISSING_PROFILE");
             target.add(member);
         }
         if (enable && target.isEmpty()) throw new IllegalArgumentException();
         VoiceprintRepository repo = feature.members();
         for (VoiceprintMember member : repo.snapshot().members) {
-            repo.remove(member.userId).toCompletableFuture().get(15, TimeUnit.SECONDS);
+            repo.remove(member.userId).toCompletableFuture().get(60, TimeUnit.SECONDS);
         }
         for (VoiceprintMember member : target) {
-            repo.save(member).toCompletableFuture().get(15, TimeUnit.SECONDS);
+            repo.save(member).toCompletableFuture().get(60, TimeUnit.SECONDS);
         }
         if (!feature.setEnabled(enable)
                 || !app.getSharedPreferences("aisf.voiceprint.session", 0).edit().commit()) {
             throw new IllegalStateException("SWITCH");
         }
-        verifyManaged(app, feature);
+        verifyManaged(app, feature, sets);
     }
 
     static void run(String[] args) throws Exception {
         Context app = context();
+        if ("capacity".equals(args[0])) {
+            System.out.println("CAPACITY " + capacity());
+            return;
+        }
+        if ("sizes".equals(args[0])) {
+            for (VoiceprintMember member : readSet(archive(app, args[1])).values()) {
+                // Only transmit the encoded byte count, never the voiceprint.
+                String quoted = (String) Class.forName("org.json.JSONObject")
+                    .getMethod("quote", String.class).invoke(null, member.voiceprintId);
+                System.out.println("SIZE " + member.name + " " +
+                    quoted.getBytes(java.nio.charset.StandardCharsets.UTF_8).length);
+            }
+            return;
+        }
+        if ("stage".equals(args[0])) {
+            stage(app, args[1], Integer.parseInt(args[2]), args.length > 3 ? args[3] : null);
+            return;
+        }
+        List<Map<String,VoiceprintMember>> sets = new ArrayList<>();
+        if ("sets".equals(args[0])) {
+            for (String key : args[1].split(",")) sets.add(readSet(archive(app, key)));
+            args = Arrays.copyOfRange(args, 2, args.length);
+        }
         if ("start".equals(args[0])) {
             Intent service = new Intent().setClassName(APP, APP + ".wake.BackgroundWakeService");
             PendingIntent start = (PendingIntent) PendingIntent.class
@@ -193,16 +257,16 @@ public final class S50Voiceprint {
             return;
         }
         try (VoiceprintFeature feature = new VoiceprintFeature(app)) {
-            feature.ready().get(15, TimeUnit.SECONDS);
+            feature.ready().get(60, TimeUnit.SECONDS);
             if (feature.members().snapshot().status != VoiceprintRepository.Status.READY) {
                 throw new IllegalStateException("LIBRARY");
             }
             switch (args[0]) {
                 case "status": break;
                 case "check": deployment(app); break;
-                case "stage": stage(app, args[1], Integer.parseInt(args[2])); break;
-                case "verify": verifyManaged(app, feature); break;
-                case "select": select(app, feature, args); break;
+                case "verify": verifyManaged(app, feature, sets); break;
+                case "activate":
+                case "select": select(app, feature, args, sets); break;
                 default: throw new IllegalArgumentException();
             }
             status(feature);

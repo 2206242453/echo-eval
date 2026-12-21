@@ -110,7 +110,7 @@ export async function POST(req: Request) {
     return NextResponse.json({error: "无效的声纹注册开关"}, {status: 400});
   }
   const grouping = body.params?.voiceprint_grouping;
-  if (grouping !== undefined && grouping !== "balanced" && grouping !== "three-first") {
+  if (grouping !== undefined && grouping !== "auto" && grouping !== "balanced" && grouping !== "three-first") {
     return NextResponse.json({error: "无效的声纹分组方式"}, {status: 400});
   }
   const quiet = body.params?.dialogue_reply_quiet_sec;

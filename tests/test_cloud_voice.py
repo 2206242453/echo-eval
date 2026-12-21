@@ -315,7 +315,7 @@ def test_offline_worker_stops_after_grace(tmp_path, monkeypatch):
     stop.assert_called_once_with(worker)
 
 
-@pytest.mark.parametrize("strategy", [None, "balanced", "three-first"])
+@pytest.mark.parametrize("strategy", [None, "auto", "balanced", "three-first"])
 def test_voiceprint_job_reaches_runner_only_when_requested(tmp_path, monkeypatch, strategy):
     job = dict(id="job_test", extension=".zip", claimId="test", taskType="dialogue-voice", backend="vl")
     if strategy:
@@ -337,4 +337,4 @@ def test_voiceprint_job_reaches_runner_only_when_requested(tmp_path, monkeypatch
     assert cloud_voice.main() == 0
     args = runner.call_args.args[0]
     assert args.voiceprint_dir == (cloud_voice.REPO_ROOT / "artifacts/voiceprints" if strategy else None)
-    assert args.voiceprint_grouping == (strategy or "balanced")
+    assert args.voiceprint_grouping == (strategy or "auto")

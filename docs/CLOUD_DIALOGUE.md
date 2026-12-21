@@ -23,9 +23,11 @@
 适用于具备 ADB 调试权限的 S50 测试机。使用中文或埃及调试版 v84 及对应的测试 APK。网页和 Windows Agent 需要同步升级。旧任务与未勾选的任务保持原行为。
 
 1. 在 PC2 的 Agent 运行根目录准备 `artifacts/voiceprints/<reference_voice>.wav`。未填写 `reference_voice` 时使用 `speaker_id`。每人提供一份已获授权的专用注册音频，格式为 16 kHz、16 bit、单声道 PCM WAV，最少 8 秒，超过 10 秒时使用前 10 秒。文件名对应说话人标识，不含目录。不要把注册录音放进仓库或问答音频目录。
-2. 创建主对话语音任务时勾选「测试前注册并启用声纹」。默认均衡分组，4 人时为 2+2，也可选优先 3 人一组，即 3+1。按说话人首次出现顺序分组，每组最多 3 人。组内保持用例原序，同一用例各轮须为同一位说话人。重跑时按实际选中的用例重新分组。
-3. 开测前会校验全部样本。S50 调用现有 APK 的登录配置和 SDK，向当前登录网关同源的 `/v1/AudioNREnroll` 提交注册音频。按音频内容复用加密测试记录。中文和埃及版分别使用应用私有目录 `no_backup/echo-eval-v1` 和 `no_backup/echo-eval-egypt-v1`，避免跨站点复用。该缓存随测试设备保留。遇到其他成员、样本缺失、不同人音频重复、注册或写入失败时停止，避免无声纹继续采集。
+2. 创建主对话语音任务时勾选「测试前注册并启用声纹」。默认自动读取已安装 APK 的成员库容量。新版按说话人首次出现顺序建立最多 32 位的加密测试库，按相同成员集合复用。注册后在设备上测量每条声纹编码为 JSON 字符串的 UTF-8 字节数，只回传别名和长度。按顺序装入每组，包含数组括号和分隔符的总长度不超过 48 KiB。单条超限或缺少长度时停止，不截断向量。组内保持用例原序，不拆开多轮用例。单次重跑以选中的用例为准。
+3. S50 使用助手配置和 SDK 完成注册。没有新版成员库的旧 APK 保留每人独立加密缓存及每组最多 3 人的兼容流程，缺少注册配置时仅旧版可使用登录网关同源的 `/v1/AudioNREnroll`。显式选择「均衡分组」或「优先 3 人」可复现旧策略。中文和埃及版仍分别使用应用私有目录 `no_backup/echo-eval-v1` 与 `no_backup/echo-eval-egypt-v1`。遇到未由平台管理的成员、样本缺失、注册失败或库校验失败时停止，保护原成员和开关。
 4. 每组开测前通过应用成员接口切换测试成员，核对已启用成员和开话参数，重启语音助手并确认网络已连接且处于待唤醒状态。埃及版额外启动桌面。完成或异常退出时恢复开测前的语言、成员及开关。批次目录的 `voiceprint.json` 记录分组人数、新增和复用数、切组及还原结果。若强制终止，Agent 会根据 `voiceprint.pending` 核对设备并尝试恢复。断电或 ADB 中断后如仍有该文件，保留文件并复核同一设备的成员、开关及就绪状态后再运行。
+
+成员库容量与云端实际采用人数分别核验。AISF12 实测超出 48 KiB 时仍然能开话和回复，但 ConvAI 会记录 `TSE binding rejected`。检查 `TSE adopted`、`voiceprint_count` 和 `voiceprint_ws` 后续是否超时直通。端侧 `voiceprint.json` 的 `archive_sizes`、`group_sizes` 和 `binding_bytes` 分别表示注册库人数、开话分组人数和新版预估编码字节数，不代表云端实际降噪成功。其他站点沿用这个保守上限。更新现场 Agent 后再使用自动模式，未更新的 Agent 仍按旧策略执行。
 
 ### 英语和埃及阿语
 
@@ -40,7 +42,7 @@ python -m echo_eval.cases.voiceprint_import S50测试集.zip 含声纹的源包.
 
 工具以 S50 包的 `cases.csv` 为准，只从源包匹配 `voiceprints/说话人.wav` 或 `voiceprints/说话人_orig_v1.wav`，不会拿问答音频替代。支持 16/24/48 kHz、16 bit、单声道或双声道 PCM。导入时转单声道并按需重采样，不给短录音补静音。缺失、重复或与已存同名内容冲突时先核对来源。
 
-独立命令行运行 `echo_eval.runner.dialogue_voice` 时添加 `--voiceprint-dir 注册音频目录`，分组参数为 `--voiceprint-grouping balanced` 或 `--voiceprint-grouping three-first`。声纹调试工具使用应用的 run-as 权限，语言切换工具使用 ADB shell 权限，仅支持 en-US 和 ar-EG。两者均校验后使用，结束时移除。重新构建需准备 JDK 11+、Android 构建工具 d8，设置 `ANDROID_JAR` 和 `AISF_LIBS` 后运行 `bash tools/s50-voiceprint/build.sh`。compile-only 内为编译签名，运行时使用已安装 APK 的实现。
+独立命令行运行 `echo_eval.runner.dialogue_voice` 时添加 `--voiceprint-dir 注册音频目录`，默认 `--voiceprint-grouping auto`，旧策略可指定 `balanced` 或 `three-first`。声纹调试工具使用应用的 run-as 权限，语言切换工具使用 ADB shell 权限，仅支持 en-US 和 ar-EG。两者均校验后使用，结束时移除。重新构建需准备 JDK 11+、Android 构建工具 d8，设置 `ANDROID_JAR` 和 `AISF_LIBS` 后运行 `bash tools/s50-voiceprint/build.sh`。compile-only 内为编译签名，运行时使用已安装 APK 的实现。
 
 ## PC2 麦克风检查
 

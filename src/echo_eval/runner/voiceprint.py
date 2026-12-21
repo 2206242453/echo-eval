@@ -19,6 +19,7 @@ from echo_eval.runner import progress
 PACKAGE = "com.huawei.aisf.voiceassistant"
 HELPER = PACKAGE + ".login.S50Voiceprint"
 DEX = Path(__file__).with_name("s50_voiceprint.dex")
+MAX_BINDING_BYTES = 48 * 1024  # AISF12 ConvAI limit for the encoded voiceprint_id array.
 FRAMES = 160_000
 MIN_FRAMES = 128_000
 EGYPT_LOCALES = {"en": "en-US", "ar": "ar-EG"}
@@ -40,12 +41,13 @@ def speaker(case):
     return next(iter(names))
 
 
-def plan_groups(cases, strategy="balanced"):
-    """Use the fewest groups of up to three, retaining input order within each group."""
+def plan_groups(cases, strategy="auto", *, capacity=32):
+    """Use the fewest groups allowed by the installed member store, retaining input order within each group."""
     names = list(dict.fromkeys(map(speaker, cases)))
-    if not names or strategy not in ("balanced", "three-first"):
+    if not names or strategy not in ("auto", "balanced", "three-first") or capacity not in (3, 32):
         raise ValueError("缺少说话人或声纹分组方式无效")
-    count = (len(names) + 2) // 3
+    limit = capacity if strategy == "auto" else 3
+    count = (len(names) + limit - 1) // limit
     base, remainder = divmod(len(names), count)
     groups = []
     start = 0
@@ -54,6 +56,26 @@ def plan_groups(cases, strategy="balanced"):
         groups.append(tuple(names[start:start + size]))
         start += size
     return groups
+
+
+def binding_groups(groups, sizes):
+    """Keep archive boundaries and speaker order. Sizes include JSON string quotes."""
+    planned, encoded = [], []
+    for group in groups:
+        batch, used = [], 2  # opening and closing brackets
+        for name in group:
+            size = sizes.get(name, 0)
+            if size <= 2 or size + 2 > MAX_BINDING_BYTES:
+                raise ValueError("声纹编码长度缺失或单条超过云端 48 KiB 限制")
+            if used + size + bool(batch) > MAX_BINDING_BYTES:
+                planned.append(tuple(batch))
+                encoded.append(used)
+                batch, used = [], 2
+            used += size + bool(batch)
+            batch.append(name)
+        planned.append(tuple(batch))
+        encoded.append(used)
+    return planned, encoded
 
 
 def grouped(cases, groups):
@@ -146,11 +168,26 @@ class S50:
         finally:
             self.adb.shell(f"run-as {PACKAGE} unlink {self.name}", check=False, timeout=8)
 
-    def state(self, action="status", pcm=b""):
-        return parse_state(self.transfer(self.command + action, pcm, timeout=100 if pcm else 30))
+    def capacity(self):
+        result = self.transfer(self.command + "capacity")
+        match = re.search(r"^CAPACITY (3|32)\r?$", result, re.M)
+        if not match:
+            raise RuntimeError("未确认助手声纹库容量")
+        return int(match[1])
 
-    def stage(self, alias, pcm):
-        data = self.transfer(f"{self.command}stage {alias} {len(pcm)}", pcm, timeout=100)
+    def sizes(self, key):
+        output = self.transfer(self.command + "sizes " + key, timeout=90)
+        return {alias: int(size) for alias, size in re.findall(
+            r"^SIZE (Echo[0-9a-f]{16}) (\d+)\r?$", output, re.M)}
+
+    def state(self, action="status", pcm=b""):
+        # At 32 members a single store mutation can take five seconds.
+        timeout = 900 if action.startswith(("sets ", "select ")) else 100
+        return parse_state(self.transfer(self.command + action, pcm, timeout=timeout))
+
+    def stage(self, alias, pcm, key=None):
+        suffix = f" {key}" if key else ""
+        data = self.transfer(f"{self.command}stage {alias} {len(pcm)}{suffix}", pcm, timeout=200 if key else 100)
         if "PROFILE SAVED" in data:
             return True
         if "PROFILE REUSED" in data:
@@ -236,11 +273,21 @@ class S50:
         raise RuntimeError("切换声纹后语音助手未恢复连接和待唤醒状态")
 
 
-def select(device, aliases, enabled):
+def set_key(aliases):
+    # Reuse one encrypted archive for a cohort, independent of case order.
+    digest = hashlib.sha256(",".join(sorted(aliases)).encode("ascii")).hexdigest()
+    return "Set" + digest[:32]
+
+
+def select(device, aliases, enabled, *, archives=(), activate=False):
     if any(not re.fullmatch(r"Echo[0-9a-f]{16}", alias) for alias in aliases):
         raise ValueError("声纹测试成员标记无效")
-    device.state(" ".join(["select", "on" if enabled else "off", *aliases]))
-    saved = device.state("verify")
+    if any(not re.fullmatch(r"Set[0-9a-f]{32}", key) for key in archives):
+        raise ValueError("声纹测试库标记无效")
+    scope = "sets " + ",".join(archives) + " " if archives else ""
+    command = "activate" if activate else "select"
+    device.state(scope + " ".join([command, "on" if enabled else "off", *aliases]))
+    saved = device.state(scope + "verify")
     expected = State(enabled, len(aliases), len(aliases) if enabled else 0, tuple(aliases))
     if saved != expected:
         raise RuntimeError("声纹成员、开关或开话参数复核失败")
@@ -258,16 +305,13 @@ def restore(device, original):
         if original.get("members_changed", True):
             if original["identity"] != device.identity():
                 raise RuntimeError("恢复声纹前设备已变化，未修改新设备")
-            select(device, original["aliases"], original["enabled"])
+            select(device, original["aliases"], original["enabled"], archives=original.get("archives", ()))
 
 
 @contextmanager
-def prepare(adb, cases, directory, report, marker=None, *, groups=None):
+def prepare(adb, cases, directory, report, marker=None, *, groups=None, strategy="auto", on_plan=None):
     language = batch_language(cases)
     profiles = samples(cases, directory)
-    groups = groups or plan_groups(cases)
-    active_sets = {name: tuple(profiles[m][0] for m in group) for group in groups for name in group}
-    report["group_sizes"] = [len(group) for group in groups]
     progress.set_batch_phase(phase="device_running", phase_label="检查 S50 声纹并注册测试说话人")
     with S50(adb).installed() as device:
         if not device.idle():
@@ -275,13 +319,21 @@ def prepare(adb, cases, directory, report, marker=None, *, groups=None):
         original_locale = device.check_site(language) if language else None
         target_locale = EGYPT_LOCALES.get(language)
         switch_locale = original_locale != target_locale
+        capacity = device.capacity() if strategy == "auto" and groups is None else 3
+        groups = groups or plan_groups(cases, strategy, capacity=capacity)
+        report.update(archive_sizes=[len(group) for group in groups], capacity=capacity)
+        archives = {}
+        if capacity == 32:
+            for group in groups:
+                key = set_key(profiles[name][0] for name in group)
+                archives.update(dict.fromkeys(group, key))
         initial = device.state()
         if initial.members != len(initial.aliases):
             raise RuntimeError("S50 含其他成员，已停止，未修改本机声纹")
         device.state("verify")
         report.update(speakers=len(profiles), reused=0, registered=0, groups=0, enabled_before=initial.enabled)
         report["language"] = language
-        current = None
+        current = current_key = None
         identity = device.identity()
         original = dict(identity=identity, aliases=initial.aliases, enabled=initial.enabled,
                         locale=original_locale if switch_locale else None, members_changed=False)
@@ -292,18 +344,21 @@ def prepare(adb, cases, directory, report, marker=None, *, groups=None):
             original["members_changed"] = members
 
         def activate(case):
-            nonlocal current
-            aliases = active_sets[speaker(case)]
+            nonlocal current, current_key
+            name = speaker(case)
+            aliases = active_sets[name]
             if current == aliases:
                 return False
             report["switch_pending"] = True
             if not device.idle() or device.identity() != identity:
                 raise RuntimeError("S50 忙碌或设备已变化，未切换测试成员")
-            if not original["members_changed"]:
-                remember(members=True)
-            select(device, aliases, True)
+            if archives:
+                # A killed worker can leave members from either side of a switch.
+                original["archives"] = ([current_key] if current_key and current_key != archives[name] else []) + [archives[name]]
+            remember(members=True)
+            select(device, aliases, True, archives=original.get("archives", ()), activate=capacity == 32)
             report.pop("switch_pending")
-            current = aliases
+            current, current_key = aliases, archives.get(name)
             report["groups"] += 1
             print(f"声纹组 {report['groups']}/{len(groups)} 已确认，开话携带 {len(aliases)} 位成员", flush=True)
             return True
@@ -313,9 +368,23 @@ def prepare(adb, cases, directory, report, marker=None, *, groups=None):
             if switch_locale:
                 remember(members=False)
                 device.set_locale(target_locale)
-            for alias, pcm in profiles.values():
-                added = device.stage(alias, pcm)
+            for name, (alias, pcm) in profiles.items():
+                progress.wait_if_paused()
+                if archives:
+                    added = device.stage(alias, pcm, archives[name])
+                else:
+                    added = device.stage(alias, pcm)
                 report["registered" if added else "reused"] += 1
+            if archives:
+                sizes = {}
+                for group in groups:
+                    measured = device.sizes(archives[group[0]])
+                    sizes.update({name: measured.get(profiles[name][0], 0) for name in group})
+                groups, report["binding_bytes"] = binding_groups(groups, sizes)
+            report["group_sizes"] = [len(group) for group in groups]
+            active_sets = {name: tuple(profiles[m][0] for m in group) for group in groups for name in group}
+            if on_plan:
+                on_plan(groups)
             print(f"S50 声纹准备完成，共 {len(profiles)} 位，本次新增 {report['registered']} 位", flush=True)
             report.pop("registration_pending")
             yield activate

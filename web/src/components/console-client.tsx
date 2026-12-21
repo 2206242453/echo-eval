@@ -323,7 +323,7 @@ export function ConsoleClient({ section, cloud = false }: { section: ConsoleSect
   });
   const [caseId, setCaseId] = useState("");
   const [voiceVideo, setVoiceVideo] = useState("agent");
-  const [voiceprintGrouping, setVoiceprintGrouping] = useState("balanced");
+  const [voiceprintGrouping, setVoiceprintGrouping] = useState("auto");
   const [voiceprint, setVoiceprint] = useState(false);
   const [dialogueAdbWake, setDialogueAdbWake] = useState(true);
   const [voiceQuiet, setVoiceQuiet] = useState("");
@@ -2045,13 +2045,14 @@ export function ConsoleClient({ section, cloud = false }: { section: ConsoleSect
                       : "需更新现场 Agent 并准备专用声纹音频。"}
                   </p>
                   {voiceprint && <>
-                    <Label htmlFor="voiceprint-grouping">声纹分组</Label>
+                    <Label htmlFor="voiceprint-grouping">声纹注册方式</Label>
                     <select id="voiceprint-grouping" className="w-full rounded border p-2"
                       value={voiceprintGrouping} onChange={e => setVoiceprintGrouping(e.target.value)}>
-                      <option value="balanced">均衡分组（4 人时 2+2）</option>
-                      <option value="three-first">优先 3 人一组（4 人时 3+1）</option>
+                      <option value="auto">自动按设备容量和云端大小分组</option>
+                      <option value="balanced">兼容模式 · 均衡分组（4 人时 2+2）</option>
+                      <option value="three-first">兼容模式 · 优先 3 人一组（4 人时 3+1）</option>
                     </select>
-                    <p className="text-xs text-muted-foreground">每组最多 3 人，组内保持原用例顺序。</p>
+                    <p className="text-xs text-muted-foreground">新版每库最多 32 位，按声纹编码大小分组，每组不超过 48 KiB。旧版和兼容模式每组最多 3 位。组内保持用例原序。</p>
                   </>}
                   <Label htmlFor="dialogue-video">整条用例录屏（带现场声音）</Label>
                   <select id="dialogue-video" className="w-full rounded border p-2" value={voiceVideo} onChange={e => setVoiceVideo(e.target.value)}>

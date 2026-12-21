@@ -54,20 +54,24 @@ def test_command_uses_stdin_and_redacts_sdk_details(monkeypatch, capsys):
 def fake(monkeypatch):
     d = Mock()
     d.idle.return_value = True
+    d.capacity.return_value = 3
     d.identity.return_value = "device"
     d.aliases = ()
     d.enabled = False
     d.cache = set()
     d.steps = []
 
-    def stage(alias, pcm):
+    def stage(alias, pcm, key=None):
         assert len(pcm) == 320000
         fresh = alias not in d.cache
         d.cache.add(alias)
         return fresh
 
     def state(action="status"):
-        if action.startswith("select "):
+        if action.startswith("sets "):
+            _, keys, action = action.split(" ", 2)
+            assert all(k.startswith("Set") for k in keys.split(","))
+        if action.startswith(("activate ", "select ")):
             _, on, *aliases = action.split()
             d.aliases = tuple(aliases)
             d.steps.append(d.aliases)
@@ -248,7 +252,8 @@ def test_language_recovery_when_registration_fails(tmp_path, fake):
 
 def test_english_plan_and_mixed_language_rejection():
     rows = cases(*(f"p{i:03d}" for i in range(17)))
-    assert [len(g) for g in vp.plan_groups(rows)] == [3, 3, 3, 3, 3, 2]
+    assert [len(g) for g in vp.plan_groups(rows)] == [17]
+    assert [len(g) for g in vp.plan_groups(rows, capacity=3)] == [3, 3, 3, 3, 3, 2]
     for item in rows:
         item.rounds[0].metadata["language"] = "en"
     rows[-1].rounds[0].metadata["language"] = "ar"
@@ -312,3 +317,54 @@ def test_import_selects_only_dedicated_references(tmp_path):
     wav(dest, sample=2)
     with pytest.raises(ValueError, match="已有不同"):
         export(dataset, source, dest)
+
+
+def test_binding_limit_includes_json_delimiters():
+    names = [("a", "b", "c")]
+    limit = 48 * 1024
+    assert vp.binding_groups(names, {"a": 4, "b": limit - 7, "c": 4}) == (
+        [("a", "b"), ("c",)], [limit, 6])
+    assert vp.binding_groups(names, {"a": 4, "b": limit - 6, "c": 4})[0] == [("a",), ("b",), ("c",)]
+    for missing in [0, limit - 1]:
+        with pytest.raises(ValueError, match="48 KiB"):
+            vp.binding_groups([("a",)], {"a": missing})
+
+
+@pytest.mark.parametrize("count,size,expected", [
+    (4, 5572, [4]), (9, 5572, [8, 1]), (32, 5572, [8] * 4),
+    (32, 500, [32]), (33, 500, [17, 16]),
+])
+def test_native_archive_and_cloud_binding_separate(tmp_path, fake, count, size, expected):
+    rows = cases(*(f"voice{i}" for i in range(count)))
+    for i in range(count):
+        wav(tmp_path, f"voice{i}", sample=i+1)
+    fake.capacity.return_value = 32
+    fake.sizes.side_effect = lambda key: {name: size for name in fake.cache}
+    marker = tmp_path / "voiceprint.pending"
+    plan, report = [], {}
+    with vp.prepare(None, rows, tmp_path, report, marker, on_plan=plan.extend) as activate:
+        assert list(map(len, plan)) == expected
+        assert max(report["binding_bytes"]) <= vp.MAX_BINDING_BYTES
+        for row in rows:
+            activate(row)
+        assert [len(g) for g in fake.steps] == expected
+        assert len(json.loads(marker.read_text())["archives"]) == (2 if count > 32 else 1)
+    assert report["restored"] and not marker.exists() and not fake.enabled
+    assert len({c.args[2] for c in fake.stage.call_args_list}) == len(report["archive_sizes"])
+
+
+def test_malformed_metadata_is_not_treated_as_legacy_or_zero_bytes(tmp_path, fake):
+    device = vp.S50(None)
+    device.command = "test "
+    device.transfer = Mock(return_value="CAPACITY 32\r\n")
+    assert device.capacity() == 32
+    device.transfer.return_value = "unavailable"
+    with pytest.raises(RuntimeError, match="容量"):
+        device.capacity()
+    fake.capacity.return_value = 32
+    fake.sizes.return_value = {}
+    wav(tmp_path)
+    with pytest.raises(ValueError, match="编码"):
+        with vp.prepare(None, cases("alice"), tmp_path, {}):
+            pytest.fail()
+    fake.restart.assert_not_called()

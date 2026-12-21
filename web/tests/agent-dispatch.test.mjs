@@ -339,5 +339,5 @@ test("voiceprint batches require explicit support at submission and claim", asyn
   assert.equal((await a("claim")).job, null);
   const {job} = await a("claim", {voiceprintBatch: true});
   assert.equal(job.params.dialogue_voiceprint, true);
-  assert.equal(job.params.voiceprint_grouping, "balanced");
+  assert.equal(job.params.voiceprint_grouping, "auto");
 });

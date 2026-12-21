@@ -2556,18 +2556,17 @@ def load_batch(args):
 
 def run(args):
     cases = load_batch(args)
-    if getattr(args, "voiceprint_dir", None):
-        from echo_eval.runner.voiceprint import grouped, plan_groups, prepare
-        groups = plan_groups(cases, getattr(args, "voiceprint_grouping", "balanced"))
-        cases = grouped(cases, groups)
     args.output.mkdir(parents=True, exist_ok=True)
     batch = Path(mkdtemp(prefix="voice-", dir=args.output)).resolve()
     print(f"批次目录：{batch}", flush=True)
-    write_json(batch / "input.json", dict(
-        csv_sha256=hashlib.sha256(args.excel.read_bytes()).hexdigest(),
-        case_ids=[case.case_id for case in cases],
-    ))
-    progress.init_progress([(c.case_id, c.rounds[0].input_text) for c in cases])
+    def init_order():
+        write_json(batch / "input.json", dict(
+            csv_sha256=hashlib.sha256(args.excel.read_bytes()).hexdigest(),
+            case_ids=[case.case_id for case in cases],
+        ))
+        progress.init_progress([(c.case_id, c.rounds[0].input_text) for c in cases])
+
+    init_order()
     seen_wakes = set()
     records = []
     stopped = ""
@@ -2612,9 +2611,20 @@ def run(args):
     try:
         voiceprint = nullcontext()
         if getattr(args, "voiceprint_dir", None):
+            from echo_eval.runner.voiceprint import grouped, prepare
+
+            def apply_plan(groups):
+                nonlocal cases
+                ordered = grouped(cases, groups)
+                if ordered != cases:
+                    cases = ordered
+                    init_order()
+                    save_summary(batch, cases, records, stopped, audio_checks=audio_checks)
+
             progress.wait_if_paused()
             voiceprint = prepare(connected_adb(args), cases, args.voiceprint_dir, vp_report,
-                                 batch / "voiceprint.pending", groups=groups)
+                                 batch / "voiceprint.pending", on_plan=apply_plan,
+                                 strategy=getattr(args, "voiceprint_grouping", "auto"))
         monitor_context = nullcontext()
         mixed = any(len(c.rounds) > 1 for c in cases)
         if mixed:
@@ -2838,7 +2848,7 @@ def main():
     parser.add_argument("--adb")
     parser.add_argument("--wake", type=Path)
     parser.add_argument("--audio-dir", type=Path)
-    parser.add_argument("--voiceprint-grouping", choices=("balanced", "three-first"), default="balanced")
+    parser.add_argument("--voiceprint-grouping", choices=("auto", "balanced", "three-first"), default="auto")
     parser.add_argument("--voiceprint-dir", type=Path, help="批测前按说话人注册声纹，指定专用 WAV 目录")
     parser.add_argument("--wake-timeout", type=int, default=10)
     parser.add_argument("--observe", type=int, default=35)
