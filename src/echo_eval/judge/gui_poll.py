@@ -9,11 +9,12 @@ from typing import Any, Callable
 
 from echo_eval.device.media_session import VIDEO_GUIDE
 from echo_eval.device.playback_speed import PLAYBACK_SPEED_GUIDE
-from echo_eval.judge.client import JudgeClientError, chat_vision
+from echo_eval.judge.client import chat_vision
 from echo_eval.judge.frame_selection import FrameFilterOptions, select_changed_frames
 from echo_eval.judge.model_config import load_vl_eval_config
 from echo_eval.judge.schema import (
     normalize_gui_poll_evidence_refs,
+    normalize_exceptions,
     parse_json_content,
     reject_placeholder_success,
 )
@@ -64,6 +65,24 @@ def _emit(progress_cb: ProgressCb | None, phase: str, percent: int, message: str
         pass
 
 
+def _expectation_key(value: Any) -> str:
+    return "".join(str(value or "").split()).rstrip("。．.")
+
+
+def _complete_verdict(parsed: Any, expectations: list[str]) -> bool:
+    if not isinstance(parsed, list) or len(parsed) != len(expectations) + 1:
+        return False
+    if any(not isinstance(item, dict) or item.get("result") not in ("success", "failed") for item in parsed):
+        return False
+    return (
+        parsed[-1].get("final_result") is not None
+        and all(
+            item.get("final_result") is None and _expectation_key(item.get("expectation")) == _expectation_key(expected)
+            for item, expected in zip(parsed[:-1], expectations)
+        )
+    )
+
+
 def evaluate_gui_poll_images(
     image_paths: list[str],
     exceptions: Any,
@@ -93,6 +112,7 @@ def evaluate_gui_poll_images(
     if selection is None:
         selected = subsample_image_paths(paths, max_images=16)
     cfg = model_cfg or load_vl_eval_config()
+    expectations = normalize_exceptions(exceptions)
     base_timeout = float(
         cfg.get("timeout_sec")
         or cfg.get("timeout")
@@ -156,21 +176,20 @@ def evaluate_gui_poll_images(
 - 只有静止海报、播放器黑屏、仅有「立即播放/去观看」且没有画面在动，仍判 failed
 - 对每条 expectation 独立判断：综合整段截图序列，而非只看单张
 - 全部 expectation 都 success 时，final_result 才为 success；任一 failed 则 final_result 必须 failed
-- expectation 条目只写 reason/result，不要写 evidence
-- 仅在 final_result 条目中给出 evidence：入选依据截图列表（去重），每张写清入选原因
+- 按 exceptions 的原顺序每条输出一个对象。完整照抄 expectation，不得合并、改写或跳过任何一条
+- 每条 reason 限 90 字，只写支持结论的关键画面或读数。不要输出 think 字段或解释性前后缀
+- 仅在 final_result 条目中给出 evidence：最多三张关键截图（去重），每张写清入选原因
 - evidence[].reason 为该图入选原因（20～60字）；可选 elements 为该画面关键元素短词
 - 严格输出 JSON 数组，不要用 ``` 包裹，以 [ 开头：
 [
   {{
     "expectation":"...",
     "reason":"综合序列判断的理由",
-    "think":"...",
     "result":"success"
   }},
   {{
     "final_result":"整体",
     "reason":"整体结论",
-    "think":"...",
     "result":"success",
     "evidence":[
       {{"image":"{names[0] if names else 'xxx_gui_poll_1.jpg'}","reason":"已打开优酷并出现搜索结果","elements":["优酷首页","搜索框"]}},
@@ -184,7 +203,7 @@ def evaluate_gui_poll_images(
 {context_block}
 
 期望内容（exceptions）：
-{exceptions}
+{json.dumps(expectations, ensure_ascii=False)}
 """
 
     content: list[dict[str, Any]] = [{"type": "text", "text": prompt}]
@@ -205,21 +224,33 @@ def evaluate_gui_poll_images(
         45,
         f"截图 VL 评判中（{len(selected)}/{len(paths)} 张）",
     )
-    try:
+    raw_result = ""
+    parsed = None
+    for attempt in (1, 2):
+        request_cfg = cfg
+        if attempt == 2:
+            request_cfg = {**cfg, "max_tokens": max(int(cfg.get("max_tokens") or 3072), 4096)}
+            _emit(progress_cb, "vl_retry", 60, "评判返回不完整，正在重试")
+            print("[echo-eval][warn] GUI 评判输出无效，重试一次", flush=True)
+            content[0] = {
+                "type": "text",
+                "text": prompt + "\n重试要求：第一字符为 [。逐条照抄预期，每条理由控制在 40 字内，末尾闭合 JSON 数组。",
+            }
         raw_result = chat_vision(
-            cfg,
+            request_cfg,
             [{"role": "user", "content": content}],
             temperature=0.0,
             max_tokens=int(cfg.get("max_tokens") or 3072),
             timeout_sec=timeout_sec,
         )
-    except JudgeClientError:
-        raise
-
-    parsed = parse_json_content(raw_result)
-    if isinstance(parsed, list):
-        parsed = normalize_gui_poll_evidence_refs(parsed, names)
-        parsed = reject_placeholder_success(parsed, exceptions)
+        candidate = parse_json_content(raw_result)
+        if _complete_verdict(candidate, expectations):
+            for item, expected in zip(candidate[:-1], expectations):
+                item["expectation"] = expected
+            parsed = normalize_gui_poll_evidence_refs(candidate, names)
+            parsed = reject_placeholder_success(parsed, expectations)
+            parsed[-1]["result"] = "success" if all(item["result"] == "success" for item in parsed[:-1]) else "failed"
+            break
 
     _emit(progress_cb, "vl_done", 95, "截图评判完成")
     return {
@@ -229,4 +260,5 @@ def evaluate_gui_poll_images(
         "image_count_total": len(paths),
         "image_count_used": len(selected),
         "image_selection": image_selection,
+        "attempts": attempt,
     }

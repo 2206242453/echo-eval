@@ -2,7 +2,7 @@ import { readFile } from "node:fs/promises";
 import path from "node:path";
 import type { JobMeta } from "./jobs";
 import { currentCaseDirectory, getJobCaseStatus, getManualCaseVerdict, type UtteranceVerdict } from "./job-case-status";
-import { readJobUtteranceVerdicts } from "./job-path-success";
+import { readJobUtteranceStatistics } from "./job-path-success";
 import { completedMetricKey, readJobMetric, saveJobMetric } from "./job-metric-snapshots";
 import { latencyStatistics } from "./latency-statistics";
 import { measuredPath, type MeasuredPath } from "./secperf-path";
@@ -127,10 +127,11 @@ function latencyMilliseconds(row: Latency, step: TimelineStep | undefined, summa
 type Capture = {
   dir: string;
   verdicts?: UtteranceVerdict[];
+  excluded?: number[];
   passed: boolean;
 };
 
-async function readSamples({dir, verdicts, passed}: Capture) {
+async function readSamples({dir, verdicts, excluded, passed}: Capture) {
   const [timeline, savedSummary] = await Promise.all([
     readJson<{ steps?: TimelineStep[] }>(dir, "timeline.json"),
     readJson<LatencySummary>(dir, "latency_summary.json"),
@@ -157,6 +158,7 @@ async function readSamples({dir, verdicts, passed}: Capture) {
   const timelineSteps = indexed(timeline?.steps);
   const summarySteps = indexed(summary?.utterances);
   const indices = new Set([...timelineSteps.keys(), ...summarySteps.keys()]);
+  const excludedIndices = new Set(excluded);
   for (const index of indices) {
     const step = timelineSteps.get(index);
     const recorded = summarySteps.get(index) ?? {};
@@ -164,7 +166,7 @@ async function readSamples({dir, verdicts, passed}: Capture) {
     if (!actualPath) continue;
     const tail = asrTail.get(index);
     if (tail !== undefined) asrTailByPath.push({ actualPath, milliseconds: tail });
-    if (summary?.enabled === false) continue;
+    if (summary?.enabled === false || excludedIndices.has(index)) continue;
 
     const row = { ...step?.latency, ...recorded };
     // Status-only replies are a diagnostic count, independent of the WSS sample.
@@ -202,7 +204,8 @@ async function calculateLatency(job: JobMeta) {
   const results = new Map((job.results ?? []).map(row => [row.case_id, row]));
   const progress = new Map((job.progress?.cases ?? []).map(row => [row.case_id, row]));
   const captures: Capture[] = [];
-  const byCase = await readJobUtteranceVerdicts(job);
+  const stats = await readJobUtteranceStatistics(job);
+  const byCase = stats?.verdicts;
   for (const id of new Set([...results.keys(), ...progress.keys()])) {
     const result = results.get(id);
     const current = progress.get(id);
@@ -214,6 +217,7 @@ async function calculateLatency(job: JobMeta) {
     captures.push({
       dir,
       verdicts: manual ? undefined : byCase?.[id],
+      excluded: stats?.control_excluded[id],
       passed: manual ? manual === "passed" : !!byCase && getJobCaseStatus(result, current, job.status) === "passed",
     });
   }

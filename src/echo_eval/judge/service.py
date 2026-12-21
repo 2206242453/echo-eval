@@ -108,6 +108,8 @@ def judge_images(
         eval_data["case_context"] = case_context
     if result.get("image_selection") is not None:
         eval_data["image_selection"] = result["image_selection"]
+    if result.get("attempts") is not None:
+        eval_data["attempts"] = result["attempts"]
     passed = parse_evaluation_passed(eval_data)
     if passed is not None:
         eval_data["passed"] = passed

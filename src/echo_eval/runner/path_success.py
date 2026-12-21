@@ -20,6 +20,12 @@ from echo_eval.runner.run_export import _normal_expectation, _read_json, step_ju
 _PATHS = {"快路径": "fast", "中路径": "medium", "慢路径": "slow"}
 _COUNT_KEYS = ("overall", *_PATHS.values())
 _FINAL_STATUSES = ("passed", "failed", "error")
+_HOME_COMMANDS = {"回桌面", "回到桌面", "返回桌面", "退出到桌面", "回到系统桌面", "返回系统桌面"}
+_INDEPENDENT_SETTING = re.compile(
+    r"(?:音量|声音|亮度|屏幕).*(?:调到|调至|设为|设到|调成|设成|调为|改为)"
+    r"|(?:设置|设为|调到|调至|调成|改为).*(?:音量|亮度)"
+)
+_STATEFUL_SETTING = re.compile(r"调|增|降低|提高|减少|减小|改为|设为|设成|大一点|小一点|暗一点|亮一点")
 
 # The package map used for ADB launches covers only a subset of S50 apps.
 _S50_APPS = (
@@ -38,6 +44,17 @@ def _opens_app(text: str, object_name: str, expected: str, apps: set[str]) -> bo
         return False
     return (name in apps or name == _normalize(object_name)
             or name.endswith(("app", "应用")) or "进入前台" in expected)
+
+
+def _command_context(text: str) -> str:
+    if not text.startswith(("点", "选择", "打开", "启动")) and _STATEFUL_SETTING.search(text):
+        if "音量" in text or "声音" in text:
+            return "volume"
+        if "亮度" in text or "屏幕" in text:
+            return "brightness"
+    if text in ("静音", "取消静音", "恢复声音", "打开声音", "关闭声音"):
+        return "volume"
+    return "screen"
 
 
 def _capture_folder(run_dir: str, root: Path) -> Path | None:
@@ -94,24 +111,24 @@ def _evaluation(folder: Path, root: Path) -> dict:
     return embedded if isinstance(embedded, dict) else {}
 
 
-def _matching_asr_indices(commands: list[str], folder: Path, root: Path) -> set[int]:
+def _asr_comparisons(commands: list[str], folder: Path, root: Path) -> dict[int, bool]:
     latency = _read_json(folder / "latency_summary.json", root)
     if not latency:
         latency = _read_json(folder / "run_meta.json", root).get("latency")
     tail = latency.get("asr_tail") if isinstance(latency, dict) else None
     utterances = tail.get("utterances") if isinstance(tail, dict) else None
     if not isinstance(utterances, list):
-        return set()
-    matching = set()
+        return {}
+    comparisons = {}
     for utterance in utterances:
-        if not isinstance(utterance, dict) or utterance.get("text_differs") is not False:
+        if not isinstance(utterance, dict) or not isinstance(utterance.get("text_differs"), bool):
             continue
         index = utterance.get("index")
         if type(index) is not int or not 1 <= index <= len(commands):
             continue
         if utterance.get("text") in (None, commands[index - 1]):
-            matching.add(index)
-    return matching
+            comparisons[index] = not utterance["text_differs"]
+    return comparisons
 
 
 def _restore_legacy_steps(case: EvalCase, data: dict) -> None:
@@ -209,7 +226,10 @@ def job_path_success(jobs: dict[str, dict], artifacts_root: Path, *, include_ver
     for job_id, job in jobs.items():
         counts = {path: {"passed": 0, "count": 0} for path in _COUNT_KEYS}
         asr_match_counts = {path: {"passed": 0, "count": 0} for path in _COUNT_KEYS}
+        judge_errors = {path: 0 for path in _COUNT_KEYS}
+        asr_accuracy = {"passed": 0, "count": 0}
         verdicts: dict[str, list[str | None]] = {}
+        control_excluded: dict[str, list[int]] = {}
         source = job.get("source")
         for result in job["cases"]:
             status = result.get("status")
@@ -235,44 +255,81 @@ def job_path_success(jobs: dict[str, dict], artifacts_root: Path, *, include_ver
                 _restore_legacy_steps(case, saved_data)
             if not case.rounds:
                 continue
+            texts = [text for row in case.rounds for text in row.utterances]
+            normalized = [_normalize(text) for text in texts]
+            comparisons = _asr_comparisons(texts, folder, root) if folder and job.get("input_mode") != "text" else {}
+            for index, same in comparisons.items():
+                if normalized[index - 1] != "小翼管家":
+                    asr_accuracy["passed"] += same
+                    asr_accuracy["count"] += 1
+
             manual = result.get("manual_verdict")
+            judge_error = False
             if manual in ("passed", "failed"):
                 commands = ((row, manual == "passed") for row in case.rounds for _ in row.utterances)
             elif status == "error":
                 timeline = _read_json(folder / "timeline.json", root) if folder else {}
                 commands = ((row, False) for row in _confirmed_commands(case, timeline))
+                error = str(result.get("error") or "")
+                judge_error = result.get("judge_error") is True or error.startswith(
+                    ("评判未返回有效结果", "评判失败:", "评判失败：", "VL 评判失败:")
+                )
+                if folder and not judge_error and not result.get("device_error"):
+                    run_error = str(_read_json(folder / "run_meta.json", root).get("error") or "")
+                    judge_error = run_error.startswith(("评判未返回有效结果", "VL 评判失败:"))
+                    if not judge_error:
+                        evaluation = _evaluation(folder, root)
+                        judge_error = evaluation.get("backend") == "vl" and evaluation.get("result_parsed") is None
             else:
                 evaluation = _evaluation(folder, root) if folder else {}
                 commands = _judged_commands(case, evaluation, status)
-            texts = [text for row in case.rounds for text in row.utterances]
-            matching_asr = _matching_asr_indices(texts, folder, root) if folder else set()
             if include_verdicts:
-                # Step indices are 1-based. Keep gaps, including the unexecuted
-                # tail of a case that stopped after a device error.
+                # Keep original verdicts for the case detail, even when a step is excluded from metrics.
                 verdicts[case_id] = [None] * len(texts)
-            first_command = True
-            launch_failed = False
+            failed_contexts: set[str] = set()
             failure = "error" if status == "error" and not manual else "failed"
             for index, (row, passed) in enumerate(commands, 1):
                 if include_verdicts and passed is not None:
                     verdicts[case_id][index - 1] = "passed" if passed else failure
-                # Keep every original verdict and index for latency and case details.
-                # Only the success-rate denominators and numerators are filtered.
-                text = _normalize(texts[index - 1])
-                if launch_failed or text == "小翼管家":
+                text = normalized[index - 1]
+                if text == "小翼管家":
+                    if include_verdicts:
+                        control_excluded.setdefault(case_id, []).append(index)
                     continue
-                if first_command:
-                    first_command = False
-                    if passed is False and failure == "failed":
-                        launch_failed = _opens_app(text, case.object_name, row.expected, apps)
+                if judge_error:
+                    judge_errors["overall"] += 1
+                    if category := _PATHS.get(row.category.strip()):
+                        judge_errors[category] += 1
+                    continue
+
+                # Without explicit dependencies, ordered GUI steps share a screen context.
+                # An explicit navigation reset can restart the flow. Absolute device
+                # settings do not rely on the page and do not reset the rest of the flow.
+                command = text.removeprefix("小翼管家").removeprefix("请帮我").removeprefix("帮我").removeprefix("请")
+                context = _command_context(command)
+                resets_context = (
+                    command in _HOME_COMMANDS or _opens_app(text, case.object_name, row.expected, apps)
+                    if context == "screen" else bool(_INDEPENDENT_SETTING.search(command))
+                )
+                if context in failed_contexts and not resets_context:
+                    if include_verdicts:
+                        control_excluded.setdefault(case_id, []).append(index)
+                    continue
                 if passed is None:
                     continue
                 _tally(counts, row, passed)
-                if index in matching_asr:
+                if comparisons.get(index) is True:
                     _tally(asr_match_counts, row, passed)
-        results[job_id] = {**counts, "asr_match": asr_match_counts}
+                if resets_context and passed:
+                    failed_contexts.discard(context)
+                elif not passed and failure == "failed" and (not manual or resets_context):
+                    failed_contexts.add(context)
+        results[job_id] = {
+            **counts, "asr_match": asr_match_counts, "judge_errors": judge_errors, "asr_accuracy": asr_accuracy,
+        }
         if include_verdicts:
             results[job_id]["verdicts"] = verdicts
+            results[job_id]["control_excluded"] = control_excluded
     return results
 
 

@@ -4,7 +4,7 @@ export type JobCaseStatus = "passed" | "failed" | "error" | "skipped" | "cancell
 export type ManualCaseVerdict = "passed" | "failed";
 export type UtteranceVerdict = ManualCaseVerdict | "error" | null;
 
-export const utteranceSuccessRule = "不计单独的“小翼管家”。首句打开应用判定失败时，计入该句失败，排除同一用例的后续语料。";
+export const utteranceSuccessRule = "单独的唤醒词、评判异常和依赖失败步骤的语料不参与统计。重新打开应用、返回桌面或直接设置音量、亮度的操作可独立统计。";
 
 export function getManualCaseVerdict(job: Pick<JobMeta, "manualVerdicts">, caseId: string): ManualCaseVerdict | undefined {
   const verdict = job.manualVerdicts?.[caseId];

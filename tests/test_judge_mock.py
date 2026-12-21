@@ -1,3 +1,4 @@
+import json
 from pathlib import Path
 from unittest.mock import Mock
 
@@ -56,7 +57,7 @@ def test_judge_sends_only_the_selected_frames(tmp_path: Path, monkeypatch):
     selected = [paths[0], paths[2], paths[-1]]
     filter_frames = Mock(return_value=([str(path) for path in selected], len(selected)))
     monkeypatch.setattr(gui_poll, "select_changed_frames", filter_frames)
-    model = Mock(return_value='[{"final_result":"整体","result":"success"}]')
+    model = Mock(return_value='[{"expectation":"页面出现结果","result":"success"},{"final_result":"整体","result":"success"}]')
     monkeypatch.setattr(gui_poll, "chat_vision", model)
     monkeypatch.setattr(service, "load_vl_eval_config", lambda: {"model_id": "test"})
 
@@ -74,3 +75,28 @@ def test_judge_sends_only_the_selected_frames(tmp_path: Path, monkeypatch):
     assert len(content) == 4
     assert paths[1].name not in content[0]["text"]
     assert all(path.name in content[0]["text"] for path in selected)
+    model.assert_called_once()
+
+
+def test_vl_judge_retries_unusable_output_once(tmp_path: Path, monkeypatch):
+    img = tmp_path / "frame_001.jpg"
+    img.write_bytes(b"frame")
+    valid = json.dumps([
+        {"expectation": "进入详情", "result": "failed"},
+        {"final_result": "整体", "result": "success"},
+    ])
+    model = Mock(side_effect=['[{"expectation":"进入详情"', valid])
+    monkeypatch.setattr(gui_poll, "chat_vision", model)
+    monkeypatch.setattr(service, "load_vl_eval_config", lambda: {"model_id": "test", "max_tokens": 1024})
+    result = judge_images(exceptions=["进入详情"], run_dir=tmp_path, backend="vl")
+    assert result["passed"] is False
+    assert result["attempts"] == 2
+    assert model.call_args_list[0].args[0]["max_tokens"] == 1024
+    assert model.call_args_list[1].args[0]["max_tokens"] == 4096
+
+    model.reset_mock()
+    model.side_effect = ['[{"final_result":"整体","result":"success"}]', "无法输出逐条结果"]
+    result = judge_images(exceptions=["进入详情"], run_dir=tmp_path, backend="vl")
+    assert result["result_parsed"] is None
+    assert "passed" not in result
+    assert model.call_count == 2

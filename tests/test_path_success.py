@@ -8,6 +8,10 @@ from echo_eval.runner.path_success import job_path_success
 
 
 EMPTY_ASR_MATCH = {path: {"passed": 0, "count": 0} for path in ("overall", "fast", "medium", "slow")}
+EMPTY_DIAGNOSTICS = {
+    "asr_accuracy": {"passed": 0, "count": 0},
+    "judge_errors": dict.fromkeys(EMPTY_ASR_MATCH, 0),
+}
 
 
 def _write_json(folder: Path, filename: str, data) -> None:
@@ -40,13 +44,14 @@ def test_counts_each_mixed_path_round_by_its_own_judgment(tmp_path):
         "medium": {"passed": 0, "count": 1},
         "slow": {"passed": 0, "count": 0},
         "asr_match": EMPTY_ASR_MATCH,
+        **EMPTY_DIAGNOSTICS,
     }
     for verdict in ("manual_pass", "manual_fail"):
         expected = {
             path: {"passed": count if verdict == "manual_pass" else 0, "count": count}
             for path, count in {"overall": 4, "fast": 1, "medium": 1, "slow": 2}.items()
         }
-        assert counts[verdict] == {**expected, "asr_match": EMPTY_ASR_MATCH}
+        assert counts[verdict] == {**expected, "asr_match": EMPTY_ASR_MATCH, **EMPTY_DIAGNOSTICS}
 
     evidence = job_path_success({
         key: {"cases": [{**result, "manual_verdict": value}]}
@@ -88,6 +93,7 @@ def test_resolves_legacy_categories_and_keeps_unclassified_utterances_in_overall
         "medium": {"passed": 0, "count": 0},
         "slow": {"passed": 0, "count": 0},
         "asr_match": EMPTY_ASR_MATCH,
+        **EMPTY_DIAGNOSTICS,
     }
 
 
@@ -117,14 +123,16 @@ def test_separates_numbered_results_and_keeps_compound_failures_unscored(tmp_pat
     ]})
     counts = job_path_success({"job": {"cases": [{
         "case_id": "MULTI", "status": "failed", "run_dir": str(capture),
-    }]}}, tmp_path)
+    }]}}, tmp_path, include_verdicts=True)
 
-    assert counts["job"] == {
-        "overall": {"passed": 5, "count": 7},
+    assert counts["job"]["verdicts"]["MULTI"] == [
+        "passed", "failed", "passed", "failed", None, None, "passed", "passed", "passed", None,
+    ]
+    assert {key: counts["job"][key] for key in EMPTY_ASR_MATCH} == {
+        "overall": {"passed": 2, "count": 4},
         "fast": {"passed": 1, "count": 2},
-        "medium": {"passed": 2, "count": 3},
-        "slow": {"passed": 2, "count": 2},
-        "asr_match": EMPTY_ASR_MATCH,
+        "medium": {"passed": 1, "count": 2},
+        "slow": {"passed": 0, "count": 0},
     }
 
 
@@ -150,6 +158,7 @@ def test_error_counts_only_confirmed_command_prefix(tmp_path):
         "medium": {"passed": 0, "count": 1},
         "slow": {"passed": 0, "count": 0},
         "asr_match": EMPTY_ASR_MATCH,
+        **EMPTY_DIAGNOSTICS,
     }
 
 
@@ -169,6 +178,7 @@ def test_legacy_single_utterance_counts_without_a_path_or_round(tmp_path):
             "medium": {"passed": 0, "count": 0},
             "slow": {"passed": 0, "count": 0},
             "asr_match": EMPTY_ASR_MATCH,
+            **EMPTY_DIAGNOSTICS,
         }
 
 
@@ -201,7 +211,9 @@ def test_matches_asr_and_gui_verdicts_per_utterance(tmp_path):
         "manual_fail": {"cases": [{**result, "manual_verdict": "failed"}]},
     }, tmp_path)
 
-    assert metrics["auto"]["fast"] == metrics["auto"]["slow"] == {"passed": 1, "count": 2}
+    assert metrics["auto"]["fast"] == {"passed": 1, "count": 2}
+    assert metrics["auto"]["slow"] == {"passed": 0, "count": 1}
+    assert metrics["auto"]["asr_accuracy"] == {"passed": 3, "count": 4}
     assert metrics["auto"]["asr_match"]["fast"] == {"passed": 1, "count": 1}
     assert metrics["auto"]["asr_match"]["slow"] == {"passed": 0, "count": 1}
     assert metrics["manual_fail"]["asr_match"]["fast"] == {"passed": 0, "count": 1}
@@ -294,13 +306,51 @@ def test_first_command_after_a_wake_and_manual_review(tmp_path):
 
 
 @pytest.mark.parametrize("opening", ["打开声音", "打开蓝牙", "打开无线局域网", "点击播放"])
-def test_other_failures_and_later_launch_do_not_exclude_followups(tmp_path, opening):
+def test_app_launch_after_another_failure_starts_a_new_chain(tmp_path, opening):
     metrics = _rate_case(tmp_path, [
         (opening, "快路径", "failed", True),
-        ("打开芒果TV", "快路径", "failed", True),
+        ("打开芒果TV", "快路径", "success", True),
         ("点击播放", "慢路径", "success", True),
     ])
-    assert metrics["overall"] == metrics["asr_match"]["overall"] == {"passed": 1, "count": 3}
+    assert metrics["overall"] == metrics["asr_match"]["overall"] == {"passed": 2, "count": 3}
+
+
+def test_failed_screen_chain_does_not_block_direct_settings_or_new_app(tmp_path):
+    metrics = _rate_case(tmp_path, [
+        ("打开芒果TV", "快路径", "success", True),
+        ("点顶部的电视剧", "慢路径", "failed", True),
+        ("点第一个视频", "慢路径", "success", False),
+        ("音量调到50%", "快路径", "success", True),
+        ("点暂停图标", "慢路径", "failed", True),
+        ("打开网易云音乐", "快路径", "success", True),
+        ("点推荐", "慢路径", "success", True),
+    ])
+    assert metrics["overall"] == {"passed": 4, "count": 5}
+    assert metrics["slow"] == {"passed": 1, "count": 2}
+    assert metrics["asr_accuracy"] == {"passed": 6, "count": 7}
+    assert metrics["control_excluded"] == {"C": [3, 5]}
+    assert metrics["verdicts"]["C"][2] == "passed"
+
+
+def test_legacy_judge_errors_keep_asr_evidence_but_leave_gui_denominator(tmp_path):
+    _rate_case(tmp_path, [
+        ("打开芒果TV", "快路径", None, True),
+        ("小翼管家", "慢路径", None, True),
+        ("点画面中间", "慢路径", None, False),
+    ], status="error")
+    folder = tmp_path / "sample"
+    _write_json(folder, "evaluation.json", {"backend": "vl", "result_parsed": None})
+    case = {"case_id": "C", "status": "error", "run_dir": str(folder)}
+    rates = job_path_success({
+        "voice": {"cases": [case]},
+        "text": {"cases": [case], "input_mode": "text"},
+    }, tmp_path, include_verdicts=True)
+    assert rates["voice"]["overall"]["count"] == 0
+    assert rates["voice"]["asr_match"]["overall"]["count"] == 0
+    assert rates["voice"]["judge_errors"] == {"overall": 2, "fast": 1, "medium": 0, "slow": 1}
+    assert rates["voice"]["asr_accuracy"] == {"passed": 1, "count": 2}
+    assert rates["text"]["asr_accuracy"]["count"] == 0
+    assert rates["voice"]["verdicts"]["C"] == ["error", "error", "error"]
 
 
 def test_no_launch_verdict_or_recording_error_does_not_prove_a_failed_launch(tmp_path):

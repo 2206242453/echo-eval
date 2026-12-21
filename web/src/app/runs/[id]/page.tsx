@@ -95,20 +95,35 @@ function PathSuccessTiles({ metrics, showAsr, loading = false, error = false }: 
     <section aria-labelledby="path-success-heading" aria-busy={loading} className="space-y-2">
       <div className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-1">
         <h2 id="path-success-heading" className="text-sm font-semibold">语料成功率</h2>
-        <p className="text-xs text-muted-foreground" title="统计已有逐句评判或执行错误的语料，人工标注优先。">按评测集的语料分类统计。{utteranceSuccessRule}</p>
+        <p className="text-xs text-muted-foreground">按评测集的语料分类统计。{utteranceSuccessRule}</p>
       </div>
       {error ? <p className="text-sm text-muted-foreground">语料成功率暂未加载，请刷新重试。</p> : (
-        <div className="grid grid-cols-2 gap-2 sm:gap-3">
+        <div className={`grid gap-2 sm:gap-3 ${showAsr ? "sm:grid-cols-3" : "sm:grid-cols-2"}`}>
           {([["fast", "快路径"], ["slow", "慢路径"]] as const).map(([path, label]) => (
             <Card key={path} className="min-w-0 px-3 py-3.5 sm:px-4 sm:py-4">
               <h3 className="mb-2 text-sm font-medium">{label}</h3>
               <dl className="space-y-1 text-xs">
                 <PathSuccessValue label="成功率" result={metrics?.[path]} loading={loading} />
                 {showAsr && <PathSuccessValue label="转写相同时的成功率" result={metrics?.asr_match?.[path]} loading={loading} />}
+                {metrics && <div className="flex justify-between gap-2 text-muted-foreground">
+                  <dt>评判异常</dt><dd className="tabular-nums">{metrics.judge_errors[path]} 句</dd>
+                </div>}
               </dl>
             </Card>
           ))}
+          {showAsr && (
+            <Card className="min-w-0 px-3 py-3.5 sm:px-4 sm:py-4">
+              <h3 className="mb-2 text-sm font-medium">ASR 转写</h3>
+              <dl className="text-xs">
+                <PathSuccessValue label="转写准确率" result={metrics?.asr_accuracy} loading={loading} />
+              </dl>
+              <p className="mt-1 text-[11px] text-muted-foreground">判为转写相同的句数 ÷ 有转写判定的句数。单独唤醒词不计，包含 GUI 失败的语料。</p>
+            </Card>
+          )}
         </div>
+      )}
+      {metrics && metrics.judge_errors.overall > 0 && (
+        <p className="text-xs text-muted-foreground">评判异常合计 {metrics.judge_errors.overall} 句</p>
       )}
     </section>
   );
@@ -331,7 +346,7 @@ export default async function RunDetailPage({ params, searchParams }: {
               <RunPathSuccess job={job} showAsr={showAsrFilter} />
             </Suspense>
           )}
-          <p className="text-xs text-muted-foreground">时延按实测路径统计。端侧、端到端和 WSS 只统计通过且有有效打点的语料，ASR 尾字保留全部有效样本。</p>
+          <p className="text-xs text-muted-foreground">时延按实测路径统计。端侧、端到端和 WSS 统计独立通过且有有效打点的语料。ASR 尾字保留全部有效样本。</p>
           <Suspense fallback={<PathLatencyTiles />}>
             <RunPathLatency job={job} />
           </Suspense>

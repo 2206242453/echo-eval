@@ -48,7 +48,7 @@ test("whole-case review updates individual utterances and cached success and lat
     case_id:caseId, rounds, steps:rounds.map(r => ({text:r.utterances[0]})),
   });
   const evaluation = {passed:false, result_parsed:rounds.map((r,i) => ({
-    round:i+1, expectation:r.expected, result:i === 0 ? "success" : "failed", reason:"original",
+    round:i+1, expectation:r.expected, result:i === 0 || i === 2 ? "success" : "failed", reason:"original",
   }))};
   const evaluationFile = path.join(dir, "evaluation.json");
   await put(evaluationFile, evaluation);
@@ -82,9 +82,11 @@ test("whole-case review updates individual utterances and cached success and lat
     key: JSON.stringify(oldKey), value: { overall: { passed: 99, count: 99 }, verdicts: {} },
   });
   const auto = await snapshot();
-  assert.deepEqual(readJobMetric(auto.job, "path-success").overall, {passed:1, count:4});
-  assert.deepEqual(auto.detail.utteranceVerdicts,["passed","failed","failed","failed"]);
-  assert.deepEqual(auto.counts.fast,{passed:1,count:2});
+  assert.deepEqual(readJobMetric(auto.job, "path-success").overall, {passed:1, count:2});
+  assert.deepEqual(auto.detail.utteranceVerdicts,["passed","failed","passed","failed"]);
+  assert.deepEqual(auto.counts.fast,{passed:1,count:1});
+  assert.deepEqual(auto.counts.asr_accuracy,{passed:3,count:4});
+  assert.equal(auto.metrics.control.endToEnd.fast.count,0);
   assert.equal(auto.metrics.control.endToEnd.slow.count,1);
   assert.equal(auto.metrics.control.endToEnd.slow.meanMs,150);
   assert.equal(auto.metrics.wssFirstOutput.count,1);

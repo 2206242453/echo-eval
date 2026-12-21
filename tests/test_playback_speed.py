@@ -147,7 +147,10 @@ def _judge_prompt(cap, cfg, monkeypatch):
     frames = cap.run_dir / "frames"
     frames.mkdir(exist_ok=True)
     (frames / "frame_001.jpg").write_bytes(b"player")
-    model = Mock(return_value='[{"final_result":"整体","result":"success"}]')
+    model = Mock(return_value=json.dumps([
+        *({"expectation": expected, "result": "success"} for expected in cap.case.exceptions()),
+        {"final_result": "整体", "result": "success"},
+    ]))
     monkeypatch.setattr(gui_poll, "chat_vision", model)
     monkeypatch.setattr(service, "load_vl_eval_config", Mock(return_value={"model_id": "test"}))
     excel_runner.judge_one_capture(cap, cfg, judge_backend="vl")

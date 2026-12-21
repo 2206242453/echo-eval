@@ -148,7 +148,10 @@ def test_system_case_sends_context_readbacks_and_frames_to_model(tmp_path, monke
         case, 1, 1, tmp_path, tmp_path / "capture.mp4",
         {"steps": steps}, [], {}, False,
     )
-    model = Mock(return_value='[{"final_result":"整体","result":"failed"}]')
+    model = Mock(return_value=json.dumps([
+        *({"expectation": expected, "result": "failed"} for expected in case.exceptions()),
+        {"final_result": "整体", "result": "failed"},
+    ]))
     monkeypatch.setattr(gui_poll, "chat_vision", model)
     monkeypatch.setattr(service, "load_vl_eval_config", Mock(return_value={"model_id": "test"}))
     monkeypatch.setattr(excel_runner, "update_case", Mock())
