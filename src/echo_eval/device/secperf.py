@@ -17,7 +17,7 @@ from echo_eval.time_display import beijing_iso
 
 
 _FIELD = re.compile(r"(?:^|\s)([A-Za-z]\w*)=(\[[^\]]*\]|\S+)")
-_LOGCAT_TAG = re.compile(r"\bSecPerf\s*:\s*")
+SECPERF_LOGCAT_TAG = re.compile(r"\bSecPerf\s*:\s*")
 _EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
 _ONE_MICROSECOND = timedelta(microseconds=1)
 
@@ -26,7 +26,7 @@ def merge_secperf_logs(logcat: str, file_log: str) -> str:
     """Keep the original logcat line when the device file mirrors its payload."""
     records: dict[str, str] = {}
     for line in (*logcat.splitlines(), *file_log.splitlines()):
-        payload = _LOGCAT_TAG.split(line, maxsplit=1)[-1].strip()
+        payload = SECPERF_LOGCAT_TAG.split(line, maxsplit=1)[-1].strip()
         if payload:
             records.setdefault(payload, line)
     return "\n".join(records.values())

@@ -26,11 +26,13 @@ def _missing_timing(
 def collect_case_timing(
     adb: AdbClient, steps: list[dict[str, Any]], voice_log: str, *, text_mode: bool,
     enabled: bool, window_sec: float, voice_error: str = "",
+    streamed_logcat: str = "", stream_error: str = "",
 ) -> tuple[dict[str, Any], str, list[str]]:
-    logcat, logcat_error = "", ""
-    if steps:
+    logcat, logcat_error = streamed_logcat, ""
+    if steps and (not logcat or stream_error):
         try:
-            logcat = adb.read_secperf_logcat()
+            retained = adb.read_secperf_logcat()
+            logcat = merge_secperf_logs(logcat, retained) if logcat else retained
         except (AdbError, OSError) as exc:
             logcat_error = f"logcat SecPerf：{exc}"
 
@@ -45,7 +47,7 @@ def collect_case_timing(
             secperf_error=read_error, voice_error=voice_error, secperf_logcat=logcat,
         )
 
-    primary = summarize(logcat, read_error=logcat_error)
+    primary = summarize(logcat, read_error=logcat_error if not logcat else "")
     primary_asr = primary.get("asr_tail", {}).get("utterances", [{} for _ in steps])
     missing = [
         _missing_timing(row, asr, text_mode=text_mode, enabled=enabled)
@@ -91,5 +93,5 @@ def collect_case_timing(
     for step, row, needs_fallback in zip(steps, summary["utterances"], missing, strict=True):
         row["log_source"] = summary["log_source"] if needs_fallback else "logcat"
         step["latency"] = {key: value for key, value in row.items() if key not in ("index", "text")}
-    errors = [message for message in (logcat_error, voice_error, file_error) if message]
+    errors = [message for message in (stream_error, logcat_error, voice_error, file_error) if message]
     return summary, raw, errors

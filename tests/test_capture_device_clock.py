@@ -1,5 +1,6 @@
 import json
 from datetime import datetime, timedelta, timezone
+from io import BytesIO
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -9,6 +10,7 @@ from echo_eval.cases.excel_cases import CaseStep, EvalCase
 from echo_eval.config import load_config
 from echo_eval.precondition import deterministic
 from echo_eval.runner import excel_runner
+from echo_eval.runner.voice_capture import SecPerfTimingStream
 from echo_eval.time_display import beijing_iso
 
 
@@ -18,7 +20,20 @@ def stub_live_device_logcat(monkeypatch, tmp_path):
     stream.raw.write_text("", encoding="utf-8")
     stream.__enter__ = Mock(return_value=stream)
     stream.__exit__ = Mock()
-    monkeypatch.setattr(excel_runner, "TimingStream", Mock(return_value=stream))
+    monkeypatch.setattr(excel_runner, "SecPerfTimingStream", Mock(return_value=stream))
+    return stream
+
+
+def test_secperf_stream_retains_structured_points_without_treating_them_as_voice_events(tmp_path):
+    point = "12-22 08:00:00.000  12  34 D SecPerf : epochMs=1000 stage=ACTION event=START"
+    voice = 'AISF_VOICE_TIMING: {"event":"ASR_FINAL","observed_at_ms":1000}'
+    stream = SecPerfTimingStream(None, tmp_path)
+    stream.process = SimpleNamespace(stdout=BytesIO(f"{point}\n{voice}\nOther: ignored\n".encode()))
+
+    stream._read()
+
+    assert stream.raw.read_text(encoding="utf-8").splitlines() == [point, voice]
+    assert [event["event"] for event in stream.items] == ["ASR_FINAL"]
 
 
 def test_beijing_timestamp_preserves_subseconds_across_midnight():
@@ -198,7 +213,7 @@ def test_capture_reads_device_clock_on_each_side_of_playback(tmp_path, monkeypat
     assert second["after"]["screen_brightness"]["value"] == 128
 
 
-def test_text_broadcast_uses_intent_start_as_latency_start(tmp_path, monkeypatch):
+def test_text_broadcast_uses_intent_start_as_latency_start(tmp_path, monkeypatch, stub_live_device_logcat):
     config_path = tmp_path / "device.yaml"
     config_path.write_text("adb:\n  host: test-device\nrun:\n  use_text_interface: true\n", encoding="utf-8")
     cfg = load_config(config_path)
@@ -228,8 +243,11 @@ def test_text_broadcast_uses_intent_start_as_latency_start(tmp_path, monkeypatch
         "epochMs=1577836803525 trace=- stage=ACTION event=START action=sys_back",
         "epochMs=1577836803550 trace=- stage=ACTION event=END action=sys_back",
     ]
-    adb.read_secperf_logcat.return_value = "\n".join(f"01-01 08:00:00.000  12  34 D SecPerf : {line}" for line in secperf_lines)
+    adb.read_secperf_logcat.return_value = ""
     adb.read_secperf_log.return_value = ""
+    stream = stub_live_device_logcat
+    stream.mark.side_effect = lambda: events.append("logcat ready")
+    stream.__exit__.side_effect = lambda: events.append("close logcat")
 
     def read_clock():
         events.append("clock")
@@ -243,9 +261,12 @@ def test_text_broadcast_uses_intent_start_as_latency_start(tmp_path, monkeypatch
 
     def finish_recording(*args, **kwargs):
         events.append("finalize recording")
+        stream.raw.write_text(
+            "\n".join(f"01-01 08:00:00.000  12  34 D SecPerf : {line}" for line in secperf_lines),
+            encoding="utf-8",
+        )
         return {"stop_requested": True}
 
-    adb.read_secperf_logcat.side_effect = lambda: events.append("read logcat") or adb.read_secperf_logcat.return_value
     adb.device_system_time.side_effect = read_clock
     adb.send_sec_control_text.side_effect = lambda text: events.append(("broadcast", text))
     monkeypatch.setattr(excel_runner, "AdbClient", Mock(return_value=adb))
@@ -266,9 +287,9 @@ def test_text_broadcast_uses_intent_start_as_latency_start(tmp_path, monkeypatch
     )
     capture = excel_runner.capture_one_case(case, cfg, extract_frames_flag=False)
     assert events == [
-        "clock", "record", "snapshot", "clock", ("broadcast", "滑动到播客"), "clock", ("wait", 2.0), "snapshot",
+        "logcat ready", "clock", "record", "snapshot", "clock", ("broadcast", "滑动到播客"), "clock", ("wait", 2.0), "snapshot",
         "snapshot", "clock", ("broadcast", "返回"), "clock", ("wait", 2.0), "snapshot",
-        ("wait", 1.0), "finalize recording", "read logcat",
+        ("wait", 1.0), "finalize recording", "close logcat",
     ]
     timeline = json.loads((capture.run_dir / "timeline.json").read_text(encoding="utf-8"))
     assert timeline["input_mode"] == "text"
@@ -306,6 +327,7 @@ def test_text_broadcast_uses_intent_start_as_latency_start(tmp_path, monkeypatch
     assert "开始意图处理 → 目标动作开始" in report
     assert "end=`2020-01-01T08:00:00.700000+08:00`" in report
     adb.read_secperf_log.assert_not_called()
+    adb.read_secperf_logcat.assert_not_called()
     assert summary["log_source"] == "logcat"
     assert not (capture.run_dir / "asr_summary.json").exists()
 

@@ -43,6 +43,11 @@ def capture_device(tmp_path, monkeypatch):
         return object(), object()
 
     monkeypatch.setattr(excel_runner, "AdbClient", Mock(return_value=adb))
+    stream = Mock(raw=tmp_path / "s50-timing.log")
+    stream.raw.touch()
+    stream.__enter__ = Mock(return_value=stream)
+    stream.__exit__ = Mock()
+    monkeypatch.setattr(excel_runner, "SecPerfTimingStream", Mock(return_value=stream))
     monkeypatch.setattr(excel_runner, "read_system_snapshot", Mock(return_value={}))
     monkeypatch.setattr(excel_runner, "update_case", Mock())
     monkeypatch.setattr(excel_runner, "start_scrcpy_record", start_recording)

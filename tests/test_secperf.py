@@ -120,6 +120,24 @@ def test_file_fallback_fills_missing_wss_output_without_changing_action_start():
     assert row["cloud"]["wss_first_output_ms"] == 20
 
 
+def test_interrupted_logcat_stream_combines_saved_records_with_buffer_snapshot():
+    steps = [text_step(1, "返回", 100, 175)]
+    adb = Mock()
+    start = event(160, "one", "INTENT", "START", "textLen=2")
+    captured = "\n".join([entry(140, "one", "返回"), start])
+    adb.read_secperf_logcat.return_value = "\n".join([start, *operation(220, "one", "turn_one", "sys_back")])
+
+    summary, raw, errors = collect_case_timing(
+        adb, steps, "", text_mode=True, enabled=True, window_sec=2,
+        streamed_logcat=captured, stream_error="logcat stopped",
+    )
+    [row] = summary["utterances"]
+    assert row["device_control_ms"] == 60
+    assert raw.count(start) == 1
+    assert errors == ["logcat stopped"]
+    adb.read_secperf_log.assert_not_called()
+
+
 @pytest.mark.parametrize("route", ["GUI_TEXT", "GUI_VISION", "fast", None])
 def test_control_v2_measures_both_voice_intervals_as_slow_for_a_cloud_plan(route):
     raw = "\n".join([

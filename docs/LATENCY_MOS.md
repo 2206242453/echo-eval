@@ -6,7 +6,7 @@
 
 | 阶段 | 做什么 |
 |------|--------|
-| **现场** | 唤醒与下发语料、录屏、ASR 采图或录音。用例设备部分结束后优先从 logcat 读取时延打点。 |
+| **现场** | 录屏前启动持续 logcat 采集，覆盖唤醒、语料下发与操作观察，录屏完成后结束采集。 |
 | **后台** | GUI VL、ASR VL、MOS 打分 |
 
 ASR 默认 `capture_mode: offline`：录屏结束后按同样时间轴从 `capture.mp4` 抽帧，适合字幕一闪而过；`live`/`hybrid` 仍保留现场截屏路径。
@@ -19,7 +19,7 @@ ASR 默认 `capture_mode: offline`：录屏结束后按同样时间轴从 `captu
 
 语音端侧操控时延从本句 ASR 终稿起算。ADB 文字端侧操控时延从本句第一条可关联的 `stage=INTENT event=START` 起算，两种输入分别汇总。语音端到端操控时延从笔记本播完语料后立即通过 `adb shell date +%s.%N` 读取的 S50 时间起算。操控时延统一以首个目标动作的 `stage=ACTION event=START` 时间为终点。找到目标动作的开始记录即可计算。配对的 `ACTION END` 时间仍作为执行证据保留。
 
-用例结束后，现场 Agent 先执行 `adb -s <S50序列号> logcat -d -v threadtime -s SecPerf:V "*:S"`。当抓取失败，或某句话缺少可关联的时延打点或路径时，再读设备的 `files/secperf/secperf.log` 或 `/data/asr/secperf.log` 补齐。两个来源的相同事件只使用一次，保留 logcat 原始行。可在 `latency_summary.json` 和逐句日志中查看 `log_source`。
+秒控语音和文字用例均在录屏前启动持续 logcat，订阅 `SecPerf` 和 `AISF_VOICE_TIMING` 等标签。Agent 发送起始标记确认采集已开始，最后一句的观察及录屏结束后停止。现场原始记录保存在 `s50-timing.log`。持续采集失败或无记录时，用 `logcat -d` 补抓缓冲区。仍缺少可关联的时延打点或路径时，再读设备的 `files/secperf/secperf.log` 或 `/data/asr/secperf.log` 补齐。重复事件只使用一次，优先保留 logcat 原始行。可在 `latency_summary.json` 和逐句日志中查看 `log_source`。
 
 语音指令入口的 `stage=INPUT event=START` 或可确认输入来源的 `stage=ASR event=ENTRY` 用于关联语料、ASR 终稿和动作。匹配时先按归一化后的文本定位语料，再按 `trace` 查找目标动作和意图开始记录。ADB 广播前后的设备时间用于定位日志窗口。日志缺少 `epochMs` 时使用带时区的 `ts`。
 

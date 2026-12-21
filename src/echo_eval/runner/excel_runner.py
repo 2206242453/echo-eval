@@ -48,7 +48,7 @@ from echo_eval.device.playback_speed import (
     is_playback_speed_step,
     read_mango_playback,
 )
-from echo_eval.device.secperf import has_device_control_latency
+from echo_eval.device.secperf import SECPERF_LOGCAT_TAG, has_device_control_latency
 from echo_eval.device.system_controls import read_system_snapshot, set_media_volume, set_system_volume
 from echo_eval.judge.asr import judge_asr_utterance
 from echo_eval.judge.frame_selection import FrameFilterOptions
@@ -65,7 +65,7 @@ from echo_eval.precondition.cache import PreconditionCache
 from echo_eval.precondition.deterministic import match_system_setting
 from echo_eval.runner.secperf_evidence import collect_case_timing
 from echo_eval.runner.utterance_logs import write_utterance_logs
-from echo_eval.runner.voice_capture import TimingStream
+from echo_eval.runner.voice_capture import TAG as VOICE_LOGCAT_TAG, SecPerfTimingStream
 from echo_eval.runner.progress import (
     finish_batch,
     init_progress,
@@ -838,41 +838,48 @@ def _capture_one_case(
     final_play_end: float | None = None
     final_play_end_host = ""
     proc = None
-    voice_stream = None
-    voice_log, voice_error = "", ""
+    timing_stream = None
+    secperf_logcat, voice_logcat, timing_error = "", "", ""
 
-    def finish_voice_stream() -> None:
-        nonlocal voice_stream, voice_log, voice_error
-        if voice_stream is None:
+    def finish_timing_stream() -> None:
+        nonlocal timing_stream, secperf_logcat, voice_logcat, timing_error
+        if timing_stream is None:
             return
-        stream, voice_stream = voice_stream, None
+        stream, timing_stream = timing_stream, None
         try:
             try:
                 stream.check_live()
             finally:
                 stream.__exit__()
         except (OSError, RuntimeError) as exc:
-            voice_error = str(exc)
+            timing_error = str(exc)
         try:
-            voice_log = stream.raw.read_text(encoding="utf-8")
+            secperf_lines, voice_lines = [], []
+            for line in stream.raw.read_text(encoding="utf-8").splitlines():
+                if VOICE_LOGCAT_TAG.search(line):
+                    voice_lines.append(line)
+                elif SECPERF_LOGCAT_TAG.search(line):
+                    secperf_lines.append(line)
+            secperf_logcat = "\n".join(secperf_lines)
+            voice_logcat = "\n".join(voice_lines)
         except OSError as exc:
-            voice_error = voice_error or str(exc)
+            timing_error = timing_error or str(exc)
 
     def save_secperf() -> dict[str, Any]:
-        logcat, logcat_error = "", ""
+        finish_timing_stream()
+        speech_log, speech_error = "", ""
         if not text_mode and timeline["steps"]:
-            finish_voice_stream()
-            logcat = voice_log
-            logcat_error = voice_error
-            if not logcat or logcat_error:
+            speech_log = voice_logcat
+            if not speech_log or timing_error:
                 try:
                     retained = adb.read_voice_timing_log()
-                    logcat = "\n".join(dict.fromkeys((*logcat.splitlines(), *retained.splitlines())))
+                    speech_log = "\n".join(dict.fromkeys((*speech_log.splitlines(), *retained.splitlines())))
                 except (AdbError, OSError) as exc:
-                    logcat_error = logcat_error or str(exc)
+                    speech_error = f"logcat AISF_VOICE_TIMING：{exc}"
         summary, raw, errors = collect_case_timing(
-            adb, timeline["steps"], logcat, text_mode=text_mode, enabled=cfg.latency.enabled,
-            window_sec=cfg.latency.window_sec, voice_error=logcat_error,
+            adb, timeline["steps"], speech_log, text_mode=text_mode, enabled=cfg.latency.enabled,
+            window_sec=cfg.latency.window_sec, voice_error=speech_error,
+            streamed_logcat=secperf_logcat, stream_error=timing_error,
         )
         if timeline["steps"]:
             print(f"[echo-eval] case={case.case_id} 秒控时延日志 source={summary['log_source'] or 'unavailable'}", flush=True)
@@ -883,7 +890,7 @@ def _capture_one_case(
         )
         try:
             write_utterance_logs(
-                run_dir, timeline["steps"], summary, raw, "" if text_mode else logcat, text_mode=text_mode,
+                run_dir, timeline["steps"], summary, raw, speech_log, text_mode=text_mode,
                 window_sec=cfg.latency.window_sec, read_errors=errors,
             )
         except OSError as exc:
@@ -899,11 +906,11 @@ def _capture_one_case(
         return beijing_iso(observed), round((observed - recording_reference).total_seconds(), 3)
 
     try:
-        if not text_mode:
-            try:
-                voice_stream = TimingStream(adb, run_dir).__enter__()
-            except OSError as exc:
-                voice_error = str(exc)
+        try:
+            timing_stream = SecPerfTimingStream(adb, run_dir).__enter__()
+            timing_stream.mark()
+        except (OSError, RuntimeError) as exc:
+            timing_error = str(exc)
         for attempt in range(2 if use_scrcpy else 1):
             recording_reference = _read_case_device_time(adb, case.case_id, "录屏启动前", retry_timeout=True)
             recording_timer = time.monotonic()
@@ -1338,7 +1345,7 @@ def _capture_one_case(
                 print(f"[echo-eval][warn] 保存中断用例的 SecPerf 结果失败: {exc}", flush=True)
         raise
     finally:
-        finish_voice_stream()
+        finish_timing_stream()
         if recorder_pid_file:
             try:
                 adb.rm_remote(recorder_pid_file)

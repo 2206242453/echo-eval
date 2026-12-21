@@ -94,7 +94,7 @@ def player_capture(tmp_path, monkeypatch, request):
     stream.raw.touch()
     stream.__enter__ = Mock(return_value=stream)
     stream.__exit__ = Mock()
-    monkeypatch.setattr(excel_runner, "TimingStream", Mock(return_value=stream))
+    monkeypatch.setattr(excel_runner, "SecPerfTimingStream", Mock(return_value=stream))
     monkeypatch.setattr(excel_runner, "AdbClient", Mock(return_value=adb))
     monkeypatch.setattr(excel_runner, "read_system_snapshot", lambda _: {"screen_brightness": {"value": 100}})
     monkeypatch.setattr(excel_runner, "prepare_case_precondition", Mock(return_value={}))

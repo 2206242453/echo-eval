@@ -12,6 +12,7 @@ import uuid
 import wave
 from pathlib import Path
 
+from echo_eval.device.secperf import SECPERF_LOGCAT_TAG
 from echo_eval.runner.pcm_microphone import PcmMicrophone
 from echo_eval.runner.voice_clock import observe_clock
 
@@ -69,6 +70,7 @@ def wake_identity(event):
 class TimingStream:
     tags = ("AISF_VOICE_TIMING:V", "AISF_VOICE_TIMEING:V", "LogService:V", "EchoEvalVoice:I", "*:S")
     parse_event = staticmethod(timing_event)
+    include_secperf = False
 
     def __init__(self, adb, directory):
         self.adb = adb
@@ -99,6 +101,9 @@ class TimingStream:
                     marker = MARKER.search(line)
                     event = self.parse_event(line)
                     if not marker and not event:
+                        if self.include_secperf and SECPERF_LOGCAT_TAG.search(line):
+                            log.write(line + "\n")
+                            log.flush()
                         continue
                     log.write(line + "\n")
                     log.flush()
@@ -161,6 +166,11 @@ class TimingStream:
             self.process.wait()
         self.reader.join()
         self.process.stdout.close()
+
+
+class SecPerfTimingStream(TimingStream):
+    tags = ("SecPerf:V", *TimingStream.tags)
+    include_secperf = True
 
 
 @contextmanager
