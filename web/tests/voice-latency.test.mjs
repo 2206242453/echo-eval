@@ -115,6 +115,19 @@ test("reruns deduplicate by case and turn, weight ASR by characters and limit vo
   assert.equal(m.segments.tail_to_output_ms.mean,900);
   assert.deepEqual(m.audio,{count:2,mean:1100,p50:1100,p90:1180});
   assert.equal(readDialogueDashboardMetrics(latest).qaSuccess.value,40);
+  // New attempts retain measured values on pending/failed rows. A legacy
+  // failed row is still excluded, and the old attempt's replaced row is gone.
+  await writeFile(path.join(second,"summary.json"),JSON.stringify({
+    qa:{planned:2,success:1,threshold:80},processed_rounds:2,state:"completed",metric_scope:"per_metric",
+  }));
+  const combined = readDialogueMetrics(latest);
+  assert.equal(combined.perMetric,true);
+  assert.equal(combined.success,2);
+  assert.equal(combined.asrFirst.mean,21);
+  assert.equal(combined.segments.tail_to_output_ms.count,3);
+  assert.equal(combined.text.count,3);
+  assert.equal(combined.audio.count,3);
+  assert.equal(combined.mos.count,3);
   await writeFile(file,"");
   assert.equal(readDialogueMetrics(latest),undefined);
 });

@@ -120,6 +120,29 @@ def test_first_reply_precedes_shifted_device_clock_and_cached_estimate(tmp_path)
     assert turn_timing(tmp_path, m, [output])["first_audio_ms"] is None
 
 
+def test_high_pass_restores_only_corroborated_onset_without_changing_pcm(tmp_path):
+    import math
+    audio(tmp_path)
+    path = tmp_path/"microphone.wav"
+    with wave.open(str(path),"rb") as f:
+        raw = array("h",f.readframes(f.getnframes()))
+    for i in range(len(raw)):
+        raw[i] += round(1200*math.sin(2*math.pi*21*i/16000))
+    with wave.open(str(path),"wb") as f:
+        f.setparams((1,2,16000,0,"NONE",""))
+        f.writeframes(raw.tobytes())
+    original = path.read_bytes()
+    output = dict(event(1, "", "TTS_FIRST_OUTPUT"), request_turn="u", output_epoch=4)
+    meta = dict(row(), match_status="matched", asr_turn="u", tts_first_output=True,
+                mic_start_device_bounds_ms=[8380,8380], voice_metrics={"version":2},
+                attribution={"outputs":[dict(output,source_turn=1,output_ms=11000)]})
+    result = turn_timing(tmp_path,meta,[output])
+    assert result["first_audio_ms"] == 1000 and "高通复核" in result["audio_source"]
+    assert turn_timing(tmp_path,dict(meta,mic_start_device_bounds_ms=[4000,4000]),[output])["first_audio_ms"] is None
+    assert turn_timing(tmp_path,meta,[dict(output,request_turn="other")])["first_audio_ms"] is None
+    assert path.read_bytes() == original
+
+
 def test_verified_manual_onset_precedes_auto(tmp_path):
     from echo_eval.judge.voice_first_sound import descriptor, recording_token
     media = tmp_path/"steps"
@@ -226,6 +249,33 @@ def test_partial_caption_with_clear_audio_scores_only_mos(tmp_path,monkeypatch):
     (d/"timeline.json").write_text(json.dumps([dict(bot,text="另一条字幕"),o]),encoding="utf8")
     replay=quality.score_batch(tmp_path,out,None,"","",report_only=True)
     assert replay["coverage"]["mos"]["scored"]==0
+
+
+def test_asr_failure_keeps_complete_reply_but_never_grades_cut_audio(tmp_path, monkeypatch):
+    d = tmp_path/"1"
+    d.mkdir()
+    audio(d)
+    o = dict(event(3, "", "TTS_FIRST_OUTPUT"), request_turn="u", output_epoch=3)
+    meta = dict(row(), match_status="matched", asr_text="错", tts_first_output=True,
+                asr_turn="u", outcome="reply_output_logged", playback_end_confirmed=True,
+                mic_start_device_bounds_ms=[1000,1010], voice_metrics={"version":2},
+                attribution=dict(outputs=[dict(o, source_turn=1, output_ms=3610)]))
+    bot = dict(event(2, "今天晴天。", "TTS_TEXT", "b"), request_turn="u")
+    (d/"timeline.json").write_text(json.dumps([bot, o]))
+    monkeypatch.setattr(quality, "configured", lambda *args: {})
+    monkeypatch.setattr(quality, "score_session", lambda *args: {"status":"skipped"})
+    calls = []
+    def evaluate(kind, *args):
+        calls.append(kind)
+        return dict(status="scored", score=4 if kind=="mos" else 85)
+    monkeypatch.setattr(quality, "evaluate", evaluate)
+    for confirmed in (False, True):
+        calls.clear()
+        (d/"voice.json").write_text(json.dumps(dict(meta, playback_end_confirmed=confirmed)))
+        s = quality.score_batch(tmp_path, tmp_path/"quality", None, "", "")
+        assert s["qa"]["success"] == 0 and s["text_mean"] == 85
+        assert calls == (["text", "mos"] if confirmed else ["text"])
+        assert s["mos_mean"] == (4 if confirmed else None)
 
 
 def test_qwen_suffix_does_not_move_the_latency_origin_or_hide_a_possible_overlap():

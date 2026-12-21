@@ -14,7 +14,7 @@ import wave
 HOP_MS = 10
 
 
-def read_levels(path):
+def read_levels(path, *, high_pass=False):
     """RMS of successive 10 ms PCM windows in 16-bit amplitude units."""
     levels = []
     with wave.open(path if hasattr(path, "read") else str(path), "rb") as stream:
@@ -22,6 +22,11 @@ def read_levels(path):
         width, channels = stream.getsampwidth(), stream.getnchannels()
         if width not in (1, 2, 3, 4) or rate < 100 or not frames:
             raise ValueError("录音没有可分析的 PCM 帧")
+        if high_pass:
+            from echo_eval.runner.pcm_microphone import ReplyLevels
+            if width != 2 or channels != 1:
+                raise ValueError("高通定位需要单声道 PCM16")
+            meter = ReplyLevels()
         pos = 0
         while pos < frames:
             stop = min(frames, (len(levels) + 1) * rate // 100)
@@ -37,7 +42,8 @@ def read_levels(path):
                 samples.frombytes(raw)
                 if sys.byteorder != "little":
                     samples.byteswap()
-            levels.append(math.sqrt(sum(v*v for v in samples) / ((stop - pos) * channels)) * 256**(2-width))
+            levels.append(meter.activity_rms(samples, rate) if high_pass else
+                          math.sqrt(sum(v*v for v in samples) / ((stop - pos) * channels)) * 256**(2-width))
             pos = stop
     return levels, frames * 1000 / rate
 

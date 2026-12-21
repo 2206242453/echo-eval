@@ -22,7 +22,7 @@ class ReplyLevels:
         self._rate = None
         self._s1 = self._s2 = 0.0
 
-    def _activity_rms(self, samples, rate):
+    def activity_rms(self, samples, rate):
         # Second-order Butterworth high-pass, transposed direct form II.
         # Keep the delay elements across buffers to avoid a transient every 100 ms.
         if rate != self._rate:
@@ -51,7 +51,7 @@ class ReplyLevels:
         samples = memoryview(data).cast("h")
         if not samples:
             return
-        rms = self._activity_rms(samples, rate)
+        rms = self.activity_rms(samples, rate)
         with self.lock:
             self.blocks.append((len(samples) / rate, rms, time.monotonic()))
 

@@ -53,7 +53,8 @@ export function CloudVoiceResults({ job }: { job: JobMeta }) {
         </h2>
         {overview && (
           <span className="text-xs text-muted-foreground">
-            {overview.merged ? "已合并重跑 · 同一轮取最新结果 · " : ""}首字、首音、文本和外放 MOS 按问答成功轮统计
+            {overview.merged ? "已合并重跑 · 同一轮取最新结果 · " : ""}
+            {overview.perMetric ? "各指标按有效样本统计，问答成功率单独计算" : "首字、首音、文本和外放 MOS 按问答成功轮统计"}
           </span>
         )}
       </div>

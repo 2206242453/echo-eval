@@ -33,6 +33,7 @@ def main():
     args.wake = Path(getattr(sys, "_MEIPASS", REPO_ROOT)) / "assets/wake.wav"
     args.wake_timeout, args.observe = 10, 35
     args.playback_timeout, args.ready_timeout = 180, 210
+    args.playback_hard_limit = 600
     args.recover_ready_timeout = True
     # Single-turn jobs also need the device clock and the drained-track check.
     # The assistant can keep its audio player started after the last frame.
