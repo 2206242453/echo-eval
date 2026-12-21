@@ -6,7 +6,7 @@ export type SecPerfRawLogs = {
 export type CloudSecperfEvidence = SecPerfRawLogs & {
   session_status: "matched" | "unavailable" | "ambiguous" | "unconfirmed";
   screenshot_status: "uploaded" | "failed" | "not_started" | "not_observed";
-  request_status: "sent_with_image" | "sent_without_image" | "sent_image_unverified" | "not_observed";
+  request_status: "sent_with_image" | "sent_without_image" | "sent_image_unverified" | "submitted" | "not_observed";
   reply_status: "received" | "not_observed";
   execution_status: "succeeded" | "failed" | "started" | "not_observed";
   client_session_id?: string;
@@ -21,13 +21,15 @@ export type CloudSecperfEvidence = SecPerfRawLogs & {
   execution_match?: "trace" | "session_id" | "window";
   observed_at?: string;
   screenshot_at?: string;
+  submitted_at?: string;
   request_at?: string;
   reply_at?: string;
   first_output_at?: string;
   wss_first_output_ms?: number;
-  wss_output_status?: "measured" | "status_only" | "no_output" | "ambiguous_request";
+  wss_output_status?: "measured" | "status_only" | "no_output" | "ambiguous_request" | "unmatched_request";
   execution_started_at?: string;
   execution_finished_at?: string;
+  execution_feedback_at?: string;
 };
 
 export function wssFirstOutputMs(cloud?: CloudSecperfEvidence | null): number | undefined {
