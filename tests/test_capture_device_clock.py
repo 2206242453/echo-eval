@@ -108,6 +108,7 @@ def test_capture_reads_device_clock_on_each_side_of_playback(tmp_path, monkeypat
         "epochMs=1577836803100 trace=voice-first stage=ASR event=FINAL source=VOICE text=识别成另一句",
         "epochMs=1577836805300 trace=voice-second stage=ASR event=FINAL source=VOICE text=second",
     ])
+    adb.read_secperf_logcat.return_value = ""
     adb.read_voice_timing_log.return_value = ""
     adb.device_system_time.side_effect = read_clock
     snapshots = iter([
@@ -214,7 +215,7 @@ def test_text_broadcast_uses_intent_start_as_latency_start(tmp_path, monkeypatch
     events = []
     adb = Mock()
     adb.device_state.return_value = SimpleNamespace(ok=True)
-    adb.read_secperf_log.return_value = "\n".join([
+    secperf_lines = [
         "epochMs=1577836800550 trace=first stage=INPUT event=START source=ADB_TEXT requestId=adb-asr-one",
         "epochMs=1577836800600 trace=first stage=ASR event=ENTRY requestId=adb-asr-one text=滑动到播客",
         "epochMs=1577836800625 trace=first stage=INTENT event=START textLen=5",
@@ -226,7 +227,9 @@ def test_text_broadcast_uses_intent_start_as_latency_start(tmp_path, monkeypatch
         "epochMs=1577836803200 trace=- stage=CONTROL event=START plan=turn_two",
         "epochMs=1577836803525 trace=- stage=ACTION event=START action=sys_back",
         "epochMs=1577836803550 trace=- stage=ACTION event=END action=sys_back",
-    ])
+    ]
+    adb.read_secperf_logcat.return_value = "\n".join(f"01-01 08:00:00.000  12  34 D SecPerf : {line}" for line in secperf_lines)
+    adb.read_secperf_log.return_value = ""
 
     def read_clock():
         events.append("clock")
@@ -242,7 +245,7 @@ def test_text_broadcast_uses_intent_start_as_latency_start(tmp_path, monkeypatch
         events.append("finalize recording")
         return {"stop_requested": True}
 
-    adb.read_secperf_log.side_effect = lambda: events.append("read SecPerf") or adb.read_secperf_log.return_value
+    adb.read_secperf_logcat.side_effect = lambda: events.append("read logcat") or adb.read_secperf_logcat.return_value
     adb.device_system_time.side_effect = read_clock
     adb.send_sec_control_text.side_effect = lambda text: events.append(("broadcast", text))
     monkeypatch.setattr(excel_runner, "AdbClient", Mock(return_value=adb))
@@ -265,7 +268,7 @@ def test_text_broadcast_uses_intent_start_as_latency_start(tmp_path, monkeypatch
     assert events == [
         "clock", "record", "snapshot", "clock", ("broadcast", "滑动到播客"), "clock", ("wait", 2.0), "snapshot",
         "snapshot", "clock", ("broadcast", "返回"), "clock", ("wait", 2.0), "snapshot",
-        ("wait", 1.0), "finalize recording", "read SecPerf",
+        ("wait", 1.0), "finalize recording", "read logcat",
     ]
     timeline = json.loads((capture.run_dir / "timeline.json").read_text(encoding="utf-8"))
     assert timeline["input_mode"] == "text"
@@ -302,7 +305,8 @@ def test_text_broadcast_uses_intent_start_as_latency_start(tmp_path, monkeypatch
     report = (capture.run_dir / "report.md").read_text(encoding="utf-8")
     assert "开始意图处理 → 目标动作开始" in report
     assert "end=`2020-01-01T08:00:00.700000+08:00`" in report
-    adb.read_secperf_log.assert_called_once()
+    adb.read_secperf_log.assert_not_called()
+    assert summary["log_source"] == "logcat"
     assert not (capture.run_dir / "asr_summary.json").exists()
 
     prepare_wake = Mock(side_effect=AssertionError("text mode must skip wake audio preparation"))
@@ -355,7 +359,7 @@ def test_scrcpy_reapplies_volume_before_sending_case_text(tmp_path, monkeypatch,
 
     adb = Mock()
     adb.device_state.return_value = SimpleNamespace(ok=True)
-    adb.read_secperf_log.return_value = ""
+    adb.read_secperf_logcat.return_value = adb.read_secperf_log.return_value = ""
     adb.device_system_time.side_effect = [
         reference + timedelta(seconds=i) for i in range(startup_failures)
     ] + [started] * 3
@@ -449,7 +453,7 @@ def test_voice_wake_option_controls_verification_and_two_second_wait(tmp_path, m
     adb = Mock()
     adb.device_state.return_value = SimpleNamespace(ok=True)
     adb.device_system_time.side_effect = sample_device_time
-    adb.read_secperf_log.return_value = ""
+    adb.read_secperf_logcat.return_value = adb.read_secperf_log.return_value = ""
     adb.read_voice_timing_log.return_value = ""
     recording = Mock(side_effect=lambda out: {
         "path": str(out), "duration_sec": 0.5, "name": "Test", "id": "recording",
@@ -545,7 +549,7 @@ def test_voice_recording_tail(tmp_path, monkeypatch, window, tail, ended_early, 
     adb = Mock()
     adb.device_state.return_value = SimpleNamespace(ok=True)
     adb.device_system_time.side_effect = lambda: reference + timedelta(seconds=elapsed)
-    adb.read_secperf_log.return_value = adb.read_voice_timing_log.return_value = ""
+    adb.read_secperf_logcat.return_value = adb.read_secperf_log.return_value = adb.read_voice_timing_log.return_value = ""
     start = Mock(side_effect=record)
     monkeypatch.setattr(excel_runner, "time", SimpleNamespace(monotonic=lambda: elapsed, sleep=advance))
     monkeypatch.setattr(excel_runner, "AdbClient", Mock(return_value=adb))

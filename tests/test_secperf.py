@@ -1,11 +1,14 @@
 import json
 from datetime import datetime, timedelta, timezone
+from unittest.mock import Mock
 from urllib.parse import quote
 
 import pytest
 
+from echo_eval.device.adb import AdbError
 from echo_eval.device.secperf import summarize_secperf
 from echo_eval.runner.secperf_asr import apply_voice_control_latency, summarize_asr_tail, summarize_voice_secperf
+from echo_eval.runner.secperf_evidence import collect_case_timing
 from echo_eval.runner.utterance_logs import write_utterance_logs
 
 
@@ -50,6 +53,71 @@ def voice_step(index, text, before, after):
         "play_started_at": (BASE + timedelta(milliseconds=before)).isoformat(),
         "play_ended_at": (BASE + timedelta(milliseconds=after)).isoformat(),
     }
+
+
+def test_logcat_fallback_fills_the_missing_step_and_deduplicates_mirrored_lines():
+    steps = [text_step(1, "返回", 100, 170), text_step(2, "下一首", 500, 570)]
+    first_intent = event(150, "one", "INTENT", "START", "textLen=2")
+    second_entry = entry(520, "two", "下一首")
+    second_intent = event(550, "two", "INTENT", "START", "textLen=3")
+    primary = [entry(140, "one", "返回"), first_intent, *operation(190, "one", "turn_one", "sys_back"),
+               second_entry, second_intent]
+    adb = Mock()
+    adb.read_secperf_logcat.return_value = "\n".join(f"12-02 14:00:00.000 14 25 I SecPerf : {line}" for line in primary)
+    adb.read_secperf_log.return_value = "\n".join([
+        first_intent, *operation(180, "one", "turn_one_file", "sys_back"),
+        second_entry, second_intent, *operation(590, "two", "turn_two", "sys_next"),
+    ])
+
+    summary, raw, errors = collect_case_timing(adb, steps, "", text_mode=True, enabled=True, window_sec=2)
+    assert [call[0] for call in adb.mock_calls] == ["read_secperf_logcat", "read_secperf_log"]
+    assert not errors and raw.count(second_entry) == raw.count(second_intent) == 1
+    first, second = summary["utterances"]
+    assert (first["device_control_ms"], first["log_source"]) == (40, "logcat")
+    assert (second["device_control_ms"], second["log_source"]) == (40, "logcat+secperf_file")
+    assert summary["measured"] == 2 and summary["mean_sec"] == 0.04
+    assert steps[0]["latency"]["action_started_at"] == first["action_started_at"]
+
+
+def test_file_fallback_keeps_asr_from_logcat_on_legacy_firmware():
+    steps = [voice_step(1, "返回", 100, 300)]
+    adb = Mock()
+    adb.read_secperf_logcat.side_effect = AdbError("not available")
+    adb.read_secperf_log.return_value = "\n".join([
+        entry(320, "one", "返回", request_id="voice-test"),
+        event(350, "one", "ASR", "FINAL", "turn=u1 textLen=2"),
+        *operation(480, "one", "turn_one", "sys_back"),
+    ])
+    voice = "AISF_VOICE_TIMING: " + json.dumps({
+        "event": "ASR_FINAL", "observed_at_ms": BASE_MS + 340, "request_id": "voice-test",
+        "turn": "u1", "text": "返回",
+    })
+
+    summary, _, errors = collect_case_timing(adb, steps, voice, text_mode=False, enabled=True, window_sec=2)
+    [row] = summary["utterances"]
+    [tail] = summary["asr_tail"]["utterances"]
+    assert errors == ["logcat SecPerf：not available"]
+    assert (tail["source"], tail["latency_ms"]) == ("voice_logcat", 40)
+    assert row["device_control_ms"] == 140 and row["end_to_end_control_ms"] == 180
+    assert row["log_source"] == "secperf_file"
+
+
+def test_file_fallback_fills_missing_wss_output_without_changing_action_start():
+    steps = [text_step(1, "点击播放", 100, 175)]
+    adb = Mock()
+    adb.read_secperf_logcat.return_value = "\n".join([
+        entry(150, "one", "点击播放"),
+        event(170, "one", "INTENT", "START", "textLen=4"),
+        event(330, "one", "CLOUD", "TX_WRITTEN", "clientSessionId=s1 messageType=TaskAssignment fileUUID=-"),
+        *operation(400, "one", "cloud_1", "gui_click_by_point"),
+    ])
+    adb.read_secperf_log.return_value = event(350, "-", "CLOUD", "RX_RECEIVED", "clientSessionId=s1 messageType=UserOutput")
+
+    summary, _, _ = collect_case_timing(adb, steps, "", text_mode=True, enabled=True, window_sec=2)
+    [row] = summary["utterances"]
+    assert row["actual_path"] == "slow"
+    assert row["device_control_ms"] == 230
+    assert row["cloud"]["wss_first_output_ms"] == 20
 
 
 @pytest.mark.parametrize("route", ["GUI_TEXT", "GUI_VISION", "fast", None])
@@ -396,7 +464,7 @@ def test_turn_replacement_ignores_superseded_intent_and_late_finals():
         "turn": "u-live", "text": "亮度降低点。",
     })
     steps = [voice_step(1, "调暗屏幕", 100, 280)]
-    result = summarize_voice_secperf(steps, raw, voice, enabled=True, window_sec=8)
+    result = summarize_voice_secperf(steps, "", voice, enabled=True, window_sec=8, secperf_logcat=raw)
     [row] = result["utterances"]
     assert row["turn"] == "u-live" and row["actual_path"] == "fast"
     assert (row["device_control_ms"], row["end_to_end_control_ms"]) == (199, 227)

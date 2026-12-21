@@ -12,7 +12,7 @@ from typing import Any, Callable, Optional
 from echo_eval.device.adb import AdbError
 from echo_eval.device.media_session import VIDEO_GUIDE, is_video_step
 from echo_eval.device.playback_speed import PLAYBACK_SPEED_GUIDE, is_playback_speed_step
-from echo_eval.device.secperf import summarize_secperf
+from echo_eval.device.secperf import merge_secperf_logs, summarize_secperf
 from echo_eval.runner.agent_action_queue import ActionQueue, ActionView, Candidate, QueuedAction
 from echo_eval.runner.agent_utterances import (
     PLAYER_DISCOVERY_GUIDE,
@@ -376,6 +376,7 @@ def run_coverage(
     read_playback: PlaybackReader | None = None,
     read_video: PlaybackReader | None = None,
     device_time: Callable[[], datetime] | None = None,
+    read_secperf_logcat: Callable[[], str] | None = None,
     read_secperf_log: Callable[[], str] | None = None,
     sleep: Callable[[float], None] = time.sleep,
 ) -> None:
@@ -498,7 +499,7 @@ def run_coverage(
         return hashlib.sha256(image.read_bytes()).digest()
 
     def sample_clock(step: int) -> datetime | None:
-        if device_time is None or read_secperf_log is None:
+        if device_time is None or (read_secperf_logcat is None and read_secperf_log is None):
             return None
         try:
             timestamp = device_time()
@@ -514,12 +515,11 @@ def run_coverage(
         step: int, utterance: str, start: datetime, end: datetime, end_observed: float,
         video_tap_start: datetime | None,
     ) -> None:
-        if read_secperf_log is None:
+        if read_secperf_logcat is None and read_secperf_log is None:
             return
         try:
             if end < start:
                 raise ValueError("S50 设备时间回拨，无法定位本句日志。")
-            raw = read_secperf_log()
             before_key, after_key = (
                 ("broadcast_started_at", "broadcast_returned_at") if text_mode
                 else ("play_started_at", "play_ended_at")
@@ -532,11 +532,41 @@ def run_coverage(
             if video_tap_start is not None and video_tap_start >= end:
                 # Bound matching of this input while keeping late replies on its trace.
                 inputs.append({"index": step + 1, "text": "", before_key: beijing_iso(video_tap_start)})
-            summary = summarize_secperf(
-                raw, inputs,
-                text_mode=text_mode, enabled=False, window_sec=time.monotonic() - end_observed,
-            )
-            evidence = summary["utterances"][0]
+            window_sec = time.monotonic() - end_observed
+
+            def match(raw: str) -> dict[str, Any]:
+                return summarize_secperf(
+                    raw, inputs, text_mode=text_mode, enabled=False, window_sec=window_sec,
+                )["utterances"][0]
+
+            if read_secperf_logcat is None:
+                evidence = match(read_secperf_log())
+            else:
+                try:
+                    logcat = read_secperf_logcat()
+                except (AdbError, OSError):
+                    if read_secperf_log is None:
+                        raise
+                    logcat = ""
+                evidence = match(logcat)
+                cloud = evidence.get("cloud") or {}
+                needs_fallback = not evidence.get("action_started_at") or (
+                    evidence.get("actual_path") == "slow" and cloud.get("wss_output_status") != "measured"
+                )
+                if needs_fallback and read_secperf_log is not None:
+                    try:
+                        file_log = read_secperf_log()
+                    except (AdbError, OSError):
+                        if not (cloud or evidence.get("local_logs")):
+                            raise
+                    else:
+                        if file_log:
+                            recovered = match(merge_secperf_logs(logcat, file_log))
+                            if not evidence.get("action_started_at") or (
+                                evidence["action_started_at"] == recovered.get("action_started_at")
+                                and evidence.get("action") == recovered.get("action")
+                            ):
+                                evidence = recovered
         except Exception as exc:
             event("secperf", step=step, error=str(exc) or type(exc).__name__)
             return

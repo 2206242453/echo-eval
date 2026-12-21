@@ -109,15 +109,17 @@ def test_metadata_only_final_uses_transcript_from_the_same_logcat_turn():
         voice(309, turn="other", text="请增大音量"),
         voice(318, text="调大音量。"),
     ])
-    [row] = summarize_asr_tail([step(1, 110, 300)], raw, voice_log, window_sec=1, log_errors=[])["utterances"]
+    [row] = summarize_asr_tail([step(1, 110, 300)], "", voice_log, window_sec=1, log_errors=[],
+                               secperf_logcat=raw)["utterances"]
     assert (row["source"], row["latency_ms"], row["asr_text"], row["text_differs"]) == (
-        "secperf", 20, "调大音量。", True,
+        "secperf_logcat", 20, "调大音量。", True,
     )
 
 
 def test_metadata_only_final_keeps_transcript_empty_when_same_turn_length_differs():
     raw = secperf(320, "shared", "FINAL", "turn=first textLen=5")
-    [row] = summarize_asr_tail([step(1, 110, 300)], raw, voice(318), window_sec=1, log_errors=[])["utterances"]
+    [row] = summarize_asr_tail([step(1, 110, 300)], "", voice(318), window_sec=1, log_errors=[],
+                               secperf_logcat=raw)["utterances"]
     assert (row["asr_text"], row["asr_text_length"], row["latency_ms"]) == (None, 5, 20)
 
 

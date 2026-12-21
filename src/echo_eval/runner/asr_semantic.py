@@ -20,7 +20,7 @@ def review_case(pairs: list[dict], *, chat=None, sleep=time.sleep) -> dict:
     items = []
     for pair in pairs:
         verdict = classify_pair(pair["text"], pair["asr_text"])
-        same, reason = verdict or (False, "同音复核未完成，保守判为不同")
+        same, reason = verdict or (False, "转写复核未完成，保守判为不同")
         items.append({"index": pair["index"], "same": same, "reason": reason,
                       "source": "rule" if verdict else "fallback"})
     return {"items": items, "failure": failure}

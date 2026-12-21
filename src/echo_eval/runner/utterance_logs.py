@@ -50,6 +50,8 @@ def write_utterance_logs(
     folder.mkdir(exist_ok=True)
     for i, (step, result, start) in enumerate(zip(steps, summary["utterances"], starts, strict=True)):
         lines = [f"第 {step['index']} 句  {step['text']}", f"采集结果  {result['status']}"]
+        if result.get("log_source"):
+            lines.append(f"秒控日志来源  {result['log_source']}")
         lines.extend(f"采集提示  {error}" for error in read_errors if error)
         if start is not None:
             sent = _read_time(step.get(end_key)) or start

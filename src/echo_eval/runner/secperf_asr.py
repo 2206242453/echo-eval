@@ -7,7 +7,7 @@ from datetime import datetime, timedelta
 from typing import Any
 from urllib.parse import unquote_plus
 
-from echo_eval.device.secperf import _EPOCH, _FIELD, _normalize, _read_time, summarize_secperf
+from echo_eval.device.secperf import _EPOCH, _FIELD, _normalize, _read_time, merge_secperf_logs, summarize_secperf
 from echo_eval.runner.voice_capture import timing_event
 from echo_eval.time_display import beijing_iso
 
@@ -29,6 +29,9 @@ class AsrRecord:
     turn: str = ""
 
 
+_ASR_SOURCES = ("secperf_logcat", "voice_logcat", "secperf")
+
+
 def _identifier(value: Any) -> str:
     return "" if value is None or value == "-" else str(value).strip()
 
@@ -46,7 +49,7 @@ def _device_timestamp(value: Any, fallback: Any) -> datetime | None:
 def _read_event(line: str, source: str) -> AsrRecord | None:
     trace = ""
     text_length = None
-    if source == "secperf":
+    if source != "voice_logcat":
         fields = dict(_FIELD.findall(line))
         if fields.get("stage") != "ASR":
             return None
@@ -138,12 +141,12 @@ def _latest_final(records: list[AsrRecord]) -> tuple[datetime, str | None, int |
 
 def summarize_asr_tail(
     steps: list[dict[str, Any]], secperf: str, voice_log: str, *,
-    window_sec: float, log_errors: list[str],
+    window_sec: float, log_errors: list[str], secperf_logcat: str = "",
 ) -> dict[str, Any]:
     """Associate ASR results by device identity and playback window."""
     starts: dict[tuple[str, ...], datetime] = {}
     finals: list[AsrRecord] = []
-    for source, raw in (("secperf", secperf), ("voice_logcat", voice_log)):
+    for source, raw in zip(_ASR_SOURCES, (secperf_logcat, voice_log, secperf), strict=True):
         for line in raw.splitlines():
             record = _read_event(line, source)
             if record is None:
@@ -187,36 +190,35 @@ def summarize_asr_tail(
                 # its turn after the command was already accepted.
                 if record.turn != turn_id:
                     continue
-                if (record.source == "secperf" and cutoff_ms is not None
-                        and record.at >= _EPOCH + timedelta(milliseconds=cutoff_ms + 1)):
+                if cutoff_ms is not None and record.at >= _EPOCH + timedelta(milliseconds=cutoff_ms + 1):
                     continue
             elif trace and record.trace and record.trace != trace:
                 continue
             by_source[record.source][record.identity].append(record)
-        # A final from the seconds-control log takes precedence over the shared voice stream.
-        candidates = by_source.get("secperf") or by_source.get("voice_logcat") or {}
-        if request:
-            linked = {identity: records for identity, records in candidates.items()
-                      if any(record.request_id == request for record in records)}
-            candidates = linked or candidates
-        row["status"] = "no_final"
-        if len(candidates) > 1:
-            row["status"] = "ambiguous"
-            used.update(candidates)
-            continue
-        if not candidates:
-            if len(log_errors) == 2:
-                row["status"] = "log_unavailable"
-            continue
-
-        identity, records = next(iter(candidates.items()))
-        used.add(identity)
-        matched = _latest_final(records)
+        row["status"] = "log_unavailable" if log_errors and not by_source else "no_final"
+        matched = None
+        for source in _ASR_SOURCES:
+            candidates = by_source.get(source)
+            if not candidates:
+                continue
+            if request:
+                linked = {identity: records for identity, records in candidates.items()
+                          if any(record.request_id == request for record in records)}
+                candidates = linked or candidates
+            if len(candidates) > 1:
+                row["status"] = "ambiguous"
+                used.update(candidates)
+                continue
+            identity, records = next(iter(candidates.items()))
+            used.add(identity)
+            matched = _latest_final(records)
+            if matched is not None:
+                break
         if matched is None:
             continue
         end, text, text_length = matched
         turn = records[0].turn
-        if text is None and text_length and turn and records[0].source == "secperf":
+        if text is None and text_length and turn and records[0].source != "voice_logcat":
             voice_turns = [same_turn for same_turn in by_source.get("voice_logcat", {}).values()
                            if same_turn[0].turn == turn]
             if len(voice_turns) == 1 and (voice_final := _latest_final(voice_turns[0])):
@@ -242,12 +244,14 @@ def summarize_asr_tail(
 
 def summarize_voice_secperf(
     steps: list[dict[str, Any]], secperf: str, voice_log: str, *, enabled: bool, window_sec: float,
-    secperf_error: str = "", voice_error: str = "",
+    secperf_error: str = "", voice_error: str = "", secperf_logcat: str = "",
 ) -> dict[str, Any]:
-    summary = summarize_secperf(secperf, steps, text_mode=False, enabled=enabled, window_sec=window_sec,
+    raw = merge_secperf_logs(secperf_logcat, secperf) if secperf_logcat and secperf else secperf_logcat or secperf
+    summary = summarize_secperf(raw, steps, text_mode=False, enabled=enabled, window_sec=window_sec,
                                 read_error=secperf_error, control_metrics=True)
     tail = summarize_asr_tail(steps, secperf, voice_log, window_sec=window_sec,
-                              log_errors=[message for message in (secperf_error, voice_error) if message])
+                              log_errors=[message for message in (secperf_error, voice_error) if message],
+                              secperf_logcat=secperf_logcat)
     # Tighten compact-log matching with the recognized length when the dataset
     # text did not match. Keep ambiguous windows and traced matches intact.
     voice_finals = {}
@@ -257,7 +261,7 @@ def summarize_voice_secperf(
             if length:
                 voice_finals[row["index"]] = (final_at, length)
     if voice_finals:
-        summary = summarize_secperf(secperf, steps, text_mode=False, enabled=enabled, window_sec=window_sec,
+        summary = summarize_secperf(raw, steps, text_mode=False, enabled=enabled, window_sec=window_sec,
                                     read_error=secperf_error, control_metrics=True, voice_finals=voice_finals)
     summary["asr_tail"] = tail
     apply_voice_control_latency(steps, summary)

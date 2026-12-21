@@ -408,7 +408,8 @@ def _execute(args: argparse.Namespace, emit: Emit) -> int:
                     follow_subpages=payload.get("scope") != "home",
                     read_playback=lambda: read_playback(scope.package),
                     read_video=lambda: read_video_session(adb, scope.package),
-                    device_time=adb.device_system_time, read_secperf_log=adb.read_secperf_log,
+                    device_time=adb.device_system_time, read_secperf_logcat=adb.read_secperf_logcat,
+                    read_secperf_log=adb.read_secperf_log,
                     goal=goal.strip(), text_mode=text_mode,
                 )
         else:

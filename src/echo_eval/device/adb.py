@@ -180,6 +180,15 @@ class AdbClient:
         if re.search(r"(?im)^\s*(?:error:|exception\b|security exception\b|securityexception\b)", output):
             raise AdbError(f"S50 文字接口调用失败: {output}")
 
+    def read_secperf_logcat(self) -> str:
+        result = self.run(
+            ["-s", self.serial, "logcat", "-d", "-v", "threadtime", "-s", "SecPerf:V", "*:S"],
+            timeout=8,
+            text=False,
+        )
+        return "\n".join(line for line in result.stdout.decode("utf-8", errors="replace").splitlines()
+                         if not line.startswith("--------- "))
+
     def read_secperf_log(self) -> str:
         package = SEC_CONTROL_TEST_RECEIVER.split("/", 1)[0]
         try:

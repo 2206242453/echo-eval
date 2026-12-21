@@ -81,7 +81,7 @@ def player_capture(tmp_path, monkeypatch, request):
     cfg.asr.enabled = cfg.mos.enabled = cfg.latency.enabled = cfg.tts.prefer_library = False
     adb = Mock(serial="test:5555")
     adb.device_state.return_value = SimpleNamespace(ok=True)
-    adb.read_secperf_log.return_value = adb.read_voice_timing_log.return_value = ""
+    adb.read_secperf_logcat.return_value = adb.read_secperf_log.return_value = adb.read_voice_timing_log.return_value = ""
     events = []
 
     def record(path, **kwargs):

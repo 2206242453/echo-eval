@@ -80,6 +80,19 @@ def test_read_secperf_falls_back_to_system_log(monkeypatch):
     run.assert_called_with(["-s", "test-device", "exec-out", "cat", "/data/asr/secperf.log"], timeout=15, text=False)
 
 
+def test_secperf_logcat_dump_keeps_tagged_records(monkeypatch):
+    adb = AdbClient("test-device", adb_path="adb")
+    line = "12-21 12:01:00.125   18   19 D SecPerf : epochMs=123 stage=ACTION event=START"
+    run = Mock(return_value=CompletedProcess([], 0, f"--------- beginning of main\r\n{line}\r\n".encode(), b""))
+    monkeypatch.setattr(adb, "run", run)
+
+    assert adb.read_secperf_logcat() == line
+    run.assert_called_once_with(
+        ["-s", "test-device", "logcat", "-d", "-v", "threadtime", "-s", "SecPerf:V", "*:S"],
+        timeout=8, text=False,
+    )
+
+
 def test_send_text_passes_utterance_as_one_remote_argument(monkeypatch):
     adb = AdbClient("test-device", adb_path="adb")
     shell = Mock(return_value=CompletedProcess([], 0, "Broadcast completed: result=0", ""))

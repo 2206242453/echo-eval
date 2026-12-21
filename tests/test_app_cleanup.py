@@ -30,7 +30,7 @@ def capture_device(tmp_path, monkeypatch):
     events = []
     adb = Mock()
     adb.device_state.return_value = SimpleNamespace(ok=True)
-    adb.read_secperf_log.return_value = ""
+    adb.read_secperf_logcat.return_value = adb.read_secperf_log.return_value = ""
     adb.device_system_time.return_value = datetime(2026, 12, 2, tzinfo=timezone.utc)
     adb.press_home.side_effect = lambda: events.append("home")
     adb.force_stop.side_effect = lambda package, **kwargs: events.append(("stop", package))

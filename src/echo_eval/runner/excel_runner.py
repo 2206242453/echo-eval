@@ -48,7 +48,7 @@ from echo_eval.device.playback_speed import (
     is_playback_speed_step,
     read_mango_playback,
 )
-from echo_eval.device.secperf import has_device_control_latency, summarize_secperf
+from echo_eval.device.secperf import has_device_control_latency
 from echo_eval.device.system_controls import read_system_snapshot, set_media_volume, set_system_volume
 from echo_eval.judge.asr import judge_asr_utterance
 from echo_eval.judge.frame_selection import FrameFilterOptions
@@ -63,7 +63,7 @@ from echo_eval.precondition import (
 )
 from echo_eval.precondition.cache import PreconditionCache
 from echo_eval.precondition.deterministic import match_system_setting
-from echo_eval.runner.secperf_asr import summarize_voice_secperf
+from echo_eval.runner.secperf_evidence import collect_case_timing
 from echo_eval.runner.utterance_logs import write_utterance_logs
 from echo_eval.runner.voice_capture import TimingStream
 from echo_eval.runner.progress import (
@@ -859,20 +859,8 @@ def _capture_one_case(
             voice_error = voice_error or str(exc)
 
     def save_secperf() -> dict[str, Any]:
-        raw, error = "", ""
         logcat, logcat_error = "", ""
-        if timeline["steps"]:
-            try:
-                raw = adb.read_secperf_log()
-            except (AdbError, OSError) as exc:
-                error = str(exc)
-                print(f"[echo-eval][warn] SecPerf case={case.case_id}: {error}", flush=True)
-        if text_mode or not timeline["steps"]:
-            summary = summarize_secperf(
-                raw, timeline["steps"], text_mode=text_mode, enabled=cfg.latency.enabled,
-                window_sec=cfg.latency.window_sec, read_error=error, control_metrics=True,
-            )
-        else:
+        if not text_mode and timeline["steps"]:
             finish_voice_stream()
             logcat = voice_log
             logcat_error = voice_error
@@ -882,19 +870,21 @@ def _capture_one_case(
                     logcat = "\n".join(dict.fromkeys((*logcat.splitlines(), *retained.splitlines())))
                 except (AdbError, OSError) as exc:
                     logcat_error = logcat_error or str(exc)
-            if logcat_error:
-                print(f"[echo-eval][warn] ASR 尾字 case={case.case_id}: {logcat_error}", flush=True)
-            summary = summarize_voice_secperf(
-                timeline["steps"], raw, logcat, enabled=cfg.latency.enabled, window_sec=cfg.latency.window_sec,
-                secperf_error=error, voice_error=logcat_error,
-            )
+        summary, raw, errors = collect_case_timing(
+            adb, timeline["steps"], logcat, text_mode=text_mode, enabled=cfg.latency.enabled,
+            window_sec=cfg.latency.window_sec, voice_error=logcat_error,
+        )
+        if timeline["steps"]:
+            print(f"[echo-eval] case={case.case_id} 秒控时延日志 source={summary['log_source'] or 'unavailable'}", flush=True)
+        for error in errors:
+            print(f"[echo-eval][warn] 秒控时延日志 case={case.case_id}: {error}", flush=True)
         (run_dir / "latency_summary.json").write_text(
             json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8",
         )
         try:
             write_utterance_logs(
                 run_dir, timeline["steps"], summary, raw, "" if text_mode else logcat, text_mode=text_mode,
-                window_sec=cfg.latency.window_sec, read_errors=[error] if text_mode else [error, logcat_error],
+                window_sec=cfg.latency.window_sec, read_errors=errors,
             )
         except OSError as exc:
             print(f"[echo-eval][warn] 逐句设备日志 case={case.case_id}: {exc}", flush=True)

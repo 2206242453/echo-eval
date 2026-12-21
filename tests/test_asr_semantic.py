@@ -35,7 +35,9 @@ def test_only_numeric_expression_and_punctuation_match_locally(text, actual):
     ("打开网易云音乐", "开网易云音乐"),
     ("把音量调到50%", "音量调到百分之五十"),
     ("帮我静音", "静音"),
-    ("大点儿声", "大点声"),
+    ("大点儿声", "点声"),
+    ("把声儿往上拨一格", "把声往下拨一格"),
+    ("把声儿往上拨一格", "把声往上拨两格"),
     ("把声音关掉", "把声音关关掉"),
     ("点击设置", "打开设置"),
     ("调高音量", "增大音量"),
@@ -83,6 +85,29 @@ def test_a_model_cannot_override_an_out_of_scope_difference(text, actual):
 ])
 def test_tone_matched_substitutions_are_model_candidates(text, actual):
     assert semantic.classify_pair(text, actual) is None
+
+
+def test_erhua_uses_the_original_texts_for_contextual_review():
+    pairs = [
+        dict(index=1, text="大点儿声", asr_text="大点声。"),
+        dict(index=2, text="把声儿往上拨一格", asr_text="把声往上拨1格"),
+        dict(index=3, text="小点声", asr_text="小点儿声"),
+        dict(index=4, text="打开儿童模式", asr_text="打开童模式"),
+    ]
+
+    def review(messages):
+        assert "大点儿声" in messages[0]["content"] and "把声往上拨一格" in messages[0]["content"]
+        assert json.loads(messages[1]["content"]) == {"items": pairs}
+        return json.dumps({"items": [
+            dict(index=1, same=True, reason="仅省略可选儿化"),
+            dict(index=2, same=True, reason="仅省略可选儿化并转换数字格式"),
+            dict(index=3, same=True, reason="仅增加可选儿化"),
+            dict(index=4, same=False, reason="儿童模式是目标名称"),
+        ]})
+
+    answers = semantic.judge_pairs(pairs, chat=review)
+    assert [answer["same"] for answer in answers] == [True, True, True, False]
+    assert all(answer["source"] == "model" for answer in answers)
 
 
 def test_missing_optional_pinyin_does_not_extend_the_allowlist(monkeypatch):

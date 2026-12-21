@@ -2202,7 +2202,7 @@ export function ConsoleClient({ section, cloud = false }: { section: ConsoleSect
                     ASR 转写语义评判
                   </label>
                   <p id="asr-semantic-help" className="text-xs leading-relaxed text-muted-foreground">
-                    云端异步比对 S50 日志中的转写与语料。仅数字表达转换、标点符号变化、同音字和原始语料同音纠正可判为相同。无需开启 ASR 准确率。
+                    云端异步比对 S50 日志中的转写与语料。数字表达、标点、同音字和不改变词义的儿化差异可判为相同。无需开启 ASR 准确率。
                   </p>
                 </div>
               )}
