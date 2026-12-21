@@ -14,7 +14,7 @@ from urllib.parse import unquote_plus
 from echo_eval.device.secperf_cloud import (
     SecPerfEvent, attach_raw_logs, cloud_feedback, control_paths, plan_log_events, summarize_cloud,
 )
-from echo_eval.device.secperf_turns import LOCAL_PLANS as _LOCAL_PLANS, TurnScope, turn_scopes
+from echo_eval.device.secperf_turns import LOCAL_PLANS as _LOCAL_PLANS, TurnScope, is_traced_action_start, turn_scopes
 from echo_eval.time_display import beijing_iso
 
 
@@ -22,6 +22,7 @@ _FIELD = re.compile(r"(?:^|\s)([A-Za-z]\w*)=(\[[^\]]*\]|\S+)")
 SECPERF_LOGCAT_TAG = re.compile(r"\bSecPerf\s*:\s*")
 _EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
 _ONE_MICROSECOND = timedelta(microseconds=1)
+_ACTION_SOURCE_PATHS = {"LOCAL": "fast", "CLOUD": "slow"}
 
 
 def merge_secperf_logs(logcat: str, file_log: str) -> str:
@@ -79,7 +80,13 @@ def _target_actions(events: list[SecPerfEvent]) -> list[_TargetAction]:
         fields = entry.fields
         stage, event = fields.get("stage"), fields.get("event")
         thread = fields.get("thread", "")
-        if stage == "CONTROL":
+        if is_traced_action_start(fields):
+            path = _ACTION_SOURCE_PATHS.get(fields.get("source", "").upper())
+            actions.append(_TargetAction(
+                entry, fields["action"], fields.get("plan", ""),
+                paths={path} if path else control_paths(fields),
+            ))
+        elif stage == "CONTROL":
             if event == "START":
                 plans[thread] = fields.get("plan", "")
                 plan_paths[thread] = control_paths(fields)
@@ -131,6 +138,8 @@ def _input_event(fields: dict[str, str], text_mode: bool) -> str | None:
 
 
 def _actual_path(action: _TargetAction) -> str | None:
+    if is_traced_action_start(action.start_event.fields) and len(action.paths) == 1:
+        return next(iter(action.paths))
     if action.plan.startswith("cloud_"):
         return "slow"
     if action.plan.startswith(_LOCAL_PLANS):
@@ -196,12 +205,21 @@ def _match_compact_step(
         if turn_scope:
             input_logs = tuple(entry for entry in events if entry.fields.get("stage") in {"ASR", "TURN"})
             cloud, plan = summarize_cloud(events, traced=True, input_events=input_logs)
-            if cloud:
-                return {
+            actions = [
+                action for action in _target_actions(events)
+                if (is_traced_action_start(action.start_event.fields)
+                    and action.start_event.fields["trace"] == turn_scope.turn)
+                or (plan and action.plan == plan)
+            ]
+            if cloud or actions:
+                result = {
                     "status": "no_action", "trace": turn_scope.turn, "turn": turn_scope.turn,
-                    "match_source": "turn_feedback", "turn_final_cutoff_ms": turn_scope.final_cutoff_ms,
-                    "cloud": cloud,
-                }, [action for action in _target_actions(events) if plan and action.plan == plan], events
+                    "match_source": "turn_action" if actions else "turn_feedback",
+                    "turn_final_cutoff_ms": turn_scope.final_cutoff_ms,
+                }
+                if cloud:
+                    result["cloud"] = cloud
+                return result, actions, events
         return {}, [], []
     intent_index = intent_indices[0]
     intent_entry = events[intent_index]
@@ -246,8 +264,12 @@ def _match_compact_step(
     )
     if cloud:
         result["cloud"] = cloud
+    traced_actions = _target_actions([
+        entry for entry in following if is_traced_action_start(entry.fields)
+        and entry.fields["trace"] == turn_scope.turn
+    ]) if turn_scope else []
     if intent_end is None:
-        return result, [], []
+        return result, traced_actions, events if traced_actions else []
     resolved = following[intent_end].fields
     resolved_actions = {action.strip() for action in resolved.get("actions", "").strip("[]").split(",")}
     actions = _target_actions(following[intent_end + 1:])
@@ -255,13 +277,15 @@ def _match_compact_step(
     # for its remaining intent. Keep the log order of the accepted actions.
     matched_actions = [
         action for action in actions
-        if action.plan == cloud_plan or (
+        if not is_traced_action_start(action.start_event.fields) and (action.plan == cloud_plan or (
             action.plan.startswith(_LOCAL_PLANS)
             and action.start_event.fields.get("thread") == control_thread
             and resolved.get("matched") == "true" and action.name in resolved_actions
-        )
+        ))
     ]
     if turn_scope:
+        matched_actions.extend(traced_actions)
+        matched_actions.sort(key=lambda action: (action.start_event.epoch_ms, action.start_event.line_number))
         retry = turn_scope.phonetic_retry
         if retry and resolved.get("matched") == "false" and not matched_actions:
             local = [a for a in _target_actions(retry) if a.plan.startswith(_LOCAL_PLANS)]
@@ -313,7 +337,9 @@ def summarize_secperf(
         trace = fields.get("trace")
         if fields.get("stage") in {"ASR", "TURN", "INTENT", "PHONETIC", "CLOUD", "CLOUD_DISPATCH", "CONTROL", "ACTION", "FEEDBACK"}:
             turn_events.append(event)
-            if trace and trace != "-" and (_is_intent_start(fields) or cloud_feedback(fields)):
+            if trace and trace != "-" and (
+                _is_intent_start(fields) or cloud_feedback(fields) or is_traced_action_start(fields)
+            ):
                 has_turns = True
         if fields.get("stage") == "CLOUD":
             session = fields.get("clientSessionId")
@@ -349,17 +375,22 @@ def summarize_secperf(
     voice_entries.sort(key=lambda entry: entry[0])
     voice_times = [entry[0] for entry in voice_entries]
     # Gateway WSS events can carry trace="-". Attach only sessions identified
-    # by the task assignment or explicit feedback from the associated turn.
+    # by the task assignment or an explicit marker from the associated turn.
     for scope in (compact_events, *traces.values()):
-        feedback_sessions = {entry.fields["clientSessionId"] for entry in scope if cloud_feedback(entry.fields)}
+        linked_sessions = {
+            session for entry in scope if (session := entry.fields.get("clientSessionId")) not in (None, "", "-")
+            and (cloud_feedback(entry.fields) or (
+                is_traced_action_start(entry.fields) and entry.fields.get("source", "").upper() == "CLOUD"
+            ))
+        }
         sessions = {entry.fields.get("clientSessionId") for entry in scope
                     if entry.fields.get("stage") == "CLOUD" and entry.fields.get("event") == "TX_WRITTEN"
-                    and entry.fields.get("messageType") == "TaskAssignment"} | feedback_sessions
+                    and entry.fields.get("messageType") == "TaskAssignment"} | linked_sessions
         if sessions:
             present = {entry.line_number for entry in scope}
             scope.extend(wss for session in sessions if session for wss in cloud_wss.get(session, ())
                          if wss.line_number not in present
-                         and (wss.fields.get("event") == "RX_RECEIVED" or session in feedback_sessions))
+                         and (wss.fields.get("event") == "RX_RECEIVED" or session in linked_sessions))
     compact_events.sort(key=lambda event: event.epoch_ms)
     compact_times = [event.epoch_ms for event in compact_events]
     if has_turns:
@@ -480,7 +511,7 @@ def summarize_secperf(
                     _EPOCH + timedelta(milliseconds=action.end_event.epoch_ms)
                     if action.end_event is not None else None
                 )
-                if control_metrics:
+                if control_metrics or is_traced_action_start(action.start_event.fields):
                     path = _actual_path(action)
                 else:
                     path = "slow" if any(item.plan.startswith("cloud_") for item in actions) else (
@@ -493,7 +524,7 @@ def summarize_secperf(
                 )
                 if path == "fast":
                     raw_events = [event for event in log_scope
-                                  if event.fields.get("stage") in {"INPUT", "ASR", "TURN", "INTENT", "PHONETIC"}]
+                                  if event.fields.get("stage") in {"INPUT", "ASR", "TURN", "INTENT", "PHONETIC", "FEEDBACK"}]
                     if action.plan:
                         raw_events.extend(plan_log_events(log_scope, action.plan))
                     raw_events.append(action.start_event)

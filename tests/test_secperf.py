@@ -55,6 +55,62 @@ def voice_step(index, text, before, after):
     }
 
 
+def test_control_action_start_with_local_source_measures_without_an_intent_or_plan():
+    raw = "\n".join([
+        event(304, "asr-1", "ASR", "FINAL", "turn=u-1 textLen=7 suppressed=false timing=MEASURED costMs=5170"),
+        event(317, "u-1", "TURN", "ASR_FINAL", "request=voice-1 textLen=7"),
+        event(365, "u-1", "FEEDBACK", "RECEIVED", "outcome=PROGRESS clientSessionId=- success=false"),
+        event(365, "u-1", "CONTROL", "ACTION_START",
+              "startNanos=11223984455309 source=LOCAL action=sys_launch_app_by_name generation=11 clientSessionId=-"),
+        event(4046, "u-1", "FEEDBACK", "RECEIVED", "outcome=LOCAL_SUCCESS clientSessionId=- success=true code=OK"),
+    ])
+    logcat = "\n".join(f"12-02 14:00:00.000 12505 21365 I SecPerf : {line}" for line in raw.splitlines())
+    steps = [voice_step(1, "帮我打开爱奇艺", 100, 300)]
+    [row] = summarize_voice_secperf(steps, "", "", secperf_logcat=logcat, enabled=True, window_sec=8)["utterances"]
+    assert (row["action"], row["actual_path"], row["turn"]) == ("sys_launch_app_by_name", "fast", "u-1")
+    assert (row["device_control_ms"], row["end_to_end_control_ms"]) == (61, 65)
+    assert row["device_control_started_at"].endswith("00.304000+08:00")
+    assert row["action_started_at"].endswith("00.365000+08:00")
+    assert row["action_ended_at"] is None
+    assert any("event=ACTION_START" in line for line in row["local_logs"]["raw_log_lines"])
+
+
+@pytest.mark.parametrize("has_feedback", [True, False])
+def test_traced_cloud_action_ignores_preparation_and_other_turns(has_feedback):
+    raw = "\n".join([
+        event(300, "asr-1", "ASR", "FINAL", "turn=u-1 textLen=4"),
+        event(310, "u-1", "TURN", "ASR_FINAL", "request=voice-1 textLen=4"),
+        *([event(340, "u-1", "FEEDBACK", "RECEIVED", "outcome=CLOUD_SUBMITTED clientSessionId=s1 success=true")]
+          if has_feedback else []),
+        event(350, "u-1", "CONTROL", "ACTION_START", "source=LOCAL action=gui_screenshot clientSessionId=-"),
+        event(390, "-", "CLOUD", "TX_WRITTEN", "messageType=TaskAssignment clientSessionId=s1"),
+        event(500, "u-other", "CONTROL", "ACTION_START", "source=LOCAL action=sys_back clientSessionId=-"),
+        event(650, "-", "CLOUD", "RX_RECEIVED", "messageType=UserOutput clientSessionId=s1"),
+        event(710, "u-1", "CONTROL", "ACTION_START", "source=CLOUD action=gui_click_by_point clientSessionId=s1"),
+    ])
+    [row] = summarize_voice_secperf(
+        [voice_step(1, "点击按钮", 100, 275)], "", "", secperf_logcat=raw, enabled=True, window_sec=8,
+    )["utterances"]
+    assert row["action"] == "gui_click_by_point" and row["actual_path"] == "slow"
+    assert row["device_control_ms"] == 410 and row["cloud"]["wss_first_output_ms"] == 260
+
+
+@pytest.mark.parametrize("has_intent", [True, False])
+def test_new_action_marker_keeps_the_text_intent_start_requirement(has_intent):
+    raw = "\n".join([
+        event(150, "u-1", "TURN", "START", "request=adb-asr-one asr=false"),
+        *([event(165, "u-1", "INTENT", "START", "textLen=2")] if has_intent else []),
+        event(205, "u-1", "CONTROL", "ACTION_START", "source=LOCAL action=sys_back clientSessionId=-"),
+    ])
+    [row] = summarize_secperf(
+        raw, [text_step(1, "返回", 100, 175)], text_mode=True, enabled=True, window_sec=2, control_metrics=True,
+    )["utterances"]
+    assert row["actual_path"] == "fast" and row["action"] == "sys_back"
+    assert row["action_started_at"].endswith("00.205000+08:00")
+    assert row["device_control_ms"] == (40 if has_intent else None)
+    assert row["device_control_status"] == ("measured" if has_intent else "no_intent_start")
+
+
 @pytest.mark.parametrize("with_request_metadata", [False, True])
 def test_compact_logcat_joins_cloud_feedback_by_turn_and_session(with_request_metadata):
     lines = [

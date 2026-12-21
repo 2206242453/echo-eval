@@ -17,7 +17,7 @@ ASR 默认 `capture_mode: offline`：录屏结束后按同样时间轴从 `captu
 
 ## 秒控操控时延（SecPerf）
 
-语音端侧操控时延从本句 ASR 终稿起算。ADB 文字端侧操控时延从本句第一条可关联的 `stage=INTENT event=START` 起算，两种输入分别汇总。语音端到端操控时延从笔记本播完语料后立即通过 `adb shell date +%s.%N` 读取的 S50 时间起算。操控时延统一以首个目标动作的 `stage=ACTION event=START` 时间为终点。找到目标动作的开始记录即可计算。配对的 `ACTION END` 时间仍作为执行证据保留。
+语音端侧操控时延从本句 ASR 终稿起算。ADB 文字端侧操控时延从本句第一条可关联的 `stage=INTENT event=START` 起算，两种输入分别汇总。语音端到端操控时延从笔记本播完语料后立即通过 `adb shell date +%s.%N` 读取的 S50 时间起算。操控时延以首个目标动作的开始时间为终点，支持新版 `stage=CONTROL event=ACTION_START` 和旧版 `stage=ACTION event=START`。新版通过 `trace` 关联语料，用 `epochMs` 或带时区的 `ts` 取设备时间。显式的 `source=LOCAL`、`source=CLOUD` 分别识别为快、慢路径。配对的 `ACTION END` 时间仍作为执行证据保留。
 
 秒控语音和文字用例均在录屏前启动持续 logcat，订阅 `SecPerf` 和 `AISF_VOICE_TIMING` 等标签。Agent 发送起始标记确认采集已开始，最后一句的观察及录屏结束后停止。现场原始记录保存在 `s50-timing.log`。持续采集失败或无记录时，用 `logcat -d` 补抓缓冲区。仍缺少可关联的时延打点或路径时，再读设备的 `files/secperf/secperf.log` 或 `/data/asr/secperf.log` 补齐。重复事件只使用一次，优先保留 logcat 原始行。可在 `latency_summary.json` 和逐句日志中查看 `log_source`。
 

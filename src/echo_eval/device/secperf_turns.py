@@ -18,6 +18,21 @@ class TurnScope:
     phonetic_retry: list[SecPerfEvent]
 
 
+def is_traced_action_start(fields: dict[str, str]) -> bool:
+    """Recognize the S50 marker that carries the turn and action together."""
+    action = fields.get("action")
+    return (
+        (fields.get("stage"), fields.get("event")) == ("CONTROL", "ACTION_START")
+        and fields.get("trace") not in (None, "", "-")
+        and action not in (None, "", "-")
+        and (action != "gui_screenshot" or fields.get("plan", "").startswith(LOCAL_PLANS))
+    )
+
+
+def _is_text_turn(fields: dict[str, str]) -> bool:
+    return fields.get("asr") == "false" or fields.get("request", "").startswith("adb-asr-")
+
+
 def _phonetic_retry(
     events: list[SecPerfEvent], intent: SecPerfEvent, stop_at: int,
 ) -> list[SecPerfEvent]:
@@ -67,6 +82,7 @@ def turn_scopes(
     intents: dict[str, SecPerfEvent] = {}
     final_turns: dict[str, SecPerfEvent] = {}
     feedback_turns: set[str] = set()
+    action_turns: set[str] = set()
     voice_turns: set[str] = set()
     superseded: set[str] = set()
     for entry in events:
@@ -89,6 +105,8 @@ def turn_scopes(
             intents.setdefault(trace, entry)
         elif cloud_feedback(f) and entry.epoch_ms < stop_at:
             feedback_turns.add(trace)
+        elif is_traced_action_start(f) and entry.epoch_ms < stop_at:
+            action_turns.add(trace)
 
     candidates = {}
     for turn, intent in intents.items():
@@ -98,27 +116,28 @@ def turn_scopes(
         if (start or intent).epoch_ms >= intent_deadline:
             continue
         fields = start.fields if start else {}
-        adb = fields.get("asr") == "false" or fields.get("request", "").startswith("adb-asr-")
+        adb = _is_text_turn(fields)
         voice = not adb and (fields.get("asr") == "true" or turn in voice_turns)
         if (text_mode and voice) or (not text_mode and adb):
             continue
         candidates[turn] = (intent, voice)
 
-    if allow_feedback_only and not candidates and not text_mode:
-        confirmed_turns = [
-            turn for turn, final in final_turns.items()
-            if turn not in superseded
-            and not final.fields.get("request", "").startswith("adb-asr-")
-            and not (turn in turns and (
-                turns[turn].fields.get("asr") == "false"
-                or turns[turn].fields.get("request", "").startswith("adb-asr-")
-            ))
-        ]
-        # With no intent log, only a unique voice turn carrying its own cloud
-        # feedback can own the reply. Its ASR acceptance time is not an intent time.
-        if len(confirmed_turns) == 1 and confirmed_turns[0] in feedback_turns:
-            turn = confirmed_turns[0]
-            candidates[turn] = (final_turns[turn], True)
+    if not candidates:
+        if text_mode:
+            confirmed = [(turn, start) for turn, start in turns.items()
+                         if start.epoch_ms < intent_deadline and _is_text_turn(start.fields)]
+            eligible = action_turns
+        else:
+            confirmed = [(turn, final) for turn, final in final_turns.items()
+                         if not _is_text_turn(final.fields)
+                         and not (turn in turns and _is_text_turn(turns[turn].fields))]
+            eligible = action_turns | (feedback_turns if allow_feedback_only else set())
+        confirmed = [(turn, anchor) for turn, anchor in confirmed if turn not in superseded]
+        # An accepted ASR or a text turn can identify the action when detailed
+        # intent logs are omitted. Keep the intent timestamp unset in that case.
+        if len(confirmed) == 1 and confirmed[0][0] in eligible:
+            turn, anchor = confirmed[0]
+            candidates[turn] = (anchor, not text_mode)
 
     # A superseded turn can finish its intent scan after its replacement starts.
     # Keep a lone cancelled turn for diagnosis, but never give it an action.
@@ -144,6 +163,8 @@ def turn_scopes(
                 sessions.add(f.get("session"))
             elif cloud_feedback(f):
                 sessions.add(f["clientSessionId"])
+            elif is_traced_action_start(f) and f.get("source", "").upper() == "CLOUD":
+                sessions.add(f.get("clientSessionId"))
             elif key in (("CLOUD", "PREP_HIDE_START"), ("CLOUD", "PREP_HIDE_END")):
                 if f.get("plan", "").startswith("cloud_"):
                     plans.add(f["plan"])
@@ -162,6 +183,12 @@ def turn_scopes(
                 related.append(entry)
             elif key == ("INTENT", "START") and (entry.epoch_ms, entry.line_number) > (intent.epoch_ms, intent.line_number):
                 local_stop = min(local_stop, entry.epoch_ms)
+            elif (is_traced_action_start(f) and f["trace"] == turn and turn not in superseded
+                  and entry.epoch_ms >= intent.epoch_ms):
+                if entry.epoch_ms < local_stop or (
+                    f.get("source", "").upper() == "CLOUD" and f.get("clientSessionId") in sessions
+                ):
+                    related.append(entry)
             elif key == ("CONTROL", "START") and entry.epoch_ms >= intent.epoch_ms:
                 plan = f.get("plan", "")
                 if plan.startswith(LOCAL_PLANS) and entry.epoch_ms < local_stop and (
