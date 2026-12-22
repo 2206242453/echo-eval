@@ -450,6 +450,22 @@ test("cancelled appointments cannot be dispatched, even after a prior ready sign
   assert.equal((await a("claim")).job, null);
 });
 
+test("an appointed sec-control run passes its disabled recording setting to the Agent", async t => {
+  const { a } = await evening(t);
+  await dataset("sec-control");
+  const response = await schedule({
+    datasetId: "sec-control",
+    params: { recording_enabled: false },
+  });
+  assert.equal(response.status, 200);
+  const { id } = await response.json();
+  t.mock.timers.setTime(due);
+  await a("heartbeat");
+  const { job } = await a("claim");
+  assert.equal(job.id, id);
+  assert.equal(job.params.recording_enabled, false);
+});
+
 test("a missing target, invalid date, past time or demo must not start an immediate job", async t => {
   const { a } = await evening(t);
   for (const options of [{agentId: undefined}, {scheduledAt: null}, {scheduledAt: ""}, {demo: true},

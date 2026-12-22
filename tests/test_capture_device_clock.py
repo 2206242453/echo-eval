@@ -7,7 +7,7 @@ from unittest.mock import Mock
 import pytest
 
 from echo_eval.cases.excel_cases import CaseStep, EvalCase
-from echo_eval.config import load_config
+from echo_eval.config import apply_runtime_overrides, export_config_dict, load_config, public_run_defaults
 from echo_eval.precondition import deterministic
 from echo_eval.runner import excel_runner
 from echo_eval.runner.voice_capture import SecPerfTimingStream
@@ -338,6 +338,107 @@ def test_text_broadcast_uses_intent_start_as_latency_start(tmp_path, monkeypatch
     with pytest.raises(ValueError, match="未解析到任何用例"):
         excel_runner.run_excel(tmp_path / "test.csv", config_path=config_path)
     prepare_wake.assert_not_called()
+
+
+@pytest.mark.parametrize(("backend", "text_mode"), [("scrcpy", False), ("screenrecord", True)])
+def test_recording_disabled_uses_stills_and_keeps_device_timing(
+    tmp_path, monkeypatch, stub_live_device_logcat, backend, text_mode,
+):
+    config_path = tmp_path / "device.yaml"
+    config_path.write_text("adb:\n  host: test-device\n", encoding="utf-8")
+    cfg = load_config(config_path)
+    assert public_run_defaults(cfg)["recording_enabled"] is True
+    apply_runtime_overrides(cfg, {"recording_enabled": False, "use_text_interface": text_mode})
+    assert export_config_dict(cfg)["run"]["recording_enabled"] is False
+    cfg.capture.backend = backend
+    cfg.capture.local_dir = str(tmp_path / "captures")
+    cfg.capture.fps = 0
+    cfg.run.wake_enabled = cfg.run.return_home_after_case = cfg.run.mute_after_case = False
+    cfg.latency.enabled = cfg.asr.enabled = cfg.mos.enabled = True
+    cfg.latency.window_sec = 1
+    cfg.asr.capture_mode = "offline"
+    cfg.mos.source = "video"
+
+    adb = Mock()
+    adb.device_state.return_value = SimpleNamespace(ok=True)
+    reference = datetime(2020, 1, 1, tzinfo=timezone.utc)
+    adb.device_system_time.side_effect = [reference + timedelta(seconds=s) for s in (0, 1, 2)]
+    adb.read_voice_timing_log.return_value = ""
+    adb.read_secperf_logcat.return_value = ""
+    adb.read_secperf_log.return_value = ""
+    events = []
+
+    def screenshot(path, **_kwargs):
+        events.append(path.name)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"example screenshot")
+        return path
+
+    adb.screencap_png.side_effect = screenshot
+    adb.send_sec_control_text.side_effect = lambda _text: events.append("broadcast")
+    adb.has_screenrecord.side_effect = AssertionError("screenrecord must not be required")
+    adb.screenrecord_start.side_effect = AssertionError("screenrecord must not start")
+    adb.pull.side_effect = AssertionError("no remote video")
+    monkeypatch.setattr(excel_runner, "AdbClient", Mock(return_value=adb))
+    monkeypatch.setattr(excel_runner, "prepare_case_precondition", Mock(return_value={}))
+    monkeypatch.setattr(excel_runner, "update_case", Mock())
+    monkeypatch.setattr(excel_runner, "read_system_snapshot", Mock(return_value={}))
+    monkeypatch.setattr(excel_runner, "task_tts_library", Mock(return_value=None))
+    monkeypatch.setattr(excel_runner, "time", SimpleNamespace(monotonic=lambda: 0, sleep=lambda _: None))
+    monkeypatch.setattr(excel_runner, "play_audio_file", lambda *args, **kwargs: events.append("play"))
+    monkeypatch.setattr(
+        excel_runner, "synthesize_with_library",
+        Mock(return_value=SimpleNamespace(path="utterance.wav", backend="test", duration_sec=1)),
+    )
+    for name in (
+        "start_scrcpy_record", "extract_frames", "extract_asr_frames_from_video",
+        "probe_has_audio", "start_host_mic_record", "poll_post_speech",
+    ):
+        monkeypatch.setattr(excel_runner, name, Mock(side_effect=AssertionError(name)))
+
+    if text_mode:
+        timing_points = [
+            "epochMs=1577836801050 trace=- stage=INTENT event=START textLen=4",
+            "epochMs=1577836801100 trace=- stage=INTENT event=END matched=true actions=[sys_volume_up]",
+            "epochMs=1577836802220 trace=- stage=CONTROL event=START plan=plan_is_one",
+            "epochMs=1577836802350 trace=- stage=ACTION event=START action=sys_volume_up",
+            "epochMs=1577836802370 trace=- stage=ACTION event=END action=sys_volume_up",
+        ]
+    else:
+        timing_points = [
+            "epochMs=1577836802100 trace=asr-one stage=ASR event=FINAL turn=u-one text=增大音量 suppressed=false",
+            "epochMs=1577836802115 trace=u-one stage=TURN event=ASR_FINAL request=voice-one textLen=4",
+            "epochMs=1577836802350 trace=u-one stage=CONTROL event=ACTION_START source=LOCAL action=sys_volume_up",
+            "epochMs=1577836802370 trace=u-one stage=FEEDBACK event=RECEIVED outcome=LOCAL_SUCCESS success=true code=OK",
+        ]
+    stub_live_device_logcat.raw.write_text(
+        "\n".join(f"01-01 08:00:00.000  12  34 D SecPerf : {line}" for line in timing_points),
+        encoding="utf-8",
+    )
+    case = EvalCase("NO-VIDEO", "增大音量", steps=[CaseStep("增大音量", wait_sec=0)], expected="音量增大")
+
+    capture = excel_runner.capture_one_case(case, cfg, judge_backend="mock")
+    result = excel_runner.judge_one_capture(capture, cfg, judge_backend="mock")
+
+    assert result.passed is True
+    assert events == ["frame_000000.png", "broadcast" if text_mode else "play", "frame_000001.png"]
+    assert capture.timeline["capture_backend"] == "screencap"
+    assert "record_started_at" not in capture.timeline and "recording_stop" not in capture.timeline
+    assert (capture.timeline["head_delay_sec"], capture.timeline["tail_sec"]) == (0, 0)
+    assert not capture.local_video.exists()
+    assert capture.latency_summary["log_source"] == "logcat"
+    latency = capture.latency_summary["utterances"][0]
+    assert latency["device_control_ms"] == (1300 if text_mode else 250), latency
+    if not text_mode:
+        assert latency["end_to_end_control_ms"] == 350
+        assert capture.latency_summary["asr_tail"]["utterances"][0]["asr_text"] == "增大音量"
+    meta = json.loads((capture.run_dir / "run_meta.json").read_text(encoding="utf-8"))
+    assert meta["frame_count"] == 2
+    assert meta["evaluation"]["case_context"]["steps"][0]["evidence_images"] == {
+        "before": "frame_000000.png", "after": "frame_000001.png",
+    }
+    assert meta["asr"]["enabled"] is False
+    assert meta["mos"]["utterances"][0]["record_error"] == "录屏已关闭，未采集视频音轨"
 
 
 @pytest.mark.parametrize("startup_failures", [0, 1, 2])

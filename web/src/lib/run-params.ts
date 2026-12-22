@@ -12,6 +12,7 @@ export type RunParamOverrides = {
   dialogue_reply_quiet_sec?: number;
   step_wait_sec?: number;
   head_delay_sec?: number;
+  recording_enabled?: boolean;
   tail_sec?: number;
   fps?: number;
   judge_frame_change_threshold_pct?: number;
@@ -44,6 +45,7 @@ export type RunParamOverrides = {
 export type RunParamDefaults = {
   step_wait_sec: number;
   head_delay_sec: number;
+  recording_enabled: boolean;
   tail_sec: number;
   fps: number;
   judge_frame_change_threshold_pct: number;
@@ -76,6 +78,7 @@ export type RunParamDefaults = {
 const FALLBACK_DEFAULTS: RunParamDefaults = {
   step_wait_sec: 3,
   head_delay_sec: 1,
+  recording_enabled: true,
   tail_sec: 0,
   fps: 1,
   judge_frame_change_threshold_pct: 5,
@@ -136,6 +139,7 @@ export function readRunParamDefaults(): RunParamDefaults {
     return {
       step_wait_sec: Number(raw.step_wait_sec ?? FALLBACK_DEFAULTS.step_wait_sec),
       head_delay_sec: Number(raw.head_delay_sec ?? FALLBACK_DEFAULTS.head_delay_sec),
+      recording_enabled: raw.recording_enabled ?? FALLBACK_DEFAULTS.recording_enabled,
       tail_sec: Number(raw.tail_sec ?? FALLBACK_DEFAULTS.tail_sec),
       fps: Number(raw.fps ?? FALLBACK_DEFAULTS.fps),
       judge_frame_change_threshold_pct: raw.judge_frame_change_threshold_pct ?? FALLBACK_DEFAULTS.judge_frame_change_threshold_pct,
@@ -194,6 +198,7 @@ export function sanitizeOverrides(input: RunParamOverrides | null | undefined): 
   if (typeof input.dialogue_adb_wake === "boolean") out.dialogue_adb_wake = input.dialogue_adb_wake;
   if (typeof input.wake_check_enabled === "boolean") out.wake_check_enabled = input.wake_check_enabled;
   if (typeof input.asr_semantic_enabled === "boolean") out.asr_semantic_enabled = input.asr_semantic_enabled;
+  if (typeof input.recording_enabled === "boolean") out.recording_enabled = input.recording_enabled;
   const quiet = input.dialogue_reply_quiet_sec;
   if (typeof quiet === "number" && Number.isSafeInteger(quiet) && quiet >= 1) out.dialogue_reply_quiet_sec = quiet;
   const threshold = input.judge_frame_change_threshold_pct;

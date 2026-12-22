@@ -175,6 +175,7 @@ type CalibrateJob = {
 type RunParams = {
   step_wait_sec: number;
   head_delay_sec: number;
+  recording_enabled: boolean;
   tail_sec: number;
   fps: number;
   max_retries: number;
@@ -234,6 +235,7 @@ type TtsLibraryStatus = {
 const PARAM_FALLBACK: RunParams = {
   step_wait_sec: 3,
   head_delay_sec: 1,
+  recording_enabled: true,
   tail_sec: 0,
   fps: 1,
   max_retries: 3,
@@ -439,6 +441,7 @@ export function ConsoleClient({ section, cloud = false }: { section: ConsoleSect
     if (
       key === "asr_enabled" ||
       key === "asr_semantic_enabled" ||
+      key === "recording_enabled" ||
       key === "latency_enabled" ||
       key === "mos_enabled" ||
       key === "asr_early_stop" ||
@@ -779,6 +782,7 @@ export function ConsoleClient({ section, cloud = false }: { section: ConsoleSect
     key:
       | "asr_enabled"
       | "asr_semantic_enabled"
+      | "recording_enabled"
       | "latency_enabled"
       | "mos_enabled"
       | "asr_early_stop"
@@ -1241,7 +1245,7 @@ export function ConsoleClient({ section, cloud = false }: { section: ConsoleSect
   function changedRunParams() {
     const keys = Object.keys(params) as (keyof RunParams)[];
     return Object.fromEntries(keys
-      .filter((key) => key !== "wake_check_enabled" && key !== "asr_semantic_enabled" && params[key] !== paramDefaults.current[key])
+      .filter((key) => key !== "wake_check_enabled" && key !== "asr_semantic_enabled" && key !== "recording_enabled" && params[key] !== paramDefaults.current[key])
       .map((key) => [key, params[key]]));
   }
 
@@ -1334,6 +1338,7 @@ export function ConsoleClient({ section, cloud = false }: { section: ConsoleSect
                 ...(cloud && !voiceSelected ? { concurrency: Number(concurrency) } : {}),
                 params: {
                   ...changedRunParams(),
+                  ...(!voiceSelected ? { recording_enabled: params.recording_enabled } : {}),
                   ...(showAsrSemantic ? { asr_semantic_enabled: params.asr_semantic_enabled } : {}),
                   ...(!voiceSelected && !params.use_text_interface ? { wake_enabled: params.wake_enabled } : {}),
                   ...(!voiceSelected && wakeActive ? { wake_check_enabled: params.wake_check_enabled } : {}),
@@ -2130,6 +2135,20 @@ export function ConsoleClient({ section, cloud = false }: { section: ConsoleSect
               <p className="text-xs leading-relaxed text-muted-foreground [overflow-wrap:anywhere]">
                 默认来自 {paramSource}，调整仅用于本次任务。
               </p>
+              <div className="space-y-1">
+                <label className="flex items-center gap-2 text-sm font-medium">
+                  <input
+                    type="checkbox"
+                    checked={params.recording_enabled}
+                    onChange={(e) => setBoolParam("recording_enabled", e.target.checked)}
+                    aria-describedby="recording-help"
+                  />
+                  录制 S50 屏幕
+                </label>
+                <p id="recording-help" className="text-xs text-muted-foreground">
+                  关闭后，GUI 判分使用首句执行前和各句执行后的截图，设备日志和时延照常采集。离线 ASR 截图评判和录屏音轨 MOS 需要录屏。
+                </p>
+              </div>
               <div className="grid gap-3 sm:grid-cols-2 2xl:grid-cols-4">
                 <div className="space-y-1.5">
                   <Label htmlFor="p-wait" className="text-xs text-muted-foreground">
@@ -2157,6 +2176,7 @@ export function ConsoleClient({ section, cloud = false }: { section: ConsoleSect
                     min={0}
                     step={0.5}
                     value={params.head_delay_sec}
+                    disabled={!params.recording_enabled}
                     onChange={(e) => setParam("head_delay_sec", e.target.value)}
                   />
                 </div>
@@ -2170,9 +2190,10 @@ export function ConsoleClient({ section, cloud = false }: { section: ConsoleSect
                     min={0}
                     step={0.5}
                     value={params.tail_sec}
+                    disabled={!params.recording_enabled}
                     onChange={(e) => setParam("tail_sec", e.target.value)}
                   />
-                  {!params.use_text_interface && (
+                  {!params.use_text_interface && params.recording_enabled && (
                     <p className="text-[11px] text-muted-foreground">
                       末句播完后至少观察 8 秒，已包含各项评测的等待时间。这里填写额外录制的秒数。
                     </p>
@@ -2188,6 +2209,7 @@ export function ConsoleClient({ section, cloud = false }: { section: ConsoleSect
                     min={0}
                     step={0.5}
                     value={params.fps}
+                    disabled={!params.recording_enabled}
                     onChange={(e) => setParam("fps", e.target.value)}
                   />
                 </div>

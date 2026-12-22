@@ -128,6 +128,12 @@ def evaluate_gui_poll_images(
     title_exception = ""
     if case_context is not None:
         playback_guide = ""
+        screenshot_guide = ""
+        if case_context.get("capture_backend") == "screencap":
+            screenshot_guide = (
+                "- 本次只在命令边界取图。evidence_images.before 和 after 是每条语料的前后截图文件名。"
+                "请按文件名对照当前提供的图。缺失的图和两张图之间的画面均为未知。"
+            )
         if any(
             "mango_playback" in ((step.get("device_state") or {}).get(phase) or {})
             for step in case_context.get("steps", []) for phase in ("before", "after")
@@ -148,6 +154,7 @@ def evaluate_gui_poll_images(
 - 仅当截图缺失或无法判断某项预期时，才用对应轮次的设备前后读数。未指定音频流的「音量」使用 system_volume（Android STREAM_SYSTEM），明确指定媒体或其他音频流时使用 media_volume 或 other_audio_streams 中对应的读数。screen_brightness 表示系统亮度设置。
 - 使用读数时，绝对百分比按取值范围换算并考虑档位取整；相对变化及保持不变须比较对应操作前后的读数。整条用例的预期可使用 case_device_state。null 表示未知，预置目标或语料中的数值不代表实测结果。两种证据都不足时判 failed。
 - 在 reason 中说明使用的是截图还是设备读数。用截图判定时引用可辨认的控件或数值；回退到读数时说明截图缺少什么证据，并列出对应轮次和前后读数。evidence 只引用实际支持结论的截图，没有相关截图时可用空数组。
+{screenshot_guide}
 {playback_guide}
 用例上下文和设备实测值（JSON）：
 {json.dumps(case_context, ensure_ascii=False, indent=2)}

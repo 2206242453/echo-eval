@@ -251,6 +251,7 @@ class RunConfig:
     skip_launch_ads: bool = False
     use_text_interface: bool = False
     mute_after_case: bool = True
+    recording_enabled: bool = True
 
 
 @dataclass
@@ -540,6 +541,7 @@ def load_config(path: Path | str | None = None) -> AppConfig:
         skip_launch_ads=bool(run_raw.get("skip_launch_ads", False)),
         use_text_interface=bool(run_raw.get("use_text_interface", False)),
         mute_after_case=bool(run_raw.get("mute_after_case", RunConfig.mute_after_case)),
+        recording_enabled=bool(run_raw.get("recording_enabled", RunConfig.recording_enabled)),
         wake_text=str(run_raw.get("wake_text") or "小翼管家").strip() or "小翼管家",
         wake_wait_sec=float(
             run_raw.get("wake_wait_sec")
@@ -751,6 +753,7 @@ def public_run_defaults(cfg: AppConfig | None = None) -> dict[str, Any]:
         "wake_check_enabled": c.run.wake_check_enabled is not False,
         "skip_launch_ads": bool(c.run.skip_launch_ads),
         "use_text_interface": bool(c.run.use_text_interface),
+        "recording_enabled": bool(c.run.recording_enabled),
         "mute_after_case": bool(c.run.mute_after_case),
         "wake_text": str(c.run.wake_text or "小翼管家"),
         "wake_wait_sec": float(c.run.wake_wait_sec),
@@ -832,6 +835,8 @@ def apply_runtime_overrides(cfg: AppConfig, overrides: dict[str, Any] | None) ->
         cfg.run.skip_launch_ads = bool(overrides["skip_launch_ads"])
     if overrides.get("use_text_interface") is not None:
         cfg.run.use_text_interface = bool(overrides["use_text_interface"])
+    if overrides.get("recording_enabled") is not None:
+        cfg.run.recording_enabled = bool(overrides["recording_enabled"])
     if overrides.get("mute_after_case") is not None:
         cfg.run.mute_after_case = bool(overrides["mute_after_case"])
     if overrides.get("wake_text") is not None:
@@ -915,6 +920,7 @@ def export_config_dict(cfg: AppConfig) -> dict[str, Any]:
             **({"wake_check_enabled": cfg.run.wake_check_enabled} if cfg.run.wake_check_enabled is not None else {}),
             "skip_launch_ads": cfg.run.skip_launch_ads,
             "use_text_interface": cfg.run.use_text_interface,
+            "recording_enabled": cfg.run.recording_enabled,
             "mute_after_case": cfg.run.mute_after_case,
             "wake_text": cfg.run.wake_text,
             "wake_wait_sec": cfg.run.wake_wait_sec,

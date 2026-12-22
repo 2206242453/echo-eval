@@ -54,7 +54,7 @@ from echo_eval.device.system_controls import read_system_snapshot, set_media_vol
 from echo_eval.judge.asr import judge_asr_utterance
 from echo_eval.judge.frame_selection import FrameFilterOptions
 from echo_eval.judge.mos import judge_mos_utterance
-from echo_eval.judge.service import JudgeError, judge_images
+from echo_eval.judge.service import JudgeError, collect_images, judge_images
 from echo_eval.judge.wake_check import WAKE_CHECK_TIMEOUT_LIMIT_SEC, evaluate_wake_images, evaluate_wake_images_mock
 from echo_eval.precondition import (
     PreconditionSkip,
@@ -193,6 +193,11 @@ def _mos_use_video_deferred(cfg: AppConfig) -> bool:
         return False
     # auto
     return bool(cfg.capture.use_scrcpy)
+
+
+def _case_asr_images_enabled(cfg: AppConfig, *, text_mode: bool, recording_enabled: bool) -> bool:
+    mode = str(cfg.asr.capture_mode or "offline").strip().lower()
+    return cfg.asr.enabled and not text_mode and (recording_enabled or mode in ("live", "hybrid"))
 
 
 def math_ceil(x: float) -> int:
@@ -589,8 +594,9 @@ def _capture_one_case(
         adb.connect(timeout_sec=cfg.adb.connect_timeout_sec)
     # Retry only packages left over from a failed or interrupted cleanup.
     app_cleanup.stop(adb, case_id=case.case_id)
-    use_scrcpy = bool(cfg.capture.use_scrcpy)
-    if not use_scrcpy and not adb.has_screenrecord():
+    recording_enabled = cfg.run.recording_enabled
+    use_scrcpy = recording_enabled and bool(cfg.capture.use_scrcpy)
+    if recording_enabled and not use_scrcpy and not adb.has_screenrecord():
         raise AdbError("设备无 screenrecord（可改 capture.backend: scrcpy）")
 
     run_dir = _new_capture_dir(cfg.capture.local_root(), case.case_id)
@@ -598,7 +604,11 @@ def _capture_one_case(
     steps_dir.mkdir(parents=True, exist_ok=True)
     text_mode = cfg.run.use_text_interface
     input_mode = "text" if text_mode else "voice"
-    asr_enabled = cfg.asr.enabled and not text_mode
+    asr_enabled = _case_asr_images_enabled(cfg, text_mode=text_mode, recording_enabled=recording_enabled)
+    asr_mode = str(cfg.asr.capture_mode or "offline").strip().lower()
+    mos_from_video = _mos_use_video_deferred(cfg)
+    capture_mos = cfg.mos.enabled and (recording_enabled or not mos_from_video)
+    capture_stills = not recording_enabled and extract_frames_flag
     wake_enabled = cfg.run.wake_enabled and not text_mode
     wake_check_enabled = cfg.run.wake_check_enabled is not False
     cloud_tts = task_tts_library(cfg.tts.library_dir) if not text_mode and cfg.tts.prefer_library and case.steps else None
@@ -737,7 +747,7 @@ def _capture_one_case(
         post = wait_sec
         if asr_enabled:
             post = max(post, float(cfg.asr.window_sec))
-        if cfg.mos.enabled:
+        if capture_mos:
             post = max(post, float(cfg.mos.window_sec))
         launch_name = launch_app_name(step.text)
         player_app = playback_app(player_app, launch_name)
@@ -779,8 +789,8 @@ def _capture_one_case(
             }
         )
 
-    head = float(cfg.run.head_delay_sec)
-    tail = float(cfg.run.tail_sec)
+    head = float(cfg.run.head_delay_sec) if recording_enabled else 0.0
+    tail = float(cfg.run.tail_sec) if recording_enabled else 0.0
     wake_wait = max(0.0, float(cfg.run.wake_wait_sec)) if wake_check_enabled else _WAKE_DIRECT_WAIT_SEC
     wake_dur_est = sum(recording["duration_sec"] + max(2.0, wake_wait) for recording in wake_recordings)
     # Allow time for ADB state reads, volume setup and text broadcasts.
@@ -796,7 +806,7 @@ def _capture_one_case(
     # Keep the watchdog separate from normal stop timing. Wake evaluation runs
     # inside the recording and can take a full model timeout on each attempt.
     recording_limit_sec = duration_sec
-    if not text_mode:
+    if recording_enabled and not text_mode:
         recording_limit_sec += _VOICE_RECORDING_GUARD_SEC
         if use_scrcpy and wake_check_enabled:
             recording_limit_sec += len(wake_recordings) * WAKE_CHECK_TIMEOUT_LIMIT_SEC
@@ -807,11 +817,10 @@ def _capture_one_case(
     remote_dir = cfg.capture.remote_dir.rstrip("/")
     remote_file = f"{remote_dir}/{cfg.capture.remote_filename.lstrip('/')}"
     remote_on_device = remote_file if remote_file.startswith("/") else f"/{remote_file}"
-    recorder_pid_file = f"{remote_on_device}.{uuid.uuid4().hex}.pid" if not use_scrcpy else ""
+    recorder_pid_file = f"{remote_on_device}.{uuid.uuid4().hex}.pid" if recording_enabled and not use_scrcpy else ""
     local_video = run_dir / "capture.mp4"
-    mos_from_video = _mos_use_video_deferred(cfg)
 
-    if not use_scrcpy:
+    if recording_enabled and not use_scrcpy:
         adb.ensure_remote_dir(remote_dir)
         adb.rm_remote(remote_on_device)
 
@@ -821,15 +830,18 @@ def _capture_one_case(
         "input_mode": input_mode,
         "head_delay_sec": head,
         "tail_sec": tail,
-        "planned_duration_sec": duration_sec,
-        "recording_limit_sec": recording_limit_sec,
-        "capture_backend": "scrcpy" if use_scrcpy else "screenrecord",
+        "planned_duration_sec": duration_sec if recording_enabled else None,
+        "recording_limit_sec": recording_limit_sec if recording_enabled else None,
+        "recording_enabled": recording_enabled,
+        "capture_backend": ("scrcpy" if use_scrcpy else "screenrecord") if recording_enabled else "screencap",
+        "capture_audio": False,
         "mos_source_plan": "video" if mos_from_video else "host_mic",
         "wake": None,
         "steps": [],
     }
 
-    recording_label = "录屏+文字指令" if text_mode else "录屏+播报"
+    capture_label = "录屏" if recording_enabled else "截图" if capture_stills else "无画面采集"
+    recording_label = f"{capture_label}+{'文字指令' if text_mode else '播报'}"
     _prog_device(
         case,
         index=case_index,
@@ -906,9 +918,19 @@ def _capture_one_case(
         nonlocal last_device_time
         observed = _read_case_device_time(adb, case.case_id, phase)
         if observed < last_device_time:
-            raise AdbError(f"设备系统时间回拨（{phase}），无法对齐指令与录屏")
+            raise AdbError(f"设备系统时间回拨（{phase}），无法对齐指令打点")
         last_device_time = observed
         return beijing_iso(observed), round((observed - recording_reference).total_seconds(), 3)
+
+    def save_case_frame(index: int) -> str | None:
+        frame = run_dir / "frames" / f"frame_{index:06d}.png"
+        try:
+            adb.screencap_png(frame, timeout=8)
+        except (AdbError, OSError) as exc:
+            frame.unlink(missing_ok=True)
+            print(f"[echo-eval][warn] case={case.case_id} 截图 {frame.name} 失败：{exc}", flush=True)
+            return None
+        return frame.name
 
     try:
         try:
@@ -917,7 +939,8 @@ def _capture_one_case(
         except (OSError, RuntimeError) as exc:
             timing_error = str(exc)
         for attempt in range(2 if use_scrcpy else 1):
-            recording_reference = _read_case_device_time(adb, case.case_id, "录屏启动前", retry_timeout=True)
+            phase = "录屏启动前" if recording_enabled else "用例开始前"
+            recording_reference = _read_case_device_time(adb, case.case_id, phase, retry_timeout=True)
             recording_timer = time.monotonic()
             if use_scrcpy:
                 scrcpy_proc, scrcpy_meta = start_scrcpy_record(
@@ -934,7 +957,7 @@ def _capture_one_case(
                     require_audio=bool(cfg.capture.scrcpy_require_audio),
                     stop_early=True,
                 )
-            else:
+            elif recording_enabled:
                 proc = adb.screenrecord_start(remote_on_device, recording_limit_sec, pid_file=recorder_pid_file)
             if head > 0:
                 time.sleep(head)
@@ -955,7 +978,8 @@ def _capture_one_case(
             break
 
         last_device_time = recording_reference
-        timeline["record_started_at"] = beijing_iso(recording_reference)
+        if recording_enabled:
+            timeline["record_started_at"] = beijing_iso(recording_reference)
         if recording_volume_settings:
             # scrcpy's output capture can move the media stream to an output
             # with its own volume index. Set the same baseline on that output.
@@ -1077,6 +1101,7 @@ def _capture_one_case(
                     str((timeline.get("wake") or {}).get("reason") or "唤醒失败")
                 )
 
+        last_frame = None
         for step_i, item in enumerate(stimulus_steps, 1):
             _prog_device(
                 case,
@@ -1098,6 +1123,8 @@ def _capture_one_case(
                 remaining = wake_ready_at - time.monotonic()
                 if remaining > 0:
                     time.sleep(remaining)
+            if step_i == 1 and capture_stills:
+                last_frame = save_case_frame(0)
             action = "文字广播" if text_mode else "语音播放"
             started_at, start_offset = sample_device_time(f"第 {step_i} 条语料{action}前")
             step_record = dict(item)
@@ -1120,17 +1147,17 @@ def _capture_one_case(
             else:
                 step_record.update(play_ended_at=ended_at, play_end_offset_sec=end_offset)
                 if final_play_end is not None:
+                    recording_window = f" 额外尾录={tail:g}s 录屏上限={recording_limit_sec}s" if recording_enabled else ""
                     print(
                         f"[echo-eval] case={case.case_id} 末句播放结束 host={final_play_end_host} "
-                        f"s50={ended_at} 最少观察={_FINAL_VOICE_MIN_WAIT_SEC:g}s "
-                        f"额外尾录={tail:g}s 录屏上限={recording_limit_sec}s",
+                        f"s50={ended_at} 最少观察={_FINAL_VOICE_MIN_WAIT_SEC:g}s{recording_window}",
                         flush=True,
                     )
 
             mos_info: dict[str, Any] = {"enabled": bool(cfg.mos.enabled)}
             mic_proc = None
             mic_meta = None
-            if cfg.mos.enabled and mos_from_video:
+            if capture_mos and mos_from_video:
                 mos_info.update(
                     {
                         "source": "video",
@@ -1140,7 +1167,7 @@ def _capture_one_case(
                         "window_sec": float(cfg.mos.window_sec),
                     }
                 )
-            elif cfg.mos.enabled:
+            elif capture_mos:
                 mos_wav = run_dir / "mos_audio" / f"step_{step_i:02d}.wav"
                 try:
                     mic_proc, mic_meta = start_host_mic_record(
@@ -1157,9 +1184,10 @@ def _capture_one_case(
                     mos_info.update(
                         {"ok": False, "error": str(e), "path": "", "source": "host_mic"}
                     )
+            elif cfg.mos.enabled:
+                mos_info.update(ok=False, source="video", error="录屏已关闭，未采集视频音轨")
 
             # ASR may use live images or extract them from the video later.
-            asr_mode = str(cfg.asr.capture_mode or "offline").strip().lower()
             post_info: dict[str, Any] = {
                 "asr_enabled": asr_enabled,
                 "asr_capture_mode": asr_mode,
@@ -1214,7 +1242,7 @@ def _capture_one_case(
                 mic_meta = finish_host_mic_record(mic_proc, mic_meta)
                 mos_info.update(host_mic_meta(mic_meta))
                 mos_elapsed = float(cfg.mos.window_sec)
-            elif cfg.mos.enabled and mos_from_video:
+            elif capture_mos and mos_from_video:
                 # Keep wall time so assistant reply lands inside the video window.
                 extra = max(0.0, float(cfg.mos.window_sec) - post_elapsed)
                 if extra > 0:
@@ -1232,6 +1260,10 @@ def _capture_one_case(
             if remain_wait > 0:
                 time.sleep(remain_wait)
 
+            if capture_stills:
+                after_frame = save_case_frame(step_i)
+                step_record["evidence_images"] = {"before": last_frame, "after": after_frame}
+                last_frame = after_frame
             after_controls = read_system_snapshot(adb)
             if step_i in playback_steps:
                 before_rate = before_controls["mango_playback"]
@@ -1261,83 +1293,83 @@ def _capture_one_case(
                 asr_poll=asr_poll, post_speech=post_info, mos_record=mos_info,
                 device_state={"before": before_controls, "after": after_controls}, launch_ad=launch_ad,
             )
-        if tail > 0:
-            if text_mode:
-                remaining = duration_sec - (time.monotonic() - recording_timer)
-                time.sleep(max(0.0, min(tail, remaining)))
-            else:
-                time.sleep(tail)
-        stop_time = time.monotonic()
-        stop_info: dict[str, Any] = {
-            "request_offset_sec": round(stop_time - recording_timer, 3),
-            "requested": False,
-        }
-        if final_play_end is not None:
-            stop_info.update(
-                play_returned_at_host=final_play_end_host,
-                request_at_host=beijing_iso(timespec="milliseconds"),
-                wait_after_play_sec=round(stop_time - final_play_end, 3),
-                min_wait_after_play_sec=_FINAL_VOICE_MIN_WAIT_SEC,
-            )
-            print(
-                f"[echo-eval] case={case.case_id} 请求停录 host={stop_info['request_at_host']} "
-                f"末句播完后等待={stop_info['wait_after_play_sec']:.3f}s",
-                flush=True,
-            )
-        timeline["recording_stop"] = stop_info
-        if use_scrcpy:
-            assert scrcpy_proc is not None and scrcpy_meta is not None
-            scrcpy_done = wait_scrcpy_record(
-                scrcpy_proc,
-                scrcpy_meta,
-                timeout_sec=None if text_mode else _SCRCPY_FINALIZE_TIMEOUT_SEC,
-                ffmpeg_path=cfg.capture.ffmpeg_path,
-            )
-            stop_info.update(
-                requested=bool(scrcpy_done.get("stop_requested")),
-                ended_early=bool(scrcpy_done.get("ended_early")),
-                warning=scrcpy_done.get("stop_warning") or "",
-            )
-            timeline["scrcpy_record"] = {
-                "audio": scrcpy_done.get("audio"),
-                "returncode": scrcpy_done.get("returncode"),
-                "warn": scrcpy_done.get("warn") or "",
-                "ffprobe": scrcpy_done.get("ffprobe") or "",
-                "stderr_tail": (scrcpy_done.get("stderr") or "")[-800:],
+        if recording_enabled:
+            if tail > 0:
+                if text_mode:
+                    remaining = duration_sec - (time.monotonic() - recording_timer)
+                    time.sleep(max(0.0, min(tail, remaining)))
+                else:
+                    time.sleep(tail)
+            stop_time = time.monotonic()
+            stop_info: dict[str, Any] = {
+                "request_offset_sec": round(stop_time - recording_timer, 3),
+                "requested": False,
             }
-        else:
-            assert proc is not None
-            try:
-                stop_info["requested"] = adb.screenrecord_stop(
-                    proc, remote_path=remote_on_device, pid_file=recorder_pid_file,
+            if final_play_end is not None:
+                stop_info.update(
+                    play_returned_at_host=final_play_end_host,
+                    request_at_host=beijing_iso(timespec="milliseconds"),
+                    wait_after_play_sec=round(stop_time - final_play_end, 3),
+                    min_wait_after_play_sec=_FINAL_VOICE_MIN_WAIT_SEC,
                 )
-                stop_info["ended_early"] = not stop_info["requested"]
-            except AdbError as exc:
-                stop_info["warning"] = f"ADB 录屏主动停止失败，将等待录屏上限：{exc}"
-                print(f"[echo-eval][warn] {stop_info['warning']}", flush=True)
-            # screenrecord_wait adds a finalization allowance. Do not wait a
-            # second full recording duration if the device did not acknowledge.
-            wait_budget = recording_limit_sec
-            if not text_mode:
-                wait_budget = 0 if stop_info["requested"] else max(
-                    0, math.ceil(recording_limit_sec - (time.monotonic() - recording_timer))
+                print(
+                    f"[echo-eval] case={case.case_id} 请求停录 host={stop_info['request_at_host']} "
+                    f"末句播完后等待={stop_info['wait_after_play_sec']:.3f}s",
+                    flush=True,
                 )
-            adb.screenrecord_wait(proc, duration_sec=wait_budget)
-        if final_play_end is not None:
-            stop_info["finalized_at_host"] = beijing_iso(timespec="milliseconds")
-            level = "[warn]" if stop_info.get("ended_early") or stop_info.get("warning") else ""
-            print(
-                f"[echo-eval]{level} case={case.case_id} 停录处理完成 host={stop_info['finalized_at_host']} "
-                f"提前退出={stop_info.get('ended_early')} 主动停录={stop_info['requested']}",
-                flush=True,
-            )
+            timeline["recording_stop"] = stop_info
+            if use_scrcpy:
+                assert scrcpy_proc is not None and scrcpy_meta is not None
+                scrcpy_done = wait_scrcpy_record(
+                    scrcpy_proc,
+                    scrcpy_meta,
+                    timeout_sec=None if text_mode else _SCRCPY_FINALIZE_TIMEOUT_SEC,
+                    ffmpeg_path=cfg.capture.ffmpeg_path,
+                )
+                stop_info.update(
+                    requested=bool(scrcpy_done.get("stop_requested")),
+                    ended_early=bool(scrcpy_done.get("ended_early")),
+                    warning=scrcpy_done.get("stop_warning") or "",
+                )
+                timeline["scrcpy_record"] = {
+                    "audio": scrcpy_done.get("audio"),
+                    "returncode": scrcpy_done.get("returncode"),
+                    "warn": scrcpy_done.get("warn") or "",
+                    "ffprobe": scrcpy_done.get("ffprobe") or "",
+                    "stderr_tail": (scrcpy_done.get("stderr") or "")[-800:],
+                }
+            else:
+                assert proc is not None
+                try:
+                    stop_info["requested"] = adb.screenrecord_stop(
+                        proc, remote_path=remote_on_device, pid_file=recorder_pid_file,
+                    )
+                    stop_info["ended_early"] = not stop_info["requested"]
+                except AdbError as exc:
+                    stop_info["warning"] = f"ADB 录屏主动停止失败，将等待录屏上限：{exc}"
+                    print(f"[echo-eval][warn] {stop_info['warning']}", flush=True)
+                # screenrecord_wait adds a finalization allowance. Do not wait a
+                # second full recording duration if the device did not acknowledge.
+                wait_budget = recording_limit_sec
+                if not text_mode:
+                    wait_budget = 0 if stop_info["requested"] else max(
+                        0, math.ceil(recording_limit_sec - (time.monotonic() - recording_timer))
+                    )
+                adb.screenrecord_wait(proc, duration_sec=wait_budget)
+            if final_play_end is not None:
+                stop_info["finalized_at_host"] = beijing_iso(timespec="milliseconds")
+                level = "[warn]" if stop_info.get("ended_early") or stop_info.get("warning") else ""
+                print(
+                    f"[echo-eval]{level} case={case.case_id} 停录处理完成 host={stop_info['finalized_at_host']} "
+                    f"提前退出={stop_info.get('ended_early')} 主动停录={stop_info['requested']}",
+                    flush=True,
+                )
     except Exception:
         if use_scrcpy:
             stop_scrcpy_record(scrcpy_proc)
-        else:
+        elif proc is not None:
             try:
-                if proc is not None:
-                    proc.kill()
+                proc.kill()
             except Exception:
                 pass
         if timeline["steps"]:
@@ -1380,7 +1412,7 @@ def _capture_one_case(
                 f"{warn}",
                 flush=True,
             )
-    else:
+    elif recording_enabled:
         _prog_device(
             case,
             index=case_index,
@@ -1391,10 +1423,9 @@ def _capture_one_case(
         )
         adb.pull(_device_posix(remote_on_device), local_video)
         adb.rm_remote(remote_on_device)
-        timeline["capture_audio"] = False
 
     # Deferred MOS: cut wav from capture.mp4 after recording is ready.
-    if cfg.mos.enabled and mos_from_video:
+    if capture_mos and mos_from_video:
         has_a = bool(timeline.get("capture_audio"))
         for step in timeline.get("steps") or []:
             if not isinstance(step, dict):
@@ -1468,15 +1499,14 @@ def _capture_one_case(
             step["mos_record"] = rec
 
     # Offline / hybrid ASR: sample frames from capture.mp4 after recording.
-    asr_mode_final = str(cfg.asr.capture_mode or "offline").strip().lower()
-    if asr_enabled and asr_mode_final in ("offline", "hybrid") and local_video.is_file():
+    if recording_enabled and asr_enabled and asr_mode in ("offline", "hybrid") and local_video.is_file():
         asr_dir = run_dir / "asr_frames"
         for step in timeline.get("steps") or []:
             if not isinstance(step, dict):
                 continue
             poll = step.get("asr_poll") if isinstance(step.get("asr_poll"), dict) else {}
             live_paths = [str(p) for p in (poll.get("paths") or []) if p]
-            need_offline = asr_mode_final == "offline" or len(live_paths) < 2
+            need_offline = asr_mode == "offline" or len(live_paths) < 2
             if not need_offline:
                 continue
             start = float(step.get("play_end_offset_sec") or 0.0)
@@ -1498,7 +1528,7 @@ def _capture_one_case(
                     uniq.append(p)
             step["asr_poll"] = {
                 "enabled": True,
-                "mode": offline.get("mode") or asr_mode_final,
+                "mode": offline.get("mode") or asr_mode,
                 "paths": uniq,
                 "offsets_sec": list(offline.get("offsets_sec") or []),
                 "count": len(uniq),
@@ -1592,23 +1622,26 @@ def judge_one_capture(
     *,
     judge_backend: JudgeBackend = "auto",
 ) -> RunResult:
-    """Background: extract frames + VL/mock judge + report. Failures become error results."""
+    """Prepare screenshot evidence, run the judge and write a report."""
     case = cap.case
     idx = cap.case_index
     input_mode = cap.timeline.get("input_mode", "voice")
     text_mode = input_mode == "text"
-    asr_enabled = cfg.asr.enabled and not text_mode
+    recording_enabled = cap.timeline.get("recording_enabled", True)
+    asr_enabled = _case_asr_images_enabled(cfg, text_mode=text_mode, recording_enabled=recording_enabled)
     try:
         _prog_judge(
             case,
             index=idx,
             judge_status="running",
-            judge_label="抽帧中",
+            judge_label="抽帧中" if recording_enabled else "整理截图",
             status="running",
         )
         frame_paths: list[str] = []
         frames_dir = cap.run_dir / "frames"
-        if cap.extract_frames_flag and cfg.capture.fps > 0:
+        if not recording_enabled:
+            frame_paths = collect_images(cap.run_dir)
+        elif cap.extract_frames_flag and cfg.capture.fps > 0:
             frames = extract_frames(
                 cap.local_video,
                 frames_dir,
@@ -1631,6 +1664,7 @@ def judge_one_capture(
         steps = cap.timeline.get("steps", [])
         case_context = {
             "input_mode": input_mode,
+            "capture_backend": cap.timeline.get("capture_backend"),
             "precondition_steps": case.precondition_steps,
             "case_device_state": {
                 "before": (steps[0].get("device_state") or {}).get("before") if steps else None,
@@ -1643,6 +1677,7 @@ def judge_one_capture(
                     "utterance": step["text"],
                     "expected": step["expected"],
                     "device_state": step.get("device_state"),
+                    **({"evidence_images": step["evidence_images"]} if "evidence_images" in step else {}),
                 }
                 for step in steps
             ],
@@ -1652,7 +1687,7 @@ def judge_one_capture(
             threshold_pct=threshold,
             protected_indices=_judge_frame_anchors(cap.timeline, cfg.capture.fps, len(frame_paths)),
             ffmpeg_path=cfg.capture.ffmpeg_path,
-        ) if threshold > 0 and frame_paths else None
+        ) if recording_enabled and threshold > 0 and frame_paths else None
         evaluation = judge_images(
             exceptions=expects, run_dir=cap.run_dir, backend=judge_backend, case_context=case_context,
             frame_filter=frame_filter,
@@ -1667,6 +1702,8 @@ def judge_one_capture(
             "accuracy": None,
             "utterances": [],
         }
+        if cfg.asr.enabled and not text_mode and not asr_enabled:
+            asr_summary["status_reason"] = "录屏已关闭，未执行离线 ASR 截图评判"
         if asr_enabled:
             _prog_judge(
                 case,
@@ -1802,6 +1839,7 @@ def judge_one_capture(
         payload = {
             "passed": passed,
             "input_mode": input_mode,
+            "capture_backend": cap.timeline.get("capture_backend"),
             "judge_backend": evaluation.get("backend"),
             "run_dir": str(cap.run_dir),
             "evaluation": evaluation,
