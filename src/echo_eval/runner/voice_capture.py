@@ -13,6 +13,7 @@ import wave
 from pathlib import Path
 
 from echo_eval.device.secperf import SECPERF_LOGCAT_TAG
+from echo_eval.device.secperf_sdk import TEXT_TIMING_LOGCAT_TAG
 from echo_eval.runner.pcm_microphone import PcmMicrophone
 from echo_eval.runner.voice_clock import observe_clock
 
@@ -101,7 +102,7 @@ class TimingStream:
                     marker = MARKER.search(line)
                     event = self.parse_event(line)
                     if not marker and not event:
-                        if self.include_secperf and SECPERF_LOGCAT_TAG.search(line):
+                        if self.include_secperf and (SECPERF_LOGCAT_TAG.search(line) or TEXT_TIMING_LOGCAT_TAG.search(line)):
                             log.write(line + "\n")
                             log.flush()
                         continue
@@ -169,7 +170,7 @@ class TimingStream:
 
 
 class SecPerfTimingStream(TimingStream):
-    tags = ("SecPerf:V", *TimingStream.tags)
+    tags = ("SecPerf:V", "AISF_TEXT_TIMING:V", *TimingStream.tags)
     include_secperf = True
 
 

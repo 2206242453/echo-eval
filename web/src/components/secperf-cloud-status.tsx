@@ -65,10 +65,13 @@ export function SecPerfCloudStatus({ evidence }: { evidence: CloudSecperfEvidenc
   const times = [
     { label: "会话状态时间", timestamp: evidence.observed_at },
     { label: "截图上传时间", timestamp: evidence.screenshot_at },
+    { label: "请求组装完成时间", timestamp: evidence.assembly_ended_at },
     { label: "云端提交反馈时间", timestamp: evidence.submitted_at },
     { label: "WSS 写出时间", timestamp: evidence.request_at },
     { label: "云侧首次回包时间", timestamp: evidence.reply_at },
     { label: "首条业务输出时间", timestamp: evidence.first_output_at },
+    { label: "SDK 写出时间", timestamp: evidence.sdk_tx_at },
+    { label: "SDK 首响时间", timestamp: evidence.sdk_first_response_at },
     { label: "云控开始时间", timestamp: evidence.execution_started_at },
     { label: "云控结束时间", timestamp: evidence.execution_finished_at },
     { label: "云控执行反馈时间", timestamp: evidence.execution_feedback_at },
@@ -99,7 +102,7 @@ export function SecPerfCloudStatus({ evidence }: { evidence: CloudSecperfEvidenc
           {screenshotLabels[evidence.screenshot_status]}
         </Badge>
         <Badge variant={evidence.request_status === "sent_with_image" ? "pass" : "secondary"}>
-          {requestLabels[evidence.request_status]}
+          {evidence.wss_match === "time_window" ? "已匹配 WSS 写出（时间窗口）" : requestLabels[evidence.request_status]}
         </Badge>
         <Badge variant={evidence.reply_status === "received" ? "pass" : "secondary"}>
           {evidence.wss_output_status === "status_only" ? "仅收到任务状态"

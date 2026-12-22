@@ -49,6 +49,7 @@ from echo_eval.device.playback_speed import (
     read_mango_playback,
 )
 from echo_eval.device.secperf import SECPERF_LOGCAT_TAG, has_device_control_latency
+from echo_eval.device.secperf_sdk import TEXT_TIMING_LOGCAT_TAG
 from echo_eval.device.system_controls import read_system_snapshot, set_media_volume, set_system_volume
 from echo_eval.judge.asr import judge_asr_utterance
 from echo_eval.judge.frame_selection import FrameFilterOptions
@@ -305,7 +306,11 @@ def _write_report(path: Path, case: EvalCase, payload: dict[str, Any]) -> None:
                     if cloud["wss_output_status"] == "measured" and wss_ms is not None:
                         wss_detail = (f"{wss_ms} ms" if has_device_control_latency(row)
                                       else "—，缺少有效端侧操控时延，未计入统计")
+                        if cloud.get("wss_match") == "time_window":
+                            wss_detail += "（按时间窗口配对）"
                     lines.append(f"  - WSS 写出 → 首条业务输出 {wss_detail}")
+                if lat.get("enabled") and (sdk_ms := cloud.get("sdk_first_response_ms")) is not None:
+                    lines.append(f"  - SDK 写出 → 首响 {sdk_ms} ms")
                 lines.append(
                     f"  - cloud: session=`{cloud.get('client_session_id') or cloud.get('session_status')}` "
                     f"screenshot=`{cloud.get('screenshot_status')}` "
@@ -858,7 +863,7 @@ def _capture_one_case(
             for line in stream.raw.read_text(encoding="utf-8").splitlines():
                 if VOICE_LOGCAT_TAG.search(line):
                     voice_lines.append(line)
-                elif SECPERF_LOGCAT_TAG.search(line):
+                elif SECPERF_LOGCAT_TAG.search(line) or TEXT_TIMING_LOGCAT_TAG.search(line):
                     secperf_lines.append(line)
             secperf_logcat = "\n".join(secperf_lines)
             voice_logcat = "\n".join(voice_lines)

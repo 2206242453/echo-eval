@@ -132,3 +132,20 @@ def test_metadata_only_finals_in_the_same_window_must_be_unambiguous():
     [row] = summary["utterances"]
     assert row["status"] == "ambiguous"
     assert row["end_at"] is None
+
+
+def test_handoff_supplies_quoted_transcript_without_shifting_asr_final_time():
+    text = '打开 电影 "预告"。'
+    raw = "\n".join([
+        secperf(320, "stream", "FINAL", f"turn=first textLen={len(text)}"),
+        f"epochMs={EPOCH_MS+330} stage=TURN event=ASR_FINAL trace=other textLen=2 text=\"取消\"",
+        f"epochMs={EPOCH_MS+335} stage=TURN event=ASR_FINAL trace=first textLen={len(text)} "
+        f"text={json.dumps(text, ensure_ascii=False)}",
+    ])
+    utterance = step(1, 110, 300, text=text)
+    utterance["latency"] = {"turn": "first", "turn_final_cutoff_ms": EPOCH_MS + 335}
+    [row] = summarize_asr_tail([utterance], "", "", window_sec=1, log_errors=[],
+                               secperf_logcat=raw)["utterances"]
+    assert (row["asr_text"], row["text_source"], row["latency_ms"], row["text_differs"]) == (
+        text, "turn_asr_final", 20, False,
+    )

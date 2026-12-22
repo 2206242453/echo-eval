@@ -28,11 +28,12 @@ def test_secperf_stream_retains_structured_points_without_treating_them_as_voice
     point = "12-22 08:00:00.000  12  34 D SecPerf : epochMs=1000 stage=ACTION event=START"
     voice = 'AISF_VOICE_TIMING: {"event":"ASR_FINAL","observed_at_ms":1000}'
     stream = SecPerfTimingStream(None, tmp_path)
-    stream.process = SimpleNamespace(stdout=BytesIO(f"{point}\n{voice}\nOther: ignored\n".encode()))
+    sdk = 'AISF_TEXT_TIMING: {"node":"FIRST_RESPONSE","since_ms":2637}'
+    stream.process = SimpleNamespace(stdout=BytesIO(f"{point}\n{voice}\n{sdk}\nOther: ignored\n".encode()))
 
     stream._read()
 
-    assert stream.raw.read_text(encoding="utf-8").splitlines() == [point, voice]
+    assert stream.raw.read_text(encoding="utf-8").splitlines() == [point, voice, sdk]
     assert [event["event"] for event in stream.items] == ["ASR_FINAL"]
 
 

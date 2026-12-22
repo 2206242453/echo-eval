@@ -21,12 +21,17 @@ export type CloudSecperfEvidence = SecPerfRawLogs & {
   execution_match?: "trace" | "session_id" | "window";
   observed_at?: string;
   screenshot_at?: string;
+  assembly_ended_at?: string;
   submitted_at?: string;
   request_at?: string;
   reply_at?: string;
   first_output_at?: string;
   wss_first_output_ms?: number;
-  wss_output_status?: "measured" | "status_only" | "no_output" | "ambiguous_request" | "unmatched_request";
+  wss_output_status?: "measured" | "status_only" | "no_output" | "ambiguous_request" | "ambiguous_window" | "unmatched_request";
+  wss_match?: "session_id" | "time_window";
+  sdk_tx_at?: string;
+  sdk_first_response_at?: string;
+  sdk_first_response_ms?: number;
   execution_started_at?: string;
   execution_finished_at?: string;
   execution_feedback_at?: string;

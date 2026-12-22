@@ -182,7 +182,7 @@ class AdbClient:
 
     def read_secperf_logcat(self) -> str:
         result = self.run(
-            ["-s", self.serial, "logcat", "-d", "-v", "threadtime", "-s", "SecPerf:V", "*:S"],
+            ["-s", self.serial, "logcat", "-d", "-v", "threadtime", "-s", "SecPerf:V", "AISF_TEXT_TIMING:V", "*:S"],
             timeout=8,
             text=False,
         )

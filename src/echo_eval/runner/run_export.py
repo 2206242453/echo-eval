@@ -20,6 +20,7 @@ from echo_eval.time_display import beijing_iso
 
 MILLISECOND_HEADERS = ("ASR尾字时延（ms）", "端侧操控时延（ms）", "端到端操控时延（ms）")
 WSS_HEADER = "WSS 写出 → 首条业务输出（ms）"
+SDK_RESPONSE_HEADER = "SDK 写出 → 首响（ms）"
 RESULT_COLUMNS = (
     ("执行结果", 14), ("评判摘要", 55),
     ("时延起点", 37), ("时延终点", 37), ("时延", 14), ("实测路径", 18),
@@ -29,10 +30,11 @@ RESULT_COLUMNS = (
     ("播放结束取时", 37), ("ASR终稿时间", 37), ("目标动作开始时间", 37), ("目标API返回时间", 37),
     (WSS_HEADER, 32),
     ("ASR转写结果", 16),
+    (SDK_RESPONSE_HEADER, 24),
 )
 HEADERS = tuple(header for header, _ in RESULT_COLUMNS)
 EVIDENCE_HEADERS = HEADERS[2:]
-NUMERIC_HEADERS = {"时延", *MILLISECOND_HEADERS, WSS_HEADER}
+NUMERIC_HEADERS = {"时延", *MILLISECOND_HEADERS, WSS_HEADER, SDK_RESPONSE_HEADER}
 STATUS_TEXT = {
     "passed": "通过", "failed": "失败", "error": "错误",
     "skipped": "已跳过", "cancelled": "已停止", "pending": "未执行",
@@ -243,6 +245,7 @@ def _step_control_metrics(step: dict, fallback: dict, asr: dict, summary: dict) 
     asr_final = _datetime(asr.get("end_at"))
     if (result.get("device_control_start_event") or summary.get("device_control_start_event")) == "asr_final":
         asr_final = asr_final or _datetime(result.get("device_control_started_at"))
+    cloud = result.get("cloud") or {}
 
     return (
         (spoken_text or None) if not text_mode else None,
@@ -256,6 +259,7 @@ def _step_control_metrics(step: dict, fallback: dict, asr: dict, summary: dict) 
         _wss_first_output_ms(result) if summary.get("enabled") is not False else None,
         ("不同" if asr["text_differs"] else "相同")
         if spoken_text and not text_mode and isinstance(asr.get("text_differs"), bool) else None,
+        _number(cloud.get("sdk_first_response_ms")) if summary.get("enabled") is not False else None,
     )
 
 
@@ -267,6 +271,8 @@ def _cloud_results(step: dict, fallback: dict) -> tuple[CellValue, ...]:
     screenshot, request, reply, execution = (
         labels.get(cloud.get(field)) for field, labels in CLOUD_STAGE_TEXT.items()
     )
+    if cloud.get("wss_match") == "time_window":
+        request = "已匹配 WSS 写出（时间窗口）"
     if cloud.get("wss_output_status") == "status_only":
         reply = "仅收到任务状态"
     if cloud.get("screenshot_status") in ("failed", "not_started"):

@@ -5,9 +5,7 @@ from collections import defaultdict
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any
-from urllib.parse import unquote_plus
-
-from echo_eval.device.secperf import _EPOCH, _FIELD, _normalize, _read_time, merge_secperf_logs, summarize_secperf
+from echo_eval.device.secperf import _EPOCH, _FIELD, _log_text, _normalize, _read_time, merge_secperf_logs, summarize_secperf
 from echo_eval.runner.voice_capture import timing_event
 from echo_eval.time_display import beijing_iso
 
@@ -62,7 +60,7 @@ def _read_event(line: str, source: str) -> AsrRecord | None:
         turn = _identifier(fields.get("turn") or fields.get("utteranceId"))
         trace = _identifier(fields.get("trace"))
         scope = _identifier(fields.get("sessionId"))
-        text = unquote_plus(fields.get("text", ""))
+        text = _log_text(fields.get("text", ""))
         length = fields.get("textLen", "")
         if length.isdecimal() and int(length) > 0:
             text_length = int(length)
@@ -146,8 +144,23 @@ def summarize_asr_tail(
     """Associate ASR results by device identity and playback window."""
     starts: dict[tuple[str, ...], datetime] = {}
     finals: list[AsrRecord] = []
+    handoffs: dict[tuple[str, str], list[tuple[datetime, str]]] = defaultdict(list)
     for source, raw in zip(_ASR_SOURCES, (secperf_logcat, voice_log, secperf), strict=True):
         for line in raw.splitlines():
+            if source != "voice_logcat" and "event=ASR_FINAL" in line:
+                fields = dict(_FIELD.findall(line))
+                if (fields.get("stage"), fields.get("event")) == ("TURN", "ASR_FINAL"):
+                    turn = _identifier(fields.get("trace"))
+                    value = fields.get("text", "")
+                    text = _log_text(value) if value.startswith('"') else ""
+                    at = _device_timestamp(fields.get("epochMs"), fields.get("ts"))
+                    if (
+                        turn and at and text.strip() and not fields.get("request", "").startswith("adb-asr-")
+                        and fields.get("asr") != "false"
+                        and fields.get("textLen") == str(len(text.encode("utf-16-le")) // 2)
+                    ):
+                        handoffs[source, turn].append((at, text))
+                    continue
             record = _read_event(line, source)
             if record is None:
                 continue
@@ -225,6 +238,19 @@ def summarize_asr_tail(
                 transcript = voice_final[1]
                 if transcript and len(transcript.encode("utf-16-le")) // 2 == text_length:
                     text = transcript
+        if text is None and turn:
+            for handoff_source in ("secperf_logcat", "secperf"):
+                candidates = {
+                    transcript for at, transcript in handoffs.get((handoff_source, turn), ())
+                    if max(end, playback_start) <= at <= observed
+                    and (cutoff_ms is None or at < _EPOCH + timedelta(milliseconds=cutoff_ms + 1))
+                    and (text_length is None or len(transcript.encode("utf-16-le")) // 2 == text_length)
+                }
+                if candidates:
+                    if len(candidates) == 1:
+                        text = next(iter(candidates))
+                        row["text_source"] = "turn_asr_final"
+                    break
         elapsed = round((end - start).total_seconds() * 1000, 3)
         row.update(
             end_at=beijing_iso(end), asr_text=text, latency_ms=elapsed,

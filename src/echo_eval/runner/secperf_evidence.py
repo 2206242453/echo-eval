@@ -4,7 +4,8 @@ from __future__ import annotations
 from typing import Any
 
 from echo_eval.device.adb import AdbClient, AdbError
-from echo_eval.device.secperf import merge_secperf_logs, summarize_secperf
+from echo_eval.device.secperf import SECPERF_LOGCAT_TAG, merge_secperf_logs, summarize_secperf
+from echo_eval.device.secperf_sdk import TEXT_TIMING_LOGCAT_TAG, attach_sdk_timing
 from echo_eval.runner.secperf_asr import summarize_voice_secperf
 
 
@@ -29,7 +30,8 @@ def collect_case_timing(
     streamed_logcat: str = "", stream_error: str = "",
 ) -> tuple[dict[str, Any], str, list[str]]:
     logcat, logcat_error = streamed_logcat, ""
-    if steps and (not logcat or stream_error):
+    sdk_only = TEXT_TIMING_LOGCAT_TAG.search(logcat) and not SECPERF_LOGCAT_TAG.search(logcat)
+    if steps and (not logcat or stream_error or sdk_only):
         try:
             retained = adb.read_secperf_logcat()
             logcat = merge_secperf_logs(logcat, retained) if logcat else retained
@@ -90,6 +92,8 @@ def collect_case_timing(
         ("logcat+secperf_file" if logcat.strip() else "secperf_file") if summary is not primary
         else "logcat" if logcat.strip() else None
     )
+    if enabled:
+        attach_sdk_timing(summary["utterances"], logcat)
     for step, row, needs_fallback in zip(steps, summary["utterances"], missing, strict=True):
         row["log_source"] = summary["log_source"] if needs_fallback else "logcat"
         step["latency"] = {key: value for key, value in row.items() if key not in ("index", "text")}

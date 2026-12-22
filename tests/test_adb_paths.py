@@ -88,7 +88,7 @@ def test_secperf_logcat_dump_keeps_tagged_records(monkeypatch):
 
     assert adb.read_secperf_logcat() == line
     run.assert_called_once_with(
-        ["-s", "test-device", "logcat", "-d", "-v", "threadtime", "-s", "SecPerf:V", "*:S"],
+        ["-s", "test-device", "logcat", "-d", "-v", "threadtime", "-s", "SecPerf:V", "AISF_TEXT_TIMING:V", "*:S"],
         timeout=8, text=False,
     )
 

@@ -13,7 +13,7 @@ ASR 默认 `capture_mode: offline`：录屏结束后按同样时间轴从 `captu
 
 ## 秒控语音 ASR 尾字时延
 
-起点取笔记本播完语料后立即通过 ADB 读取的 S50 时间，终点取本轮 ASR 终稿的设备时间。终稿按 logcat 的 `SecPerf ASR FINAL`、logcat 的 `AISF_VOICE_TIMING ASR_FINAL`、设备 SecPerf 文件的顺序查找，均须通过本轮的关联校验。结构化终稿只有正数 `textLen` 时，可以用同轮且长度一致的语音日志补充转写。实际转写与语料不一致也计入统计。无法唯一关联终稿时留空，终稿早于取时时保留原始差值。评测结果看板的秒控页展示每个任务的平均 ASR 尾字时延。
+起点取笔记本播完语料后立即通过 ADB 读取的 S50 时间，终点取本轮 ASR 终稿的设备时间。终稿按 logcat 的 `SecPerf ASR FINAL`、logcat 的 `AISF_VOICE_TIMING ASR_FINAL`、设备 SecPerf 文件的顺序查找，均须通过本轮的关联校验。原文缺失时，可用同轮且长度一致的语音日志或 `TURN ASR_FINAL.text` 补充。`TURN` 的移交时间不参与 ASR 尾字计时。实际转写与语料不一致也计入统计。无法唯一关联终稿时留空，终稿早于取时时保留原始差值。评测结果看板的秒控页展示每个任务的平均 ASR 尾字时延。
 
 ## 秒控操控时延（SecPerf）
 
@@ -35,13 +35,15 @@ ASR 默认 `capture_mode: offline`：录屏结束后按同样时间轴从 `captu
 
 本地直达计划 `turn_` 或 `plan_is_` 归为快路径。确认语料发往云端或关联到 `cloud_` 计划的目标动作时，归为慢路径，历史实测中路径也计入慢路径。只有准备截图时，实测路径留空。没有匹配的目标 `ACTION START` 时，操控时延的终点和时延均留空。
 
-仅有精简日志时，可以用唯一的 `TURN ASR_FINAL` 关联同一轮的 `FEEDBACK CLOUD_SUBMITTED` 或 `CLOUD_SUCCESS`。再按反馈携带的 `clientSessionId` 查找云端回包。云控成功反馈可显示执行结果，操控时延仍需要目标 `ACTION START`。对于只有 `metadata=LARGE`、缺少会话 ID 和报文类型的 WSS 写出行，保留原始证据，WSS 时延留空。
+仅有精简日志时，可以用唯一的 `TURN ASR_FINAL` 关联同一轮的 `FEEDBACK CLOUD_SUBMITTED` 或 `CLOUD_SUCCESS`。再按反馈携带的 `clientSessionId` 查找云端回包。云控成功反馈可显示执行结果，操控时延仍需要目标 `ACTION START`。
 
 开启时延后，语音和文字模式每句至少等待 `latency.window_sec`（默认 8 秒）。关闭时延后仍读取日志识别实测路径。GUI 判分继续使用录屏。
 
 日志出现云端处理证据时，用例详情和探索式评测详情会逐句显示截图上传、业务报文、云侧回包和云控执行，批量结果导出也包含这四项。同一 `clientSessionId` 用于关联上传、`TaskAssignment` 和业务回包。报文的 `fileUUID` 与上传记录一致时标为带图发出，显式的 `fileUUID=-` 标为无图发出。云控状态使用可关联的 `cloud_*` 执行计划及其 `CONTROL END` 结果。
 
-开启时延统计后，实测慢路径的语音和 ADB 文字语料额外展示 **WSS 写出 → 首条业务输出**。在同一 `clientSessionId` 下，用首条 `CLOUD RX_RECEIVED(UserOutput)` 的设备时间减去 `CLOUD TX_WRITTEN(TaskAssignment)` 的设备时间。首个流式片段即可作为终点。
+开启时延统计后，实测慢路径的语音和 ADB 文字语料额外展示 **WSS 写出 → 首条业务输出**。有会话字段时，使用同一 `clientSessionId` 的首条 `CLOUD RX_RECEIVED(UserOutput)` 减去 `CLOUD TX_WRITTEN(TaskAssignment)`。首个流式片段即可作为终点。若大包写出只有 `metadata=LARGE` 等精简字段，在同一用例步骤的已提交至首条业务回包之间，查找同进程唯一的候选写出。结果标记为「按时间窗口配对」。出现多个候选、其他任务重叠或回包跨到下一句时，该方式留空。
+
+**SDK 写出 → 首响**在逐句详情、报告和导出中单独展示。现场 Agent 同时采集 `AISF_TEXT_TIMING`，要求同一 PID、`trace_id`、`task_seq` 和文字请求的 `TX_WRITTEN` 与 `FIRST_RESPONSE` 可配对，且 `FIRST_RESPONSE.since_node=TX_WRITTEN`。使用模块报告的 `since_ms`。SDK 提交与秒控组装结束或提交反馈、SDK 首响与同会话首条 `UserOutput` 的设备时间需分别在 50 ms 内对应，且关联唯一。缺少可关联的 WSS 写出时，这一指标可独立展示，仍不填入 WSS 列或 WSS 看板统计。
 
 **只有同一句具备有效端侧操控时延时，WSS 时延才有效。** 端侧操控时延为 0 ms 也有效。缺少有效端侧操控时延、缺少配对、发出记录不唯一或只收到任务状态时，保留原始打点，导出时延留空，任务样本数、平均值、P50 和 P90 均排除该句的 WSS 时延。仅有 `TaskStatusReport` 的语料另行计数。旧版结果也遵循上述规则，且仅在已关联的首条回包明确为 `UserOutput` 并有收发时间时补算。
 

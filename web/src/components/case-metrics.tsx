@@ -179,15 +179,27 @@ function LatencyValue({ label, value, status }: { label: string; value?: number 
   );
 }
 
-function WssLatencyValue({ row }: { row: LatencyUtterance }) {
+function CloudLatencyValues({ row }: { row: LatencyUtterance }) {
   const { cloud } = row;
   const { ms, missingDevice } = controlWssLatency(row);
   const reason = missingDevice ? "缺少有效端侧操控时延，未计入统计"
     : cloud?.wss_output_status === "status_only" ? "仅收到任务状态"
     : cloud?.wss_output_status === "ambiguous_request" ? "同一会话有多次任务写出"
+    : cloud?.wss_output_status === "ambiguous_window" ? "时间窗口内有多个候选或任务重叠"
     : cloud?.wss_output_status === "unmatched_request" ? "缺少可与本会话配对的 WSS 写出"
     : cloud?.wss_output_status === "no_output" ? "未收到业务输出" : "缺少可配对的日志";
-  return <LatencyValue label="WSS 写出 → 首条业务输出" value={ms} status={ms == null ? reason : undefined} />;
+  return (
+    <>
+      <LatencyValue
+        label="WSS 写出 → 首条业务输出"
+        value={ms}
+        status={ms == null ? reason : cloud?.wss_match === "time_window" ? "按时间窗口配对" : undefined}
+      />
+      {cloud?.sdk_first_response_ms != null && (
+        <LatencyValue label="SDK 写出 → 首响" value={cloud.sdk_first_response_ms} />
+      )}
+    </>
+  );
 }
 
 function UtteranceLogLink({ url }: { url: string }) {
@@ -241,7 +253,7 @@ function SecControlLatencyPanel({ latency, utteranceLogs, utteranceVerdicts, man
                   status={latencyStatuses[row.device_control_status ?? ""]} />
                 {voice && <LatencyValue label="端到端操控时延" value={row.end_to_end_control_ms}
                   status={latencyStatuses[row.end_to_end_control_status ?? ""]} />}
-                {showWss && <WssLatencyValue row={row} />}
+                {showWss && <CloudLatencyValues row={row} />}
               </dl>
               <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground" aria-label="取点（北京时间）">
                 {voice && <><span>播放结束取时 {displayLatencyTime(row.playback_ended_at)}</span>
@@ -445,7 +457,7 @@ export function CaseMetricsPanels({
                   <div className="mt-0.5 text-xs text-muted-foreground">日志转写 {u.asr_text}</div>
                 ) : null}
                 {fromSecperf && latency.enabled !== false && measuredPath(u.actual_path, u.plan) === "slow" &&
-                  <dl className="mt-2"><WssLatencyValue row={u} /></dl>}
+                  <dl className="mt-2"><CloudLatencyValues row={u} /></dl>}
                 {u.cloud && <div className="mt-2"><SecPerfCloudStatus evidence={u.cloud} /></div>}
                 {u.local_logs && <SecPerfRawLog evidence={u.local_logs} label={u.cloud ? "查看端侧原始日志" : undefined} />}
                 {u.action_frame ? (

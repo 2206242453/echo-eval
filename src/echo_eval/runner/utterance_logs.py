@@ -84,6 +84,8 @@ def write_utterance_logs(
             lines.extend(["", "[SecPerf]", *(matched or ["未采集到此时间窗口的 SecPerf 日志。"])])
             if not text_mode:
                 lines.extend(["", "[AISF_VOICE_TIMING]", *(voice_lines or ["未采集到此时间窗口的语音日志。"])])
+            if sdk_lines := cloud.get("sdk_raw_log_lines"):
+                lines.extend(["", "[AISF_TEXT_TIMING]", *sdk_lines])
         else:
             lines.append("缺少语料开始时间，无法定位设备日志窗口。")
         (folder / f"step-{step['index']}.log").write_text("\n".join(lines) + "\n", encoding="utf-8")

@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from echo_eval.device.secperf_cloud import SecPerfEvent, cloud_feedback, plan_log_events
+from echo_eval.device.secperf_cloud import SecPerfEvent, cloud_turn_marker, plan_log_events
 
 
 LOCAL_PLANS = ("turn_", "plan_is_")
@@ -103,7 +103,7 @@ def turn_scopes(
             superseded.add(trace)
         elif key == ("INTENT", "START") and entry.epoch_ms < stop_at:
             intents.setdefault(trace, entry)
-        elif cloud_feedback(f) and entry.epoch_ms < stop_at:
+        elif cloud_turn_marker(f) and entry.epoch_ms < stop_at:
             feedback_turns.add(trace)
         elif is_traced_action_start(f) and entry.epoch_ms < stop_at:
             action_turns.add(trace)
@@ -161,7 +161,7 @@ def turn_scopes(
                 local_stop = min(local_stop, entry.epoch_ms + 1)
             elif key in (("CLOUD_DISPATCH", "END"), ("CLOUD", "RX_NOTIFY"), ("CLOUD", "SESSION_END")):
                 sessions.add(f.get("session"))
-            elif cloud_feedback(f):
+            elif cloud_turn_marker(f):
                 sessions.add(f["clientSessionId"])
             elif is_traced_action_start(f) and f.get("source", "").upper() == "CLOUD":
                 sessions.add(f.get("clientSessionId"))

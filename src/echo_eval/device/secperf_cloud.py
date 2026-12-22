@@ -1,6 +1,7 @@
 """Read the cloud stages of one correlated S50 SecPerf utterance."""
 from __future__ import annotations
 
+import re
 from datetime import datetime, timedelta, timezone
 from typing import Any, NamedTuple
 
@@ -23,6 +24,7 @@ _UPLOAD_EVENTS = {
     "SCREENSHOT_UPLOAD_NOT_STARTED": "not_started",
 }
 _BUSINESS_REPLIES = {"UserOutput", "TaskStatusReport"}
+LOGCAT_PID = re.compile(r"^\s*\d{2}-\d{2}\s+\S+\s+(\d+)\s+\d+\s+[VDIWEFS]\s+")
 _PATHS = {
     "fast": "fast", "local_system": "fast",
     "medium": "slow", "gui_text": "slow",
@@ -61,6 +63,66 @@ def cloud_feedback(fields: dict[str, str]) -> bool:
         and _identifier(fields.get("trace")) is not None
         and _identifier(fields.get("clientSessionId")) is not None
     )
+
+
+def accepted_cloud_assembly(fields: dict[str, str]) -> bool:
+    return (
+        (fields.get("stage"), fields.get("event")) == ("CLOUD", "ASSEMBLY_END")
+        and fields.get("accepted") == "true"
+        and _identifier(fields.get("trace")) is not None
+        and _identifier(fields.get("clientSessionId")) is not None
+    )
+
+
+def cloud_turn_marker(fields: dict[str, str]) -> bool:
+    return cloud_feedback(fields) or accepted_cloud_assembly(fields)
+
+
+def _window_task_write(
+    window: tuple[SecPerfEvent, ...], submissions: list[SecPerfEvent], output: SecPerfEvent,
+) -> tuple[SecPerfEvent | None, bool]:
+    """Pair one large write within the turn, even if it lacks request metadata."""
+    pid = LOGCAT_PID.search(output.raw_line)
+    if not pid or not any(entry.line_number == output.line_number for entry in window):
+        return None, False
+    anchors = [
+        entry for entry in submissions if (match := LOGCAT_PID.search(entry.raw_line)) and match[1] == pid[1]
+    ]
+    if not anchors:
+        return None, False
+    first = min(anchors, key=lambda entry: (entry.epoch_ms, entry.line_number))
+    start = (first.epoch_ms, first.line_number)
+    end = (output.epoch_ms, output.line_number)
+    session = output.fields.get("clientSessionId")
+    writes = []
+    for entry in window:
+        if not start <= (entry.epoch_ms, entry.line_number) < end:
+            continue
+        match = LOGCAT_PID.search(entry.raw_line)
+        if not match or match[1] != pid[1]:
+            continue
+        fields = entry.fields
+        stage, event = fields.get("stage"), fields.get("event")
+        other_submit = cloud_turn_marker(fields) and (
+            accepted_cloud_assembly(fields) or fields.get("outcome") == "CLOUD_SUBMITTED"
+        ) and (fields.get("clientSessionId") != session or fields.get("trace") != first.fields.get("trace"))
+        other_output = (
+            (stage, event) == ("CLOUD", "RX_RECEIVED") and fields.get("messageType") == "UserOutput"
+            and fields.get("clientSessionId") != session
+        )
+        if other_submit or other_output:
+            return None, True
+        if (stage, event) == ("CLOUD", "TX_WRITTEN") and (
+            _task_assignment(fields) or (fields.get("metadata") == "LARGE" and
+                _identifier(fields.get("messageType")) is None)
+        ):
+            writes.append(entry)
+    if len(writes) != 1:
+        return None, len(writes) > 1
+    write = writes[0]
+    if _identifier(write.fields.get("clientSessionId")) not in (None, session):
+        return None, True
+    return write, False
 
 
 def _summary(session_status: str) -> dict[str, Any]:
@@ -168,11 +230,13 @@ def _cloud_execution(
 def summarize_cloud(
     events: list[SecPerfEvent], *, traced: bool = False, later_replies: tuple[SecPerfEvent, ...] = (),
     input_events: tuple[SecPerfEvent, ...] = (),
+    wss_window: tuple[SecPerfEvent, ...] = (),
 ) -> tuple[dict[str, Any] | None, str | None]:
     """Return evidence and the associated cloud plan, when either is observed."""
     uploads: list[int] = []
     requests: list[int] = []
     feedback: list[int] = []
+    assemblies: list[int] = []
     unavailable: int | None = None
     plans: dict[str, list[int]] = {}
     for i, entry in enumerate(events):
@@ -185,12 +249,14 @@ def summarize_cloud(
                 requests.append(i)
             elif event == "SESSION_UNAVAILABLE":
                 unavailable = i
+            elif traced and accepted_cloud_assembly(fields):
+                assemblies.append(i)
         elif stage == "CONTROL" and plan.startswith("cloud_") and event in ("START", "END"):
             plans.setdefault(plan, []).append(i)
         elif traced and cloud_feedback(fields):
             feedback.append(i)
 
-    seeds = uploads + requests + feedback
+    seeds = uploads + requests + feedback + assemblies
     sessions = {
         session for i in seeds if (session := _identifier(events[i].fields.get("clientSessionId")))
     }
@@ -216,11 +282,16 @@ def summarize_cloud(
         session_uploads = [i for i in uploads if events[i].fields.get("clientSessionId") == session]
         session_feedback = [i for i in feedback if events[i].fields.get("clientSessionId") == session]
         submissions = [i for i in session_feedback if events[i].fields["outcome"] == "CLOUD_SUBMITTED"]
-        related.extend(events[i] for i in (*session_uploads, *session_requests, *session_feedback))
-        if session_feedback:
+        session_assemblies = [i for i in assemblies if events[i].fields.get("clientSessionId") == session]
+        related.extend(events[i] for i in (*session_uploads, *session_requests, *session_feedback, *session_assemblies))
+        if session_assemblies:
+            evidence["assembly_ended_at"] = _time(events[session_assemblies[0]].epoch_ms)
+        if session_feedback or session_assemblies:
             evidence["actual_path"] = "slow"
-            if submissions and request_index is None:
-                evidence.update(request_status="submitted", submitted_at=_time(events[submissions[0]].epoch_ms))
+            if submissions:
+                evidence["submitted_at"] = _time(events[submissions[0]].epoch_ms)
+            if (submissions or session_assemblies) and request_index is None:
+                evidence["request_status"] = "submitted"
             successful = next((events[i] for i in session_feedback if events[i].fields["outcome"] == "CLOUD_SUCCESS"), None)
             if successful is not None:
                 evidence.update(execution_status="succeeded", execution_feedback_at=_time(successful.epoch_ms))
@@ -262,7 +333,9 @@ def summarize_cloud(
             if upload.get("jpegBytes", "").isdigit():
                 evidence["screenshot_bytes"] = int(upload["jpegBytes"])
 
-        after = request_index if request_index is not None else min([*session_uploads, *submissions], default=0)
+        after = request_index if request_index is not None else min(
+            [*session_uploads, *submissions, *session_assemblies], default=0,
+        )
         # Once a unique session is identified, a reply can still be safely
         # attributed after another utterance starts. Untagged plans cannot.
         replies = [
@@ -279,15 +352,26 @@ def summarize_cloud(
                 evidence["wss_output_status"] = "ambiguous_request"
             elif output is not None:
                 evidence.update(
-                    wss_output_status="measured", first_output_at=_time(output.epoch_ms),
+                    wss_output_status="measured", wss_match="session_id", first_output_at=_time(output.epoch_ms),
                     wss_first_output_ms=output.epoch_ms - events[request_index].epoch_ms,
                 )
             else:
                 evidence["wss_output_status"] = "status_only" if replies else "no_output"
-        elif session_feedback:
+        elif session_feedback or session_assemblies:
             evidence["wss_output_status"] = "unmatched_request"
             if output := next((entry for entry in replies if entry.fields["messageType"] == "UserOutput"), None):
                 evidence["first_output_at"] = _time(output.epoch_ms)
+                write, ambiguous = _window_task_write(
+                    wss_window, [events[i] for i in (*session_assemblies, *submissions)], output,
+                )
+                if write:
+                    evidence.update(
+                        wss_output_status="measured", wss_match="time_window",
+                        request_at=_time(write.epoch_ms), wss_first_output_ms=output.epoch_ms - write.epoch_ms,
+                    )
+                    related.append(write)
+                elif ambiguous:
+                    evidence["wss_output_status"] = "ambiguous_window"
         if replies:
             reply = replies[0]
             fields = reply.fields

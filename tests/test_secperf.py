@@ -7,6 +7,7 @@ import pytest
 
 from echo_eval.device.adb import AdbError
 from echo_eval.device.secperf import summarize_secperf
+from echo_eval.runner.run_export import HEADERS, SDK_RESPONSE_HEADER, WSS_HEADER, _step_control_metrics
 from echo_eval.runner.secperf_asr import apply_voice_control_latency, summarize_asr_tail, summarize_voice_secperf
 from echo_eval.runner.secperf_evidence import collect_case_timing
 from echo_eval.runner.utterance_logs import write_utterance_logs
@@ -111,6 +112,80 @@ def test_new_action_marker_keeps_the_text_intent_start_requirement(has_intent):
     assert row["device_control_status"] == ("measured" if has_intent else "no_intent_start")
 
 
+@pytest.mark.parametrize("variant", ["matched", "other_pid", "ambiguous", "paired_wss", "two_writes", "overlap"])
+def test_sdk_first_response_is_separate_from_gateway_wss(variant):
+    def sdk(trace, seq, node, ms, pid):
+        fields = {
+            "trace_id": trace, "task_seq": seq, "node": node,
+            "time": (BASE + timedelta(milliseconds=ms)).astimezone(BEIJING).isoformat(),
+            "request_id": f"req-{seq}", "since_node": "TX_WRITTEN", "since_ms": 2637,
+        }
+        return f"12-02 14:00:00.000 {pid} 99 I AISF_TEXT_TIMING: {json.dumps(fields)}"
+
+    logs = [
+        event(125, "stream", "ASR", "FINAL", "turn=u-1 textLen=2"),
+        event(147, "u-1", "TURN", "ASR_FINAL", 'request=voice-1 textLen=2 text="返回"'),
+        event(565, "u-1", "CLOUD", "ASSEMBLY_END", "clientSessionId=s1 hasImage=true accepted=true"),
+        event(720, "-", "CLOUD", "TX_WRITTEN", "messageType=TaskAssignment clientSessionId=s1"
+              if variant == "paired_wss" else "wireMessage=97 metadata=LARGE"),
+        event(750, "-", "CLOUD", "TX_WRITTEN", "clientSessionId=old messageType=TaskStop"),
+        *([event(800, "-", "CLOUD", "TX_WRITTEN", "wireMessage=98 metadata=LARGE")] if variant == "two_writes" else []),
+        *([event(820, "other", "CLOUD", "ASSEMBLY_END", "clientSessionId=s2 accepted=true")]
+          if variant == "overlap" else []),
+        event(3100, "-", "CLOUD", "RX_RECEIVED", "messageType=TaskStatusReport clientSessionId=s1"),
+        event(3310, "-", "CLOUD", "RX_RECEIVED", "messageType=UserOutput clientSessionId=s1"),
+        event(3513, "u-1", "CONTROL", "ACTION_START", "source=CLOUD action=gui_click_by_point clientSessionId=s1"),
+    ]
+    pid = 200 if variant == "other_pid" else 100
+    sdk_logs = [sdk("sdk-one", 4, node, ms, pid)
+                for node, ms in zip(("SDK_SUBMIT", "TX_WRITTEN", "FIRST_RESPONSE"), (564, 674, 3312))]
+    sdk_logs.append(sdk_logs[-1].replace("I AISF_TEXT_TIMING:", "W LogService: AISF_TEXT_TIMING:"))
+    if variant == "ambiguous":
+        sdk_logs.extend(sdk("sdk-two", 5, node, ms, pid)
+                        for node, ms in zip(("SDK_SUBMIT", "TX_WRITTEN", "FIRST_RESPONSE"), (564, 674, 3312)))
+    raw = "\n".join([*(f"12-02 14:00:00.000 100 88 I SecPerf : {l}" for l in logs), *sdk_logs])
+    adb = Mock()
+    adb.read_secperf_log.return_value = ""
+    steps = [voice_step(1, "返回", 100, 120)]
+    summary, _, errors = collect_case_timing(
+        adb, steps, "", text_mode=False, enabled=True, window_sec=8, streamed_logcat=raw,
+    )
+    [row] = summary["utterances"]
+    [asr] = summary["asr_tail"]["utterances"]
+    assert not errors and asr["asr_text"] == "返回"
+    assert row["actual_path"] == "slow" and row["device_control_ms"] == 3388
+    expected_sdk = 2637 if variant not in ("other_pid", "ambiguous") else None
+    expected_wss = None if variant in ("two_writes", "overlap") else 2590
+    expected_match = None if expected_wss is None else "session_id" if variant == "paired_wss" else "time_window"
+    assert row["cloud"].get("sdk_first_response_ms") == expected_sdk
+    assert row["cloud"].get("wss_first_output_ms") == expected_wss
+    assert row["cloud"].get("wss_match") == expected_match
+    assert row["cloud"]["wss_output_status"] == ("ambiguous_window" if expected_wss is None else "measured")
+    metrics = _step_control_metrics(steps[0], row, asr, summary)
+    exported = dict(zip(HEADERS[-len(metrics):], metrics, strict=True))
+    assert exported[SDK_RESPONSE_HEADER] == expected_sdk
+    assert exported[WSS_HEADER] == expected_wss
+
+
+def test_large_write_time_window_does_not_cross_the_next_utterance():
+    lines = [
+        event(125, "stream", "ASR", "FINAL", "turn=u-1 textLen=2"),
+        event(140, "u-1", "TURN", "ASR_FINAL", 'request=voice-1 textLen=2 text="返回"'),
+        event(250, "u-1", "CLOUD", "ASSEMBLY_END", "clientSessionId=s1 accepted=true"),
+        event(300, "-", "CLOUD", "TX_WRITTEN", "wireMessage=97 metadata=LARGE"),
+        event(650, "-", "CLOUD", "RX_RECEIVED", "messageType=UserOutput clientSessionId=s1"),
+    ]
+    raw = "\n".join(f"12-02 14:00:00.000 100 88 I SecPerf : {line}" for line in lines)
+    summary = summarize_voice_secperf(
+        [voice_step(1, "返回", 100, 120), voice_step(2, "打开设置", 500, 620)],
+        "", "", secperf_logcat=raw, enabled=True, window_sec=8,
+    )
+    cloud = summary["utterances"][0]["cloud"]
+    assert cloud["first_output_at"].endswith("00.650000+08:00")
+    assert cloud["wss_output_status"] == "unmatched_request"
+    assert "wss_first_output_ms" not in cloud
+
+
 @pytest.mark.parametrize("with_request_metadata", [False, True])
 def test_compact_logcat_joins_cloud_feedback_by_turn_and_session(with_request_metadata):
     lines = [
@@ -146,7 +221,7 @@ def test_compact_logcat_joins_cloud_feedback_by_turn_and_session(with_request_me
         assert cloud["wss_output_status"] == "measured"
     else:
         assert cloud["request_status"] == "submitted"
-        assert cloud["wss_output_status"] == "unmatched_request"
+        assert cloud["wss_output_status"] == "ambiguous_window"
         assert "first_output_at" in cloud and "wss_first_output_ms" not in cloud
 
 
