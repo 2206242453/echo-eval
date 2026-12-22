@@ -30,22 +30,31 @@ def segments(meta, events, timing):
     if len(matches) != 1 or None in scope(matches[0]):
         return
     stamp = device_ms(matches[0])
+    if stamp is None:
+        return
+    # Both endpoints use the device clock. They do not require microphone alignment.
+    output_scope = scope(matches[0])
+    last_final = max((
+        ms for e in events
+        if e.get("event") == "ASR_FINAL" and e.get("turn") == turn
+        and scope(e) == output_scope and e.get("complete") and e.get("text")
+        and not any(e.get(k) for k in ("gap", "suppressed", "interrupted", "capture_source"))
+        and (ms := device_ms(e)) is not None and ms <= stamp
+    ), default=None)
+    if last_final is not None:
+        timing["final_to_output_ms"] = stamp - last_final
+
     bounds = meta.get("mic_start_device_bounds_ms")
     tail = timing.get("question_tail_ms")
-    if (stamp is None or tail is None or not isinstance(bounds,list) or len(bounds) != 2 or
+    if (type(tail) not in (int, float) or not isfinite(tail) or not isinstance(bounds,list) or len(bounds) != 2 or
             not all(type(x) in (int,float) and isfinite(x) for x in bounds) or not 0 <= bounds[1]-bounds[0] <= 1000):
         return
     output_delta = round(stamp - sum(bounds)/2 - tail)
     timing["tail_to_output_ms"] = output_delta
     if timing.get("first_audio_ms") is not None:
         timing["output_to_audio_ms"] = timing["first_audio_ms"] - output_delta
-    finals = [device_ms(e) for e in events if e.get("event") == "ASR_FINAL" and e.get("turn") == turn
-              and scope(e) == scope(matches[0]) and e.get("complete") and e.get("text")
-              and not any(e.get(k) for k in ("gap","suppressed","interrupted","capture_source"))
-              and device_ms(e) is not None and device_ms(e) <= stamp]
-    if finals:
-        cost = stamp - max(finals)
-        timing.update(final_to_output_ms=cost, tail_to_final_ms=output_delta-cost,
+    if last_final is not None:
+        timing.update(tail_to_final_ms=output_delta - timing["final_to_output_ms"],
                       clock_width_ms=bounds[1]-bounds[0])
 
 

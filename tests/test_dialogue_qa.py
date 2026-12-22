@@ -77,6 +77,54 @@ def test_signed_segments_exclude_other_sessions_and_uncertain_clock():
     assert "tail_to_output_ms" not in t
 
 
+@pytest.mark.parametrize("bounds,tail", [([90, 110], None), (None, 1150), ([0, 1001], 1150),
+                                         ([90, 110], "bad"), ([90, 110], float("nan"))])
+def test_device_interval_survives_missing_microphone_alignment(bounds, tail):
+    meta, final, output, _ = evidence()
+    meta.update(mic_start_device_bounds_ms=bounds, expected_text="你好", asr_text="你好")
+    revision = dict(final, time="1970-01-01 00:00:02.100 +0000")
+    later = dict(final, time="1970-01-01 00:00:04.000 +0000")
+    record = dict(played=True, timing=dict(question_tail_ms=tail), asr=asr_score(meta, []))
+    qa.annotate(record, meta, [final, revision, output, later])
+
+    assert record["qa"] == dict(status="待确认", reason="缺少可听回复证据", truncated=False)
+    assert qa.csv_cells(record, (0, 2))[2:6] == [None, 900, None, None]
+    summary = dict(planned_rounds=1, state="completed")
+    qa.aggregate(summary, [record], character_counts, lambda v, p: v[0] if v else None)
+    stats = summary["latency_segments"]
+    assert stats["final_to_output_ms"]["mean"] == 900
+    assert sum(s["count"] for s in stats.values()) == 1
+
+
+@pytest.mark.parametrize("bad", [
+    dict(session_id="other"), dict(turn="other"), dict(complete=False), dict(gap=True),
+    dict(suppressed=True), dict(interrupted=True), dict(capture_source="dump"), dict(time="invalid"),
+    dict(time="1970-01-01 00:00:04.000 +0000"), dict(text=""),
+])
+def test_missing_alignment_still_requires_a_valid_owned_final(bad):
+    meta, final, output, _ = evidence()
+    timing = {}
+    qa.segments(meta, [dict(final, **bad), output], timing)
+    assert timing == {}
+
+
+@pytest.mark.parametrize("review", [dict(status="uncertain"), dict(reply_reassigned=True),
+                                     dict(reply_source_turns=[2])])
+def test_missing_alignment_still_rejects_uncertain_or_transferred_output(review):
+    meta, final, output, _ = evidence()
+    meta["attribution"].update(review)
+    timing = {}
+    qa.segments(meta, [final, output], timing)
+    assert timing == {}
+
+
+def test_device_interval_can_be_zero():
+    meta, final, output, _ = evidence()
+    timing = {}
+    qa.segments(meta, [dict(final, time=output["time"]), output], timing)
+    assert timing == {"final_to_output_ms": 0}
+
+
 def test_timeout_is_pending_after_output_unless_confirmed_interrupted():
     meta, final, output, caption = evidence()
     meta.update(recording_end_reason="no_progress_timeout", outcome="playback_end_unconfirmed",
